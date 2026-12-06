@@ -73,7 +73,7 @@ import dev.jfrq.core.waits.WaitReport;
  */
 public final class Main {
 
-    public static final String VERSION = "0.2.0";
+    public static final String VERSION = "0.2.1";
 
     static final String USAGE = """
             jfrq %s - ask a JFR recording one question

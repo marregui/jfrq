@@ -70,12 +70,12 @@ Install (JDK 25 to run): download `jfrq-<version>.zip` from the
 `bin/` on the `PATH`. It holds both commands, `jfrq` and `jfrq-live`:
 
 ```
-unzip jfrq-0.2.0.zip
-export PATH="$PWD/jfrq-0.2.0/bin:$PATH"
+unzip jfrq-0.2.1.zip
+export PATH="$PWD/jfrq-0.2.1/bin:$PATH"
 ```
 
 The release's `SHA256SUMS` lists each zip's checksum, and
-`gh attestation verify jfrq-0.2.0.zip --repo marregui/jfrq` checks that the zip was built
+`gh attestation verify jfrq-0.2.1.zip --repo marregui/jfrq` checks that the zip was built
 by this repository's release workflow.
 
 Or build it (JDK 25):
@@ -130,7 +130,7 @@ The index is [docs/README.md](docs/README.md).
 
 ## Status
 
-The latest release is 0.2.0. The command-line interface and the report layouts may change. The verdicts and
+The latest release is 0.2.1. The command-line interface and the report layouts may change. The verdicts and
 the numbers behind them are tested against synthetic timelines and against real
 recordings made in the test suite.
 
