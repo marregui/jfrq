@@ -92,6 +92,21 @@ class HistogramTest {
         assertTrue(e.getMessage().startsWith(utf16 + " is not UTF-8 text: likely UTF-16"), e.getMessage());
     }
 
+    /// UTF-16 is named only when a byte-order mark or a zero byte shows it: UTF-16 without a
+    /// mark is still found, and a stray Latin-1 byte is reported by its offset instead.
+    @Test
+    void aFileThatIsNotUtf8IsCalledUtf16OnlyWhenItLooksLikeIt() throws IOException {
+        final Path bare = Files.writeString(dir.resolve("bare16.txt"), START, StandardCharsets.UTF_16LE);
+        final IOException e16 = assertThrows(IOException.class, () -> Histogram.read(bare));
+        assertTrue(e16.getMessage().contains("likely UTF-16"), e16.getMessage());
+        final Path latin = Files.writeString(dir.resolve("latin1.txt"), START + "caf\u00e9\n",
+                StandardCharsets.ISO_8859_1);
+        final IOException e1 = assertThrows(IOException.class, () -> Histogram.read(latin));
+        final int offset = START.length() + 3;
+        assertEquals(latin + " is not UTF-8 text: the first bad byte is at offset " + offset + " (0xe9); save it as "
+                + "UTF-8", e1.getMessage());
+    }
+
     /// The tables print class names as every other jfrq table does, `int[]` for `[I`, `Object[]` for `[L...;`.
     @Test
     void theTablePrintsClassNamesPretty() throws IOException {

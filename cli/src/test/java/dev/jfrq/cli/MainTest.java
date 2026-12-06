@@ -268,6 +268,15 @@ class MainTest {
         assertEquals("jfrq " + Main.VERSION + "\n", run("info", recording.toString(), "--version").out());
     }
 
+    /// A failure is one line however its exception wrote it: RMI puts its nested cause on a
+    /// new, tab-indented line.
+    @Test
+    void aFailureIsDescribedOnOneLine() {
+        assertEquals("Exception creating connection to: 192.168.1.72; nested exception is: java.net.SocketException: "
+                + "Host is down", Main.describe(new IOException("Exception creating connection to: 192.168.1.72; "
+                + "nested exception is: \n\tjava.net.SocketException: Host is down")));
+    }
+
     @Test
     void usageErrorsExitWithTwo() {
         final Run unknown = run("frobnicate", "x.jfr");

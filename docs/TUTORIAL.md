@@ -17,8 +17,10 @@ export PATH="$PWD/live/build/install/jfrq/bin:$PWD/netty-demo/build/install/nett
 Or, from a [release](https://github.com/marregui/jfrq/releases), unzip `jfrq-<version>.zip`
 and `netty-demo-<version>.zip` and put the `bin/` directory of each on the `PATH`.
 
-Both launchers run the JVM in `JAVA_HOME` when it is set, and the `java` on the `PATH`
-when it is not; either way it must be JDK 25.
+Every launcher needs JDK 25 or later. `jfrq` and `jfrq-live` take `JFRQ_JAVA_HOME` if set,
+else `JAVA_HOME`, passed over when it is older than 25 ([USAGE.md](USAGE.md) says for what),
+else the `java` on the `PATH`; `netty-demo` runs the JVM in `JAVA_HOME` when it is set, and
+the `java` on the `PATH` when it is not.
 
 ## 1. The demo service
 

@@ -34,7 +34,7 @@ the text report.
   `UNEXPLAINED`), `evidence` (`EVENT`, `SAMPLES`, `SILENCE`), `sight` (`CLEAR`,
   `NATIVE_SAMPLER`, `JAVA_SAMPLER`, `OWN_ABSENCE`), lock `kind` (`MONITOR_ENTER`, `PARK`),
   waits `kind` (`WAIT`, `PARK`), finding `kind` (`OUT_OF_MEMORY`, `EVACUATION_FAILED`, `FULL_GC`, `GC_TIME_OVER_GOAL`,
-  `PAUSE_OVER_TARGET`, `HUMONGOUS_ALLOCATION`, `METASPACE_GC`, `SYSTEM_GC`), trend `unit`
+  `PAUSE_OVER_TARGET`, `LATE_WAKEUP`, `HUMONGOUS_ALLOCATION`, `METASPACE_GC`, `SYSTEM_GC`), trend `unit`
   (`BYTES`, `COUNT`, `FRACTION`).
 - **A stack** is `{"frames": [...], "culprit": ..., "truncated": ...}`: the innermost
   frames as a stack trace prints them (twelve at most; six for a lock site, the depth sites

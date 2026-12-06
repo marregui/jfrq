@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -179,6 +180,16 @@ public final class Main {
             that cannot be written or is a recording being read)
             """.formatted(VERSION);
 
+    private static final List<String> COMMANDS = List.of("info", "hot", "procs", "waits", "alloc", "locks", "stalls",
+            "health");
+    /** Words people reach for that name no command, each with the command that answers it. */
+    private static final Map<String, String> MEANT = Map.of(
+            "gc", "collections and pauses are in 'health'",
+            "exceptions", "'health' counts the throwables created and where",
+            "cpu", "CPU samples are in 'hot'",
+            "profile", "CPU samples are in 'hot'",
+            "memory", "'alloc' for allocation, 'health' for the heap after each collection",
+            "threads", "'info --thread GLOB' for threads by name, 'hot' for their CPU");
     private static final Set<String> COMMON_VALUED = Set.of("top", "html");
     private static final Set<String> COMMON_FLAGS = Set.of("help", "version", "timing", "json");
 
@@ -202,7 +213,7 @@ public final class Main {
             case "stalls" -> valued.addAll(Set.of("thread", "gap", "idle", "app"));
             case "health" -> {
             }
-            default -> throw new Args.UsageException("unknown command '" + command + "'");
+            default -> throw Args.unknownCommand(command, COMMANDS, MEANT);
         }
         return Args.parse(rest, valued, flags);
     }
@@ -326,9 +337,17 @@ public final class Main {
             case final FileAlreadyExistsException f -> "already exists: " + f.getFile();
             case final NotDirectoryException d -> "not a directory: " + d.getFile();
             case final FileSystemException f when f.getReason() == null -> "cannot use " + f.getFile();
-            default -> e.getMessage();
+            default -> oneLine(e.getMessage() == null ? e.toString() : e.getMessage());
         };
     }
+
+    /** {@code text} with each line break, and the spaces around it, made one space. */
+    public static String oneLine(final String text) {
+        // RMI nests its cause on a new, tab-indented line, which would split a one-line report.
+        return NEW_LINES.matcher(text).replaceAll(" ");
+    }
+
+    private static final Pattern NEW_LINES = Pattern.compile("\\s*\\R\\s*");
 
     /** Runs a command and returns the exit status without calling {@link System#exit}. */
     int run(final String[] argv) {
