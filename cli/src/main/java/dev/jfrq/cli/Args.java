@@ -164,6 +164,72 @@ public final class Args {
         }
     }
 
+    /**
+     * The usage error for {@code word}, which names none of {@code commands}. A question quoted
+     * into one argument is said to be one; a word in {@code meant} (another tool's word for a
+     * command, such as jcmd's {@code dump}) gets its entry; a word two edits or fewer from a
+     * command gets that command; anything else gets the list.
+     */
+    public static UsageException unknownCommand(final String word, final List<String> commands,
+            final Map<String, String> meant) {
+        final String head = "unknown command '" + word + "'";
+        if (word.chars().anyMatch(Character::isWhitespace)) {
+            return new UsageException(head + ": the command and its options came as one argument; unquote them");
+        }
+        final String hint = meant.get(word);
+        if (hint != null) {
+            return new UsageException(head + ": " + hint);
+        }
+        final String closest = closest(word, commands);
+        return new UsageException(head + (closest != null ? "; did you mean '" + closest + "'?"
+                : "; the commands are " + String.join(", ", commands)));
+    }
+
+    /**
+     * The command {@code word} most likely abbreviates or misspells, or null: a command it
+     * begins, else one with the same first letter within one edit for a word of up to four
+     * letters and two for a longer one. Without the first letter and the shorter reach, short
+     * words matched commands nobody meant ({@code top} to {@code stop}, {@code kill} to {@code full}).
+     */
+    private static String closest(final String word, final List<String> commands) {
+        for (final String c : commands) {
+            if (!word.isEmpty() && c.startsWith(word)) {
+                return c;
+            }
+        }
+        final int reach = word.length() <= 4 ? 1 : 2;
+        String closest = null;
+        int best = reach + 1;
+        for (final String c : commands) {
+            if (!word.isEmpty() && c.charAt(0) == word.charAt(0)) {
+                final int d = edits(word, c);
+                if (d < best) {
+                    best = d;
+                    closest = c;
+                }
+            }
+        }
+        return closest;
+    }
+
+    /** Levenshtein distance; command words are short, so the quadratic table costs nothing. */
+    private static int edits(final String a, final String b) {
+        final int[] previous = new int[b.length() + 1];
+        final int[] current = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) {
+            previous[j] = j;
+        }
+        for (int i = 1; i <= a.length(); i++) {
+            current[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                final int substitution = previous[j - 1] + (a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1);
+                current[j] = Math.min(substitution, Math.min(previous[j], current[j - 1]) + 1);
+            }
+            System.arraycopy(current, 0, previous, 0, current.length);
+        }
+        return previous[b.length()];
+    }
+
     /** A usage error: the message is printed with the command's help and exit code 2. */
     public static final class UsageException extends RuntimeException {
         @Serial

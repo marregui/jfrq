@@ -28,6 +28,24 @@ application {
     mainClass = "dev.jfrq.live.Live"
 }
 
+// Both Unix launchers pass over a JAVA_HOME older than 25 (src/scripts/java25.sh): with the
+// stock script it decides the JVM even when PATH has a 25, and the run dies on class version 69.
+fun CreateStartScripts.checkJava25() {
+    // Locals, not script properties: the configuration cache cannot serialize the script.
+    val snippet = project.file("src/scripts/java25.sh")
+    val marker = "# Determine the Java command to use to start the JVM."
+    inputs.file(snippet)
+    doLast {
+        val text = unixScript.readText()
+        check(text.contains(marker)) { "the start script no longer has '$marker'" }
+        unixScript.writeText(text.replace(marker, snippet.readText() + marker))
+    }
+}
+
+tasks.startScripts {
+    checkJava25()
+}
+
 // jfrq's launcher, on cli and core only (live's runtime classpath, without live's own jar).
 // Start-up is most of the cost on a small recording. AppCDS keeps a dynamic archive of the
 // loaded classes next to the jars after the first run; later runs map it instead of loading
@@ -48,6 +66,7 @@ val jfrqStartScripts = tasks.register<CreateStartScripts>("jfrqStartScripts") {
         unixScript.writeText(unixScript.readText().replace("APP_HOME_PLACEHOLDER", "'\"\$APP_HOME\"'"))
         windowsScript.writeText(windowsScript.readText().replace("APP_HOME_PLACEHOLDER", "%APP_HOME%"))
     }
+    checkJava25()
 }
 
 // The one distribution of the tools: jfrq-live already carries cli and core, so jfrq's

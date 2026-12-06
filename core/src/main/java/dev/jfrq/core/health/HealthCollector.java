@@ -56,7 +56,16 @@ public final class HealthCollector implements JfrReader.Sink {
             EventKinds.JAVA_THREAD_STATISTICS, EventKinds.RESIDENT_SET_SIZE, EventKinds.EXCEPTION_STATISTICS,
             EventKinds.JAVA_EXCEPTION_THROW, EventKinds.JAVA_ERROR_THROW, EventKinds.EVACUATION_FAILED,
             EventKinds.THREAD_CPU_LOAD, EventKinds.THREAD_START, EventKinds.NATIVE_MEMORY_USAGE,
-            EventKinds.NATIVE_MEMORY_USAGE_TOTAL, EventKinds.OS_INFORMATION, EventKinds.JVM_INFORMATION);
+            EventKinds.NATIVE_MEMORY_USAGE_TOTAL, EventKinds.OS_INFORMATION, EventKinds.JVM_INFORMATION,
+            EventKinds.THREAD_SLEEP, EventKinds.THREAD_PARK);
+
+    /**
+     * How far past its timeout a timed sleep or park must wake to be a finding. On 2026-12-06 three
+     * JVMs on JDK 25 GA overslept a 250 ms sleep by 1.3 s to 37.6 s, 11 times in 20 minutes
+     * (JDK-8369227, virtual threads left parked); on 25.0.5.1 none of about 22,400 such sleeps
+     * overran by this much. A GC pause or a busy machine delays a wake-up by milliseconds.
+     */
+    static final long LATE_WAKEUP_NANOS = 1_000_000_000L;
 
     /** Collectors whose every collection is of the whole heap, in a pause. */
     static final Set<String> FULL_COLLECTORS = Set.of("G1Full", "SerialOld", "ParallelOld");
@@ -109,6 +118,13 @@ public final class HealthCollector implements JfrReader.Sink {
     /** When each {@code jdk.JavaErrorThrow} happened: each is one throwable the running total counted twice. */
     private final LongList errorTimes = new LongList(8);
     private long samples;
+    /** Timed sleeps and parks that woke {@link #LATE_WAKEUP_NANOS} or more after their timeout. */
+    private long lateWakeups;
+    private long lateOnVirtual;
+    /** The worst of them: how far past its timeout, what it asked for, and its thread; null until one. */
+    private long worstLateNanos;
+    private long worstLateAskedNanos;
+    private ThreadRef worstLateThread;
 
     private Interner interner = new Interner();
     private HealthReport report;
@@ -207,6 +223,12 @@ public final class HealthCollector implements JfrReader.Sink {
                 errors.increment(cls == null ? "?" : cls, 1);
                 errorTimes.add(Events.startNanos(e));
             }
+            // In the recording's own unit: nanoseconds on JDK 25, milliseconds on JDK 17.
+            case EventKinds.THREAD_SLEEP ->
+                    wakeup(e, Events.durationNanosOr(e, Fields.TIME, Nulls.LONG_NULL, interner));
+            // Nanoseconds on every JDK, Long.MIN_VALUE for an untimed park; a deadline (parkUntil) is
+            // on the wall clock, which the event's tick-clock end can disagree with, so it is left out.
+            case EventKinds.THREAD_PARK -> wakeup(e, Events.longOr(e, Fields.TIMEOUT, Nulls.LONG_NULL, interner));
             default -> {
             }
         }
@@ -239,6 +261,27 @@ public final class HealthCollector implements JfrReader.Sink {
         pauseNanos += Events.durationNanosOr(e, Fields.SUM_OF_PAUSES, 0, interner);
         longestPauses.add(Events.durationNanosOr(e, Fields.LONGEST_PAUSE, 0, interner));
         pauseTimes.add(t);
+    }
+
+    /** A timed sleep or park that asked for {@code askedNanos}; one that woke far past it is counted. */
+    private void wakeup(@Transient final RecordedEvent e, final long askedNanos) {
+        if (askedNanos <= 0) {
+            return;
+        }
+        final long startNanos = Events.startNanos(e);
+        final long lateNanos = Events.endNanos(e) - startNanos - askedNanos;
+        if (lateNanos < LATE_WAKEUP_NANOS) {
+            return;
+        }
+        final ThreadRef thread = interner.thread(e);
+        lateWakeups++;
+        lateOnVirtual += thread != null && thread.isVirtual() ? 1 : 0;
+        when(Finding.Kind.LATE_WAKEUP, startNanos);
+        if (lateNanos > worstLateNanos) {
+            worstLateNanos = lateNanos;
+            worstLateAskedNanos = askedNanos;
+            worstLateThread = thread;
+        }
     }
 
     private void when(final Finding.Kind kind, final long t) {
@@ -570,6 +613,18 @@ public final class HealthCollector implements JfrReader.Sink {
                         + " paused longer than the target of " + Durations.format(gc.pauseTargetNanos())
                         + " (MaxGCPauseMillis)", "the longest " + Durations.format(gc.longestPauseNanos()));
             }
+        }
+        if (lateWakeups > 0) {
+            final String what = lateWakeups + (lateWakeups == 1 ? " timed sleep or park" : " timed sleeps or parks")
+                    + " woke " + Durations.format(LATE_WAKEUP_NANOS) + " or more after the timeout (" + lateOnVirtual
+                    + " on virtual threads)";
+            final String on = worstLateThread == null ? "an unknown thread"
+                    : "'" + worstLateThread.name() + "'" + (worstLateThread.isVirtual() ? " (virtual)" : "");
+            add(out, info, Finding.Kind.LATE_WAKEUP, lateWakeups, what, "the worst asked for "
+                    + Durations.format(worstLateAskedNanos) + " and woke " + Durations.format(worstLateNanos)
+                    + " late, on " + on + ". A thread that was due ran that much later: the JVM did not schedule it"
+                    + " (JDK 25 before 25.0.3 strands virtual threads in timed parks, JDK-8369227), the process was"
+                    + " stopped, or the machine had no CPU to give it");
         }
         cause(gc, info, HUMONGOUS, Finding.Kind.HUMONGOUS_ALLOCATION, "an object of half a G1 region or more, "
                 + "allocated straight into the old generation, forced a collection", out);

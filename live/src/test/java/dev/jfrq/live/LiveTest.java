@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -127,6 +128,13 @@ class LiveTest {
         final Run unknown = run(PID, "frobnicate");
         assertEquals(2, unknown.status());
         assertTrue(unknown.err().contains("unknown command 'frobnicate'"));
+        // pgrep's two pids, and jcmd's word for a dump.
+        final Run twoPids = run(PID, "150", "status");
+        assertEquals(2, twoPids.status());
+        assertTrue(twoPids.err().contains("one pid only; got " + PID + " and 150"), twoPids.err());
+        final Run dump = run(PID, "dump");
+        assertEquals(2, dump.status());
+        assertTrue(dump.err().contains("'full' dumps everything recorded, 'delta' what came since"), dump.err());
         assertEquals(2, run(PID, "status", "--out", "x.jfr").status());
         assertEquals(2, run(PID, "full", "--max-age", "1m").status());
         assertEquals(2, run(PID, "full", "extra").status());
@@ -523,6 +531,31 @@ class LiveTest {
         } finally {
             holder.destroy();
             assertTrue(holder.waitFor(30, TimeUnit.SECONDS));
+        }
+    }
+
+    /// A target whose management agent exports its stub with an address this host no longer
+    /// has (here a documentation address, as after a network change) is still reached: every
+    /// connection goes to loopback, where the agent also listens.
+    @Test
+    void attachReachesATargetWhoseStubNamesAGoneAddress() throws Exception {
+        final String java = ProcessHandle.current().info().command().orElseThrow();
+        final Process target = new ProcessBuilder(java, "-Djava.rmi.server.hostname=203.0.113.1", "-cp",
+                System.getProperty("java.class.path"), LockHolder.class.getName(), dir.toString(), "24")
+                .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        try {
+            final BufferedReader fromTarget = new BufferedReader(new InputStreamReader(target.getInputStream(),
+                    StandardCharsets.UTF_8));
+            assertEquals("locked", fromTarget.readLine());
+            // Without loopback the connect goes to 203.0.113.1 and waits for the OS's own timeout.
+            assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+                try (final Jvm jvm = Jvm.attach(Long.toString(target.pid()))) {
+                    assertTrue(jvm.sample(Duration.ofSeconds(10)).threads() > 0);
+                }
+            });
+        } finally {
+            target.getOutputStream().close();
+            assertTrue(target.waitFor(30, TimeUnit.SECONDS));
         }
     }
 

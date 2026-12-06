@@ -4,7 +4,10 @@
 package dev.jfrq.live;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CoderResult;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -67,18 +70,44 @@ record Histogram(Map<String, long[]> classes) {
      * @throws IOException when the file cannot be read, is not UTF-8, holds no histogram row, or a row does not parse
      */
     static Histogram read(final Path file) throws IOException {
+        final byte[] bytes = Files.readAllBytes(file);
         final String text;
         try {
-            text = Files.readString(file, StandardCharsets.UTF_8);
+            text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         } catch (final CharacterCodingException e) {
-            throw new IOException(file + " is not UTF-8 text: likely UTF-16, as PowerShell 5.1's '>' writes it; save "
-                    + "it as UTF-8 or ASCII (Out-File -Encoding ascii)", e);
+            throw new IOException(file + " is not UTF-8 text: " + notUtf8(bytes), e);
+        }
+        if (text.indexOf('\0') >= 0) {
+            // UTF-16 of ASCII without a byte-order mark decodes as UTF-8, a zero beside each character.
+            throw new IOException(file + " is not UTF-8 text: " + notUtf8(bytes));
         }
         final Histogram h = parse(text, file.toString());
         if (h.classes().isEmpty()) {
             throw new IOException(file + " holds no class histogram rows (num: #instances #bytes class name)");
         }
         return h;
+    }
+
+    /**
+     * Why {@code bytes} did not decode: UTF-16 only when a byte-order mark or a zero byte says
+     * so (PowerShell 5.1's {@code >} writes UTF-16 with a mark; a histogram is ASCII, so UTF-16
+     * puts a zero beside every character), else the offset of the first byte that is not UTF-8.
+     */
+    private static String notUtf8(final byte[] bytes) {
+        boolean utf16 = bytes.length >= 2 && ((bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xFE)
+                || (bytes[0] == (byte) 0xFE && bytes[1] == (byte) 0xFF));
+        for (int i = 0; i < bytes.length && !utf16; i++) {
+            utf16 = bytes[i] == 0;
+        }
+        if (utf16) {
+            return "likely UTF-16, as PowerShell 5.1's '>' writes it; save it as UTF-8 or ASCII "
+                    + "(Out-File -Encoding ascii)";
+        }
+        final ByteBuffer in = ByteBuffer.wrap(bytes);
+        final CoderResult result = StandardCharsets.UTF_8.newDecoder().decode(in, CharBuffer.allocate(bytes.length),
+                true);
+        return result.isError() ? "the first bad byte is at offset " + in.position() + " (0x"
+                + Integer.toHexString(bytes[in.position()] & 0xFF) + "); save it as UTF-8" : "save it as UTF-8";
     }
 
     long instances(final String name) {

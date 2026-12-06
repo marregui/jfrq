@@ -39,9 +39,11 @@ zip, `jfrq-<version>.zip` from the
 [releases page](https://github.com/marregui/jfrq/releases), unzips to the same layout:
 `bin/` with both launchers, `lib/` with the jars.
 
-The launcher runs the JVM in `JAVA_HOME` when that is set and a `java` from the `PATH`
-only when it is not; either way it must be JDK 25, so an older `JAVA_HOME` is not rescued
-by a newer `java` on the `PATH`.
+Both launchers need JDK 25 or later. `JFRQ_JAVA_HOME`, when set, names the JDK to run.
+Otherwise they run the JVM in `JAVA_HOME`, unless its `release` file says an older Java: then
+they take the JDK macOS's `/usr/libexec/java_home -v 25+` names when that is 25 or later, or
+else the `java` on the `PATH`, saying so on standard error. With no `JAVA_HOME`, the `java` on the
+`PATH` runs. The Windows launchers do not check: there `JAVA_HOME` must be a JDK 25.
 
 The first run writes an AppCDS archive to `lib/jfrq.jsa` next to the jars, which makes
 every later run start in about a tenth of a second; if the directory is not writable
@@ -296,8 +298,9 @@ absences are why, and the sampling period that would help.
 once-a-second statistics and the throwables it created.
 
 **Findings.** An `OutOfMemoryError` for direct memory, a failed evacuation, a full
-collection, GC time or pauses over the collector's own goals, a collection forced by a
-humongous allocation, metaspace or `System.gc()`. A finding is only something the JVM
+collection, GC time or pauses over the collector's own goals, a timed sleep or park that
+woke a second or more after its timeout, a collection forced by a humongous allocation,
+metaspace or `System.gc()`. A finding is only something the JVM
 itself reported, each with when it happened (`5 collections caused by Metadata GC Threshold, from +0.487s to +1.152s` is a
 JVM starting; the same five spread over an hour are classes loaded faster than they are
 unloaded).

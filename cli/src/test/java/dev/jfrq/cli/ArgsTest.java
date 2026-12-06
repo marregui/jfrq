@@ -4,6 +4,7 @@
 package dev.jfrq.cli;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
@@ -88,5 +89,32 @@ class ArgsTest {
         final Args.UsageException e = assertThrows(Args.UsageException.class,
                 () -> parse("--thread", ",").globs("thread"));
         assertEquals("--thread must name at least one pattern", e.getMessage());
+    }
+
+    /// A word that names no command gets the likeliest one meant: a question quoted into one
+    /// argument is said to be one, another tool's word gets its entry, a near miss the nearest
+    /// command, and anything else the list.
+    @Test
+    void anUnknownCommandSaysWhatWasLikelyMeant() {
+        final List<String> commands = List.of("locks", "stalls", "health");
+        final Map<String, String> meant = Map.of("gc", "collections are in 'health'");
+        assertEquals("unknown command 'locks --top 5': the command and its options came as one argument; unquote them",
+                Args.unknownCommand("locks --top 5", commands, meant).getMessage());
+        assertEquals("unknown command 'gc': collections are in 'health'",
+                Args.unknownCommand("gc", commands, meant).getMessage());
+        assertEquals("unknown command 'lcoks'; did you mean 'locks'?",
+                Args.unknownCommand("lcoks", commands, meant).getMessage());
+        assertEquals("unknown command 'stall'; did you mean 'stalls'?",
+                Args.unknownCommand("stall", commands, meant).getMessage());
+        assertEquals("unknown command 'frobnicate'; the commands are locks, stalls, health",
+                Args.unknownCommand("frobnicate", commands, meant).getMessage());
+        // A short word reaches one edit, and only commands with its first letter; a prefix wins.
+        final List<String> live = List.of("status", "start", "stop", "full", "delta", "histo");
+        assertEquals("unknown command 'stat'; did you mean 'status'?",
+                Args.unknownCommand("stat", live, Map.of()).getMessage());
+        for (final String word : List.of("top", "kill", "list")) {
+            assertEquals("unknown command '" + word + "'; the commands are status, start, stop, full, delta, histo",
+                    Args.unknownCommand(word, live, Map.of()).getMessage());
+        }
     }
 }

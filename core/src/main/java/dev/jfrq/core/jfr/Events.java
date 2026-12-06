@@ -3,6 +3,7 @@
 
 package dev.jfrq.core.jfr;
 
+import java.time.Duration;
 import java.time.Instant;
 import jdk.jfr.consumer.RecordedClass;
 import jdk.jfr.consumer.RecordedEvent;
@@ -105,12 +106,20 @@ public final class Events {
 
     /**
      * A timespan field in nanoseconds, whatever unit the recording stores it in (GC pause sums
-     * are in ticks), or {@code fallback}.
+     * are in ticks), or {@code fallback}. A span too long for a {@code long} of nanoseconds is
+     * {@link Long#MAX_VALUE}: {@code Thread.sleep(Long.MAX_VALUE)} records its {@code time} as
+     * {@code ChronoUnit.FOREVER}, which {@code toNanos} cannot hold.
      */
     public static long durationNanosOr(@Transient final RecordedEvent e, final int field, final long fallback,
             final Interner interner) {
-        return has(e, field, interner) ? e.getDuration(Fields.nameOf(field)).toNanos() : fallback;
+        if (!has(e, field, interner)) {
+            return fallback;
+        }
+        final Duration d = e.getDuration(Fields.nameOf(field));
+        return d.compareTo(LONGEST_NANOS) >= 0 ? Long.MAX_VALUE : d.toNanos();
     }
+
+    private static final Duration LONGEST_NANOS = Duration.ofNanos(Long.MAX_VALUE);
 
     public static double doubleOr(@Transient final RecordedEvent e, final int field, final double fallback,
             final Interner interner) {

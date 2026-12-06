@@ -54,7 +54,8 @@ replacing a file of that name; the default, `<pid>-<command>-<HHmmss.SSS>Z.jfr` 
 current directory, is stamped to the millisecond in UTC and never replaces a file. A dump is
 readable by its owner only (mode 0600): a recording can hold command lines, environment
 variables and system properties. `--state DIR` is where cursors live (default
-`~/.jfrq/live`).
+`~/.jfrq/live`, from the JVM's `user.home`: as root in a container that is `/root`
+whatever `$HOME` says, so give `--state` there).
 
 Everything that can be checked without the JVM is checked before attaching: the options,
 and the `jfrq` question after `--` with the dump standing in as its recording. A typo
@@ -208,6 +209,11 @@ reading the cursor to advancing it, and the second one says it is waiting.
   JDK's own hostname lookup time out inside that start; `jfrq-live` avoids the same
   lookup on its side by naming its RMI endpoint `127.0.0.1`, but cannot do so for the
   target. The local connector talks over loopback whatever the name says.
+- **The target's agent names an address the machine may lose.** The agent exports its
+  connector with the host the target resolved when it started (the LAN address), for the
+  rest of its life. After a network change (Wi-Fi to a hotspot, a VPN, a link-local
+  interface gone) that address is gone; `jfrq-live` dials every connection on loopback,
+  where the agent also listens, so the target stays reachable.
 - **No running recording**: `full` and `delta` need one. `start` one, or run the JVM
   with `-XX:StartFlightRecording` (with the settings in [RECORDING.md](RECORDING.md),
   plus `maxage=10m`).

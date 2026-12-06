@@ -27,8 +27,9 @@ flowchart LR
 order: an `OutOfMemoryError` created; a collection that failed to evacuate; a full
 collection (`G1Full`, `SerialOld`, `ParallelOld`); pause time over the JVM's own goal of
 `1 / (1 + GCTimeRatio)` of the time (7.7 % for G1's default 12); a pause over
-`MaxGCPauseMillis`; a collection caused by a humongous allocation, by the metaspace
-threshold, or by `System.gc()`. Each carries its count and when it first and last
+`MaxGCPauseMillis`; a timed sleep or park that woke a second or more after its timeout;
+a collection caused by a humongous allocation, by the metaspace threshold, or by
+`System.gc()`. Each carries its count and when it first and last
 happened. The times carry the distinction a rule could not: five metaspace collections
 in the first 1.2 s are a JVM starting, and the same five spread over an hour are classes
 loaded faster than they are unloaded. `GCConfiguration` reports a pause target only when
@@ -52,6 +53,20 @@ as a collection of its own, with the cause of the young pause that started it, a
 millisecond earlier. Counting both counted every humongous and metaspace trigger twice
 (eight humongous collections on the soak recording that were four), so a `G1Old` event
 counts as a collection and adds its pauses (remark and cleanup), but not a cause.
+
+**A thread due to wake that the JVM did not run is a finding.** `jdk.ThreadSleep` carries
+the time asked for (`time`) and `jdk.ThreadPark` its relative `timeout` (nanoseconds; an
+untimed park has none); a sleep or park whose duration exceeds that by a second or more
+woke that late. The JDK 25 GA release strands virtual threads in timed parks (JDK-8369227,
+fixed in 25.0.3): on 2026-12-06 three JVMs on 25+36 overslept a 250 ms sleep by 1.3 s to
+37.6 s, 11 times in 20 minutes, and none of about 22,400 such sleeps did on 25.0.5.1, so
+one second separates the two by a wide margin, while a collection or a busy machine delays
+a wake-up by milliseconds. A process stopped (`SIGSTOP`, a debugger) does the same, which
+is how the test makes one. A `parkUntil` deadline is on the wall clock, which the event's
+end, a tick-clock time, can disagree with, so deadlines are left out. Counted against
+`jfr print` over the three JVMs' windows (5, 4 and 3), the finding agreed in each. Reading
+both event types costs `health` 0.31 s → 0.38 s on a 33 MB recording with 90 minutes of
+parks (four interleaved runs each).
 
 **Trends are numbers without a verdict.** Heap after GC, resident set, live threads and
 JVM and machine CPU each get their start, end, range, mean, and the floor (the lowest
