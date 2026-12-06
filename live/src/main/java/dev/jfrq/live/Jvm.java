@@ -145,6 +145,7 @@ public final class Jvm implements Closeable {
             throw e;
         }
         vm.detach();
+        LoopbackSockets.install();
         final JMXConnector connector = JMXConnectorFactory.connect(new JMXServiceURL(address));
         try {
             final MBeanServerConnection mbsc = connector.getMBeanServerConnection();

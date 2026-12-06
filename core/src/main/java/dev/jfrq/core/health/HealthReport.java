@@ -24,10 +24,10 @@ import dev.jfrq.core.util.Durations;
  *
  * <p>A finding is only ever one of {@link Finding.Kind}, each read from the JVM's own events:
  * an out-of-memory error Java code created, a collection that failed or took the whole heap, a line it draws for
- * itself (its GC time goal, its pause target) and crossed, or a collection forced by
- * something other than a full young generation. A trend is not a finding: whether 3 MB of
- * resident growth in four minutes matters is the reader's call, so the numbers are reported
- * and no verdict is attached to them.
+ * itself (its GC time goal, its pause target) and crossed, a timed sleep or park that woke
+ * long after its timeout, or a collection forced by something other than a full young
+ * generation. A trend is not a finding: whether 3 MB of resident growth in four minutes
+ * matters is the reader's call, so the numbers are reported and no verdict is attached to them.
  *
  * @param info       the recording
  * @param findings   in {@link Finding.Kind} order, the most serious first
@@ -55,8 +55,8 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
 
     /** What both renderers say when there is no finding. */
     public static final String NO_FINDINGS = "no OutOfMemoryError Java code created, no failed evacuation or full "
-            + "collection, GC time and pauses within the JVM's goals, and no collection forced by a humongous "
-            + "allocation, metaspace or System.gc()";
+            + "collection, GC time and pauses within the JVM's goals, no timed sleep or park a second late, and no "
+            + "collection forced by a humongous allocation, metaspace or System.gc()";
 
     /** What a throwable's site is, in the words both renderers print above the sites. */
     public static final String SITE_RULE = "the first frame outside the JDK below the throwable's own construction";
@@ -228,7 +228,8 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
     /**
      * One condition the JVM reports about itself: code ran out of direct memory, it found no
      * room in the heap to copy live objects to, collected the whole heap in a pause, missed its own goals,
-     * or was made to collect by something other than a full young generation.
+     * left a thread asleep long past its timeout, or was made to collect by something other than a full
+     * young generation.
      *
      * @param count      how many times it happened in the window
      * @param firstNanos when it first happened, epoch nanoseconds; {@code Nulls.LONG_NULL} for a
@@ -251,6 +252,7 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
             FULL_GC,
             GC_TIME_OVER_GOAL,
             PAUSE_OVER_TARGET,
+            LATE_WAKEUP,
             HUMONGOUS_ALLOCATION,
             METASPACE_GC,
             SYSTEM_GC

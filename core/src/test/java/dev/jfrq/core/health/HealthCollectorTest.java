@@ -3,7 +3,10 @@
 
 package dev.jfrq.core.health;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -40,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * {@link HealthCollector} on one real recording of a JVM in trouble: two {@code System.gc()}
@@ -364,6 +368,111 @@ class HealthCollectorTest {
         assertEquals((long) nmt.size() - 1, doc.get("nativeMemoryCategories"));
         assertEquals(cpu.share(), (double) map(doc, "threadCpu").get("share"), 1e-9);
         assertTrue(Html.health(r, 3).contains("Native memory ("), "the page has the section");
+    }
+
+    /// A JVM stopped (SIGSTOP) for 1.5 s while a thread sleeps 50 ms at a time: that sleep wakes
+    /// more than a second past its timeout, the finding counts it and names the thread, and a
+    /// sleep that woke on time is not counted. No SIGSTOP on Windows.
+    @Test
+    void aTimedSleepThatWokeLongAfterItsTimeoutIsAFinding() throws Exception {
+        assumeFalse(System.getProperty("os.name").startsWith("Windows"), "no SIGSTOP");
+        final Path file = dir.resolve("late.jfr");
+        final Process p = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(),
+                "-XX:StartFlightRecording=filename=" + file + ",settings=default", "-Xlog:disable",
+                "-Xlog:all=error:stderr", "-cp", System.getProperty("java.class.path"), Sleeper.class.getName())
+                .redirectError(dir.resolve("late.log").toFile()).start();
+        try {
+            final BufferedReader out = new BufferedReader(new InputStreamReader(p.getInputStream(),
+                    StandardCharsets.UTF_8));
+            assertEquals(Sleeper.READY, out.readLine(), () -> read(dir.resolve("late.log")));
+            signal("-STOP", p.pid());
+            try {
+                Thread.sleep(1_500);
+            } finally {
+                signal("-CONT", p.pid());
+            }
+            p.getOutputStream().close();
+            assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the sleeping JVM finished");
+        } finally {
+            p.destroy();
+        }
+        assertEquals(0, p.exitValue(), () -> read(dir.resolve("late.log")));
+
+        final HealthCollector health = new HealthCollector();
+        JfrReader.read(file, health);
+        final Finding late = health.report().findings().stream().filter(f -> f.kind() == Finding.Kind.LATE_WAKEUP)
+                .findFirst().orElseThrow(() -> new AssertionError(health.report().findings().toString()));
+        // The sleeper's one sleep straddles the stop; a timed park of the JVM's own can too.
+        long expected = 0;
+        boolean sleeperLate = false;
+        for (final RecordedEvent e : RecordingFile.readAllEvents(file)) {
+            final String type = e.getEventType().getName();
+            final long asked = type.equals("jdk.ThreadSleep") ? e.getDuration("time").toNanos()
+                    : type.equals("jdk.ThreadPark") ? e.getLong("timeout") : 0;
+            if (asked > 0 && e.getDuration().toNanos() - asked >= HealthCollector.LATE_WAKEUP_NANOS) {
+                expected++;
+                sleeperLate |= Sleeper.THREAD.equals(e.getThread().getJavaName());
+            }
+        }
+        assertTrue(sleeperLate, "the stop made the sleeper late");
+        assertEquals(expected, late.count(), late.text());
+        assertTrue(late.text().contains(" woke 1.00 s or more after the timeout ("), late.text());
+    }
+
+    /// A sleep asked to last forever (`Thread.sleep(Long.MAX_VALUE)`, recorded as `ChronoUnit.FOREVER`)
+    /// and interrupted is read like any other: no event is dropped, and it is not a late wake-up.
+    @Test
+    void aSleepForeverThatWasInterruptedIsNeitherDroppedNorLate() throws Exception {
+        final Path forever = JfrFixtures.record(dir, "forever", r -> r.enable("jdk.ThreadSleep").withThreshold(
+                Duration.ZERO), () -> {
+            final Thread sleeper = Thread.ofPlatform().name("forever-sleeper").start(() -> {
+                try {
+                    Thread.sleep(Long.MAX_VALUE);
+                } catch (final InterruptedException _) {
+                    // Asked to stop.
+                }
+            });
+            JfrFixtures.sleep(100);
+            sleeper.interrupt();
+            sleeper.join(10_000);
+        });
+        final HealthCollector health = new HealthCollector();
+        final RecordingInfo info = JfrReader.read(forever, health);
+        assertTrue(info.warnings().isEmpty(), info.warnings().toString());
+        assertTrue(health.report().findings().stream().noneMatch(f -> f.kind() == Finding.Kind.LATE_WAKEUP),
+                health.report().findings().toString());
+    }
+
+    private static void signal(final String signal, final long pid) throws Exception {
+        final Process kill = new ProcessBuilder("kill", signal, Long.toString(pid)).inheritIO().start();
+        assertTrue(kill.waitFor(10, TimeUnit.SECONDS));
+        assertEquals(0, kill.exitValue(), "kill " + signal);
+    }
+
+    /** Sleeps 50 ms at a time on one named thread until its standard input closes. */
+    static final class Sleeper {
+        static final String THREAD = "sleeper";
+        static final String READY = "sleeping";
+
+        public static void main(final String[] args) throws Exception {
+            final Thread t = new Thread(() -> {
+                try {
+                    while (true) {
+                        Thread.sleep(50);
+                    }
+                } catch (final InterruptedException _) {
+                    // Asked to stop.
+                }
+            }, THREAD);
+            t.start();
+            System.out.print(READY + "\n");
+            System.out.flush();
+            while (System.in.read() >= 0) {
+                // Run until the parent closes the pipe.
+            }
+            t.interrupt();
+            t.join(10_000);
+        }
     }
 
     /** Burns CPU on one named thread for as many milliseconds as it is told. */

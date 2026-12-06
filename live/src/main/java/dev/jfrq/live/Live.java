@@ -194,6 +194,10 @@ public final class Live {
                 throw new Args.UsageException("missing command after the pid");
             }
             final String command = argv[1];
+            if (!command.isEmpty() && isDigits(command)) {
+                // pgrep printing two pids, as it does for a JVM and its launcher.
+                throw new Args.UsageException("one pid only; got " + argv[0] + " and " + command);
+            }
             int separator = -1;
             for (int i = 2; i < argv.length && separator < 0; i++) {
                 if (argv[i].equals("--")) {
@@ -305,7 +309,7 @@ public final class Live {
         if (cause instanceof final IOException io) {
             return "the connection to the JVM failed: " + Main.describe(io);
         }
-        return "failed: " + cause;
+        return "failed: " + Main.oneLine(cause.toString());
     }
 
     /** The pid as the JVM spells it: {@code 080524} is process 80524, with one cursor file. */
@@ -342,9 +346,18 @@ public final class Live {
             case "full", "delta", "again" -> union(common, "out");
             case "histo" -> Set.of("out");
             case "watch" -> union(common, "out", "every", "for", "sample");
-            default -> throw new Args.UsageException("unknown command '" + command + "'");
+            default -> throw Args.unknownCommand(command, COMMANDS, MEANT);
         };
     }
+
+    private static final List<String> COMMANDS = List.of("status", "start", "bound", "stop", "full", "delta", "again",
+            "histo", "watch");
+    /** Words people reach for that name no command, each with the command that answers it. */
+    private static final Map<String, String> MEANT = Map.of(
+            "dump", "'full' dumps everything recorded, 'delta' what came since the last dump",
+            "record", "'start' starts a recording",
+            "histogram", "'histo' takes a class histogram",
+            "check", "'status' lists the recordings");
 
     /**
      * Moves every {@code --ask Q} or {@code --ask=Q} of {@code given} into {@code asks}, split
