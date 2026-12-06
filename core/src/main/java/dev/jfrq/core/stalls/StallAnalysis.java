@@ -16,6 +16,7 @@ import dev.jfrq.core.coll.ObjHashSet;
 import dev.jfrq.core.coll.ObjList;
 import dev.jfrq.core.coll.ObjLongHashMap;
 import dev.jfrq.core.coll.ObjObjHashMap;
+import dev.jfrq.core.jfr.Absent;
 import dev.jfrq.core.jfr.EventKinds;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Frame;
@@ -1748,11 +1749,11 @@ public final class StallAnalysis {
                 top.stack, Evidence.SAMPLES, n);
     }
 
-    /** The culprit frame's {@link Frame#stableName()}, or {@code <no stack>}; the name is built once per frame. */
+    /** The culprit frame's {@link Frame#stableName()}, or {@link Absent#NO_STACK}; the name is built once per frame. */
     private String culpritName(final Stack stack) {
         final Frame culprit = stack.culpritOrNull();
         if (culprit == null) {
-            return "<no stack>";
+            return Absent.NO_STACK;
         }
         if (culpritKey.fromApp()) {
             final int index = appCulpritNames.keyIndex(stack);

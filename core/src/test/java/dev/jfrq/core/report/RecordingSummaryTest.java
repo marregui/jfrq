@@ -179,13 +179,14 @@ class RecordingSummaryTest {
         // The stack from the site down: the frames above it start a thread the same way for every pool.
         assertEquals("submit", top.stack().frames().getFirst().method());
         assertEquals(2, top.stack().depth());
-        // Ties are by site name.
-        assertEquals(RecordingSummary.ATTACHED, s.creators().get(1).site());
-        assertEquals(Set.of(), s.creators().get(1).parents());
+        // Ties are by site name: "(no stack)" sorts before "<attached from native code>".
+        assertEquals(RecordingSummary.NO_STACK, s.creators().get(1).site());
 
         final RecordingSummary.Starts all = RecordingSummary.starts(withStarts(starts), Glob.of("pool-*"), 15);
-        assertEquals(List.of("com.example.Listeners.submit", RecordingSummary.ATTACHED, RecordingSummary.NO_STACK,
+        assertEquals(List.of("com.example.Listeners.submit", RecordingSummary.NO_STACK, RecordingSummary.ATTACHED,
                 "com.example.Retry.submit"), all.creators().stream().map(RecordingSummary.Creator::site).toList());
+        // Native code's attaches name no parent thread.
+        assertEquals(Set.of(), all.creators().get(2).parents());
         assertTrue(RecordingSummary.startsLine(all, 0).startsWith("13 starts of 13 threads, from +1.000s "),
                 RecordingSummary.startsLine(all, 0));
         assertTrue(RecordingSummary.startsLine(all, 0).endsWith("; 1 attached from native code"));

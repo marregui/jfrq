@@ -5,6 +5,8 @@ package dev.jfrq.live;
 
 import java.io.IOException;
 
+import dev.jfrq.cli.Main;
+
 /**
  * Cleanup after a failure (G-4.3): every step is attempted, and no failure of one is dropped.
  * A step's {@link IOException} or {@link RuntimeException} is suppressed into the failure that
@@ -38,20 +40,8 @@ final class Closing {
         }
     }
 
-    /**
-     * {@code primary} with {@code next} added: {@code next} itself when there was no failure yet,
-     * else {@code primary} with {@code next} suppressed into it, unless {@code next} is an
-     * {@link Error} and {@code primary} is not, which makes {@code next} the failure.
-     */
+    /** {@link Main#chain}: the rule {@code jfrq} applies to its own failures. */
     static Throwable chain(final Throwable primary, final Throwable next) {
-        if (primary == null) {
-            return next;
-        }
-        if (next instanceof Error && !(primary instanceof Error)) {
-            next.addSuppressed(primary);
-            return next;
-        }
-        primary.addSuppressed(next);
-        return primary;
+        return Main.chain(primary, next);
     }
 }

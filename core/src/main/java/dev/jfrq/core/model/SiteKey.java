@@ -5,6 +5,8 @@ package dev.jfrq.core.model;
 
 import java.util.List;
 
+import dev.jfrq.core.jfr.Absent;
+
 /**
  * What a stack is called when sites are ranked, and therefore which stacks are one row:
  * {@code alloc --sites}, {@code hot}, {@code procs}, {@code waits} and the sites of
@@ -30,7 +32,7 @@ import java.util.List;
 public interface SiteKey {
 
     /** What a stack with no frames at all is called. */
-    String NO_STACK = "(no stack)";
+    String NO_STACK = Absent.NO_STACK;
 
     /** What {@link #below} says for a stack whose site is its innermost frame. */
     String AT_SITE = "(the site itself)";

@@ -779,10 +779,24 @@ public final class Main {
             Thread.currentThread().interrupt();
             failure = new IOException("interrupted while reading " + file, e);
         }
+        return chain(primary, failure);
+    }
+
+    /**
+     * {@code primary} with {@code next} added (G-4.3): {@code next} itself when there was no
+     * failure yet, else {@code primary} with {@code next} suppressed into it, unless {@code next}
+     * is an {@link Error} and {@code primary} is not, which makes {@code next} the failure:
+     * nothing after an {@code Error} can be trusted. The one rule for both launchers.
+     */
+    public static Throwable chain(final Throwable primary, final Throwable next) {
         if (primary == null) {
-            return failure;
+            return next;
         }
-        primary.addSuppressed(failure);
+        if (next instanceof Error && !(primary instanceof Error)) {
+            next.addSuppressed(primary);
+            return next;
+        }
+        primary.addSuppressed(next);
         return primary;
     }
 

@@ -171,10 +171,23 @@ final class Watch {
             tsv = Files.newBufferedWriter(plan.dir().resolve("samples.tsv"), StandardCharsets.UTF_8);
             tsv.write(TSV_HEADER + "\n");
         } catch (final IOException | RuntimeException | Error e) {
-            if (tsv != null) {
-                Closing.after(e, tsv::close);
+            // The connection is closed even when closing the file throws an Error; two Errors keep both.
+            Error error = null;
+            try {
+                if (tsv != null) {
+                    Closing.after(e, tsv::close);
+                }
+            } catch (final Error x) {
+                error = x;
             }
-            Closing.after(e, attached::close);
+            try {
+                Closing.after(e, attached::close);
+            } catch (final Error x) {
+                error = (Error) Closing.chain(error, x);
+            }
+            if (error != null) {
+                throw error;
+            }
             throw e;
         }
         synchronized (this) {

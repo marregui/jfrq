@@ -44,6 +44,11 @@ class ListingTest {
     @Test
     void moreNamesTheOption() {
         assertEquals("2 more sites, --sites to list them", Listing.more(2, "sites", "--sites"));
+        // One hidden row is said in the singular, whatever the plural's ending.
+        assertEquals("1 more site, --sites to list them", Listing.more(1, "sites", "--sites"));
+        assertEquals("1 more family, --top to list them", Listing.more(1, "families", "--top"));
+        assertEquals("1 more class, --top to list them", Listing.more(1, "classes", "--top"));
+        assertEquals("1 more command, --top to list them", Listing.more(1, "commands", "--top"));
     }
 
     /// Counts rank most first, then by name.

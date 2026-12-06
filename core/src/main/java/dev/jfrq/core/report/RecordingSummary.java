@@ -18,6 +18,7 @@ import java.util.TreeMap;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.health.ThreadCpu;
+import dev.jfrq.core.jfr.Absent;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
@@ -419,7 +420,7 @@ public final class RecordingSummary {
     /** What a creator row says for a thread native code attached: its start has no stack to name a site. */
     public static final String ATTACHED = "<attached from native code>";
     /** What a creator row says for a start recorded without its stack. */
-    public static final String NO_STACK = "<no stack>";
+    public static final String NO_STACK = Absent.NO_STACK;
 
     /** The most starts in any window of {@code width}, and when that window began; times ascending. */
     static Peak peak(final List<Long> times, final long width) {

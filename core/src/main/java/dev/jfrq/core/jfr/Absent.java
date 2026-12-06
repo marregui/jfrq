@@ -13,6 +13,9 @@ public final class Absent {
     /** What a {@code jdk.ThreadPark} with no {@code parkedClass} ({@code LockSupport.parkNanos}) waits on. */
     public static final String NO_BLOCKER = "(no blocker object)";
 
+    /** Where an event without a stack trace is attributed to. */
+    public static final String NO_STACK = "(no stack)";
+
     /** Who an event that names no thread is attributed to. */
     public static final String NO_THREAD = "(no thread)";
 
