@@ -25,6 +25,7 @@ import dev.jfrq.core.health.HealthReport.Series;
 import dev.jfrq.core.health.HealthReport.SiteRow;
 import dev.jfrq.core.health.HealthReport.Threads;
 import dev.jfrq.core.health.HealthReport.Throwables;
+import dev.jfrq.core.jfr.Absent;
 import dev.jfrq.core.jfr.EventKinds;
 import dev.jfrq.core.jfr.Events;
 import dev.jfrq.core.jfr.Fields;
@@ -121,7 +122,7 @@ public final class HealthCollector implements JfrReader.Sink {
     /** Timed sleeps and parks that woke {@link #LATE_WAKEUP_NANOS} or more after their timeout. */
     private long lateWakeups;
     private long lateOnVirtual;
-    /** The worst of them: how far past its timeout, what it asked for, and its thread; null until one. */
+    /** The worst of them: how far past its timeout, what it asked for, and its thread (null until one). */
     private long worstLateNanos;
     private long worstLateAskedNanos;
     private ThreadRef worstLateThread;
@@ -376,7 +377,7 @@ public final class HealthCollector implements JfrReader.Sink {
         if (site < 0 && from < depth) {
             site = from;
         }
-        final String name = site < 0 ? "<no stack>" : stack.frameQuick(site).stableName();
+        final String name = site < 0 ? Absent.NO_STACK : stack.frameQuick(site).stableName();
         // Stacks that differ above the site, or in their line numbers, are one row.
         final String key = name + "\u0000" + cls;
         final int row = bySite.keyIndex(key);

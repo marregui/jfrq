@@ -71,8 +71,22 @@ public final class Listing {
         return listed(counts, shown, Count::name, rows -> Long.toString(sum(rows, Count::count)));
     }
 
-    /** The line that stands for the rows not listed: {@code 2 more sites, --sites to list them}. */
+    /**
+     * The line that stands for the rows not listed: {@code 2 more sites, --sites to list them},
+     * and {@code 1 more site} for one; {@code what} is the plural.
+     */
     public static String more(final int hidden, final String what, final String option) {
-        return hidden + " more " + what + ", " + option + " to list them";
+        return hidden + " more " + (hidden == 1 ? singular(what) : what) + ", " + option + " to list them";
+    }
+
+    /** {@code families} to {@code family}, {@code classes} to {@code class}, {@code sites} to {@code site}. */
+    private static String singular(final String plural) {
+        if (plural.endsWith("ies")) {
+            return plural.substring(0, plural.length() - 3) + "y";
+        }
+        if (plural.endsWith("sses")) {
+            return plural.substring(0, plural.length() - 2);
+        }
+        return plural.endsWith("s") ? plural.substring(0, plural.length() - 1) : plural;
     }
 }

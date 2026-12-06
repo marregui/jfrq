@@ -48,6 +48,7 @@ import dev.jfrq.core.stalls.StallReport;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -266,6 +267,20 @@ class MainTest {
         assertEquals(0, run("stalls", recording.toString(), "-h").status());
         assertEquals("jfrq " + Main.VERSION + "\n", run("--version").out());
         assertEquals("jfrq " + Main.VERSION + "\n", run("info", recording.toString(), "--version").out());
+    }
+
+    /// Failures chain one way in both launchers: a later failure is suppressed into the first,
+    /// except an `Error` after an exception, which becomes the failure and carries the first.
+    @Test
+    void anErrorAfterAnExceptionBecomesTheFailure() {
+        final IOException first = new IOException("a.jfr: damaged");
+        final AssertionError error = new AssertionError("b.jfr");
+        assertSame(error, Main.chain(first, error));
+        assertSame(first, error.getSuppressed()[0]);
+        final IOException second = new IOException("c.jfr: damaged");
+        assertSame(error, Main.chain(error, second));
+        assertSame(second, error.getSuppressed()[1]);
+        assertSame(second, Main.chain(null, second));
     }
 
     /// A failure is one line however its exception wrote it: RMI puts its nested cause on a
@@ -635,7 +650,8 @@ class MainTest {
         assertTrue(families(all.out()).contains("waits-cli"), all.out());
         assertEquals(families(one.out()).size(), siteLines(one.out()), one.out());
         assertTrue(siteLines(all.out()) > siteLines(one.out()), all.out());
-        assertTrue(one.out().contains(" more sites, --sites to list them)"), one.out());
+        assertTrue(one.out().contains(" more site, --sites to list them)")
+                || one.out().contains(" more sites, --sites to list them)"), one.out());
         assertFalse(all.out().contains(" more sites"), all.out());
     }
 

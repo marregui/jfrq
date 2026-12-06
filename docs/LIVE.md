@@ -31,7 +31,8 @@ The module is `live/`; `./gradlew installDist` puts the launcher at
 
 ## 1. The loop
 
-Every command takes the JVM's pid first. A `jfrq` command after `--` is run on the dump
+Every command takes the JVM's pid first, except `growth`, which reads histograms already
+saved (section 7). A `jfrq` command after `--` is run on the dump
 with the dump's path inserted, so `-- stalls --thread 'x'` becomes
 `jfrq stalls <dump> --thread 'x'`.
 
@@ -46,6 +47,7 @@ with the dump's path inserted, so `-- stalls --thread 'x'` becomes
 | `stop` | Stops and closes the recording; the JVM discards its data, unless the recording has a destination (`-XX:StartFlightRecording=filename=...`), where the JVM writes it before closing it. | |
 | `watch` | Follows the JVM for `--for`: a window every `--every`, each `--ask` question on it, samples, `--histo`, a summary (section 7). | moved with each window |
 | `histo` | The JVM's class histogram, after a full GC (section 7). | |
+| `growth` | `jfrq-live growth A.txt B.txt ...`, no pid: the classes that grew from each saved histogram to the next (section 7). | |
 
 `--recording ID\|NAME` picks the recording when the JVM runs several; with one running
 recording nothing needs saying. A name two recordings share is a usage error that lists
