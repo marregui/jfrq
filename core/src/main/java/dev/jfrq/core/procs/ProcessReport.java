@@ -46,8 +46,13 @@ public record ProcessReport(RecordingInfo info, long starts, String siteKey, Lis
      */
     public String perMinuteText(final long count) {
         final double v = perMinute(count);
-        return v == 0 || v >= 1 ? String.format(Locale.ROOT, "%.1f", v)
-                : new BigDecimal(v).round(new MathContext(2)).toPlainString();
+        if (v == 0 || v >= 1) {
+            return String.format(Locale.ROOT, "%.1f", v);
+        }
+        // The shortest decimal form, so a 5 in the third digit rounds up as printed; valueOf drops
+        // trailing zeros (0.1, not 0.10), which the scale puts back.
+        final BigDecimal rounded = BigDecimal.valueOf(v).round(new MathContext(2));
+        return rounded.setScale(rounded.scale() + 2 - rounded.precision()).toPlainString();
     }
 
     /**
