@@ -105,6 +105,15 @@ class ProcessCollectorTest {
         assertEquals("0.0", r.perMinuteText(0));
     }
 
+    /// A rate whose decimal form ends in 5 rounds half up as printed: 29 starts in 200 minutes are `0.15`, not `0.14`.
+    @Test
+    void perMinuteTextRoundsTheDecimalNotItsBinaryExpansion() {
+        final ProcessReport r = new ProcessReport(new RecordingInfo(Path.of("t.jfr"),
+                new Interval(T0, T0 + 12_000 * SECOND), 1, Map.of(), Map.of(), Set.of(), List.of()), 29, "",
+                List.of(), List.of());
+        assertEquals("0.15", r.perMinuteText(29));
+    }
+
     /// More distinct command lines than the name cache holds: the cache is emptied and every start still counts.
     @Test
     void theNameCacheIsBoundedAndLosesNoStart() {

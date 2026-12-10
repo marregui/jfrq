@@ -422,7 +422,7 @@ public final class HealthCollector implements JfrReader.Sink {
         if (jvmCpuWarning != null) {
             warnings.add(jvmCpuWarning);
         }
-        report = new HealthReport(info, findings(info, gc, throwables), gc, trends, threads, throwables, cpu,
+        report = new HealthReport(info, findings(info, gc), gc, trends, threads, throwables, cpu,
                 nativeMemory(), warnings);
     }
 
@@ -561,7 +561,7 @@ public final class HealthCollector implements JfrReader.Sink {
     }
 
     /** The conditions the JVM reports about itself, in {@link Finding.Kind} order. */
-    private List<Finding> findings(final RecordingInfo info, final Gc gc, final Throwables throwables) {
+    private List<Finding> findings(final RecordingInfo info, final Gc gc) {
         final List<Finding> out = new ArrayList<>();
         final Thrown thrownOom = byClass.get(OUT_OF_MEMORY);
         final long oom = thrownOom == null ? 0 : thrownOom.times.size();
