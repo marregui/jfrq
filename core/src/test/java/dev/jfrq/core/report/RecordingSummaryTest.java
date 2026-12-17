@@ -263,9 +263,11 @@ class RecordingSummaryTest {
                 "com.example.Retry.submit"), all.creators().stream().map(RecordingSummary.Creator::site).toList());
         // Native code's attaches name no parent thread.
         assertEquals(Set.of(), all.creators().get(2).parents());
-        assertTrue(RecordingSummary.startsLine(all, 0).startsWith("13 starts of 13 threads, from +1.000s "),
-                RecordingSummary.startsLine(all, 0));
-        assertTrue(RecordingSummary.startsLine(all, 0).endsWith("; 1 attached from native code"));
+        final RecordingInfo atZero = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
+                Set.of(), List.of());
+        assertTrue(RecordingSummary.startsLine(all, atZero).startsWith("13 starts of 13 threads, from +1.000s "),
+                RecordingSummary.startsLine(all, atZero));
+        assertTrue(RecordingSummary.startsLine(all, atZero).endsWith("; 1 attached from native code"));
         assertTrue(RecordingSummary.peaksLine(all, 0).startsWith("10 in 100 ms from +1.000s 00:00:01.000Z; 10 in "),
                 RecordingSummary.peaksLine(all, 0));
     }
@@ -274,10 +276,12 @@ class RecordingSummaryTest {
     void noMatchingStartIsSaidAndTheWindowsAreEmpty() {
         final RecordingSummary.Starts none = RecordingSummary.starts(withStarts(List.of()), Glob.of("nothing-*"), 5);
         assertEquals(0, none.starts());
+        final RecordingInfo atZero = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
+                Set.of(), List.of());
         assertEquals(Nulls.LONG_NULL, none.firstNanos());
         assertEquals(new RecordingSummary.Peak(100 * MS, 0, Nulls.LONG_NULL), none.burst());
         assertEquals("no jdk.ThreadStart of a thread matching nothing-* in the recording",
-                RecordingSummary.startsLine(none, 0));
+                RecordingSummary.startsLine(none, atZero));
         // A JDK-only stack names its first frame, as a culprit does.
         final Stack jdkOnly = new Stack(List.of(new Frame("java.lang.Thread", "start", 1, false)), false);
         final RecordingSummary.Starts jdk = RecordingSummary.starts(withStarts(List.of(new ThreadCensus.Start(0,

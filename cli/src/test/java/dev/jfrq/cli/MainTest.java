@@ -16,6 +16,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -23,6 +24,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordedEvent;
 
@@ -34,6 +37,7 @@ import org.junit.jupiter.api.io.TempDir;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.jfr.Transient;
+import dev.jfrq.core.jfr.Window;
 import dev.jfrq.core.model.Interner;
 import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.Stack;
@@ -58,6 +62,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * and a thread that waits on a monitor and starts one process.
  */
 class MainTest {
+
+    /** An offset from the recording's start as jfrq prints it, {@code +3.412s}. */
+    private static final Pattern OFFSET = Pattern.compile("\\+[0-9.]+s");
 
     @TempDir
     static Path dir;
@@ -137,6 +144,8 @@ class MainTest {
             r.enable("jdk.JavaMonitorWait").withThreshold(Duration.ZERO).withStackTrace();
             r.enable("jdk.ProcessStart").withStackTrace();
             r.enable("jdk.ObjectAllocationSample").with("throttle", "2000/s").withStackTrace();
+            // The JVM's own counters, read at the chunk's two ends: a window inside the chunk holds neither.
+            r.enable("jdk.ThreadAllocationStatistics").with("period", "everyChunk");
             // For health.
             r.enable("jdk.GarbageCollection");
             r.enable("jdk.GCConfiguration");
@@ -379,6 +388,17 @@ class MainTest {
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"stalls"}, later));
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"stalls", "--thread", "x", "--gap", "50"}, later));
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"frobnicate"}, later));
+        // A window is checked before the dump: a bound that is not a time, and a pair known to be inverted.
+        assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"locks", "--from", "noon"}, later));
+        assertThrows(Args.UsageException.class,
+                () -> Main.check(new String[] {"locks", "--from", "+2s", "--to", "+1s"}, later));
+        Main.check(new String[] {"locks", "--from", "+1s", "--to", "-1s"}, later);
+        // A window empty on every recording is refused before the dump too, and names the file.
+        for (final String[] empty : List.of(new String[] {"locks", "--to", "+0s"},
+                new String[] {"locks", "--from", "-0s"})) {
+            final Args.UsageException refused = assertThrows(Args.UsageException.class, () -> Main.check(empty, later));
+            assertTrue(refused.getMessage().contains("file=" + later + "]"), refused.getMessage());
+        }
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"info", "extra"}, later));
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"locks", "--html", later.toString()}, later));
         assertThrows(NoSuchFileException.class, () -> Main.check(new String[] {"alloc", "--baseline",
@@ -401,12 +421,14 @@ class MainTest {
         final Path b = dir.resolve("junk-b.jfr");
         Files.writeString(a, "definitely not a recording, but long enough to have a header");
         Files.writeString(b, "not a recording either, and also long enough to have a header");
-        final IOException both = assertThrows(IOException.class, () -> Main.readBoth(a, new Nothing(), b, new Nothing()));
+        final IOException both = assertThrows(IOException.class, () -> Main.readBoth(Window.WHOLE, a, new Nothing(), b,
+                new Nothing()));
         assertTrue(both.getMessage().startsWith(a + ": "), both.getMessage());
         assertEquals(1, both.getSuppressed().length);
         assertTrue(both.getSuppressed()[0].getMessage().startsWith(b + ": "), both.getSuppressed()[0].getMessage());
         // An Error is not a damaged file: it leaves as itself.
-        assertThrows(Boom.class, () -> Main.readBoth(recording, new Exploding(), recording, new Nothing()));
+        assertThrows(Boom.class, () -> Main.readBoth(Window.WHOLE, recording, new Exploding(), recording,
+                new Nothing()));
 
         final Run cli = run("alloc", recording.toString(), "--baseline", b.toString());
         assertEquals(1, cli.status());
@@ -820,6 +842,97 @@ class MainTest {
         assertTrue(zero.out().contains("held by holder-cli"), zero.out());
     }
 
+    /// `--from`/`--to`: the answer says which part of the recording it covers, its offsets are
+    /// the whole recording's, so one printed pastes back into `--from` and is printed the same,
+    /// and JSON keeps `recording` the file's and adds `window`. A window that misses the file, on
+    /// one recording or on a baseline, is exit 2, as is a bound that is not a time.
+    @Test
+    void fromAndTo() throws Exception {
+        final Run whole = run("locks", recording.toString());
+        final String longest = whole.out().substring(whole.out().indexOf("LONGEST WAITS"));
+        final Matcher at = OFFSET.matcher(longest);
+        assertTrue(at.find(), longest);
+        final String offset = at.group();
+        final Path html = dir.resolve("windowed.html");
+        final Run windowed = run("locks", recording.toString(), "--from", offset, "--html", html.toString());
+        assertEquals(0, windowed.status(), windowed.err());
+        assertTrue(windowed.out().contains("\nWindow     " + offset + " "), windowed.out());
+        assertTrue(windowed.out().substring(windowed.out().indexOf("LONGEST WAITS")).contains("  " + offset + " "),
+                windowed.out());
+        assertTrue(Files.readString(html).contains("<dt>Window</dt><dd>" + offset + " "), Files.readString(html));
+
+        final Map<String, Object> doc = JsonParser.object(run("locks", recording.toString(), "--from", offset,
+                "--to", "-1ms", "--top", "100", "--json").out());
+        final Map<String, Object> file = JsonParser.object(run("locks", recording.toString(), "--top", "100",
+                "--json").out());
+        final Map<String, Object> window = map(doc, "window");
+        assertEquals(file.get("recording"), doc.get("recording"));
+        assertTrue(((Number) window.get("startOffsetNanos")).longValue() > 0, window.toString());
+        assertTrue(((Number) window.get("durationNanos")).longValue()
+                < ((Number) map(doc, "recording").get("durationNanos")).longValue(), window.toString());
+        // A wait inside the window has the offset it has in the whole recording's answer.
+        final Map<Object, Object> wholeOffsets = new HashMap<>();
+        for (final Object w : list(file, "longest")) {
+            wholeOffsets.put(object(w).get("start"), object(w).get("offsetNanos"));
+        }
+        int matched = 0;
+        for (final Object w : list(doc, "longest")) {
+            final Object wholeOffset = wholeOffsets.get(object(w).get("start"));
+            if (wholeOffset != null) {
+                assertEquals(wholeOffset, object(w).get("offsetNanos"), w.toString());
+                matched++;
+            }
+        }
+        assertTrue(matched > 0, doc.toString());
+
+        // Two recordings under one window: each says so beside its findings.
+        final Path copy = Files.copy(recording, dir.resolve("windowed-copy.jfr"));
+        final Run both = run("health", recording.toString(), copy.toString(), "--from", "+1ms");
+        assertEquals(0, both.status(), both.err());
+        assertEquals(2, both.out().split("\n  Window   \\+0\\.001s ", -1).length - 1, both.out());
+
+        // A stall's printed start, pasted back, selects a window that still holds that stall.
+        final String[] stallArgs = {"stalls", recording.toString(), "--thread", "loop-*", "--gap", "50ms"};
+        final Run stalls = run(stallArgs);
+        final Matcher stallAt = OFFSET.matcher(stalls.out().substring(stalls.out().indexOf("STALLS >=")));
+        assertTrue(stallAt.find(), stalls.out());
+        final String[] pasted = Arrays.copyOf(stallArgs, stallArgs.length + 2);
+        pasted[stallArgs.length] = "--from";
+        pasted[stallArgs.length + 1] = stallAt.group();
+        final Run again = run(pasted);
+        assertEquals(0, again.status(), again.err());
+        assertTrue(again.out().substring(again.out().indexOf("STALLS >=")).contains(" " + stallAt.group() + " "),
+                again.out());
+        // The timeline's axis starts at the window, read as an offset from the recording's start.
+        final Path stallsHtml = dir.resolve("windowed-stalls.html");
+        assertEquals(0, run("stalls", recording.toString(), "--thread", "loop-*", "--gap", "50ms",
+                "--from", "+0.5s", "--html", stallsHtml.toString()).status());
+        assertTrue(Files.readString(stallsHtml).contains("class=\"axis\">+0.500s</text>"),
+                Files.readString(stallsHtml));
+
+        // A window inside the one chunk holds no reading of the JVM's allocation counters: said, not left out.
+        final Run alloc = run("alloc", recording.toString(), "--from", "+1ms", "--to", "-1ms");
+        assertTrue(alloc.out().contains("Counted    none in the window"), alloc.out());
+        // A recording that never wrote the counters is not told they fell outside the window.
+        final Run uncounted = run("alloc", spawnRecording().toString(), "--from", "+1ms");
+        assertFalse(uncounted.out().contains("Counted"), uncounted.out());
+        // An absence under a window is said of the window.
+        final Run noneHere = run("locks", recording.toString(), "--thread", "nobody-*", "--from", "+1ms");
+        assertTrue(noneHere.out().contains(" in the window."), noneHere.out());
+
+        final Run outside = run("locks", recording.toString(), "--from", "+1h");
+        assertEquals(2, outside.status());
+        assertTrue(outside.err().contains("outside the recording"), outside.err());
+        final Run baseline = run("alloc", recording.toString(), "--baseline", recording.toString(), "--to", "-1h");
+        assertEquals(2, baseline.status(), baseline.err());
+        final Run inverted = run("info", recording.toString(), "--from", "+2s", "--to", "+1s");
+        assertEquals(2, inverted.status());
+        assertTrue(inverted.err().contains("file=" + recording + "]"), inverted.err());
+        final Run noon = run("locks", recording.toString(), "--to", "noon");
+        assertEquals(2, noon.status());
+        assertTrue(noon.err().startsWith("jfrq: --to "), noon.err());
+    }
+
     @Test
     void stalls() throws Exception {
         final Path html = dir.resolve("stalls.html");
@@ -1100,7 +1213,7 @@ class MainTest {
         final Path a = dir.resolve("junk-c.jfr");
         Files.writeString(a, "definitely not a recording, but long enough to have a header");
         final IOException failed = assertThrows(IOException.class, () -> Main.readAll(List.of(recording, a, a),
-                List.of(new Nothing(), new Nothing(), new Nothing())));
+                Window.WHOLE, List.of(new Nothing(), new Nothing(), new Nothing())));
         assertTrue(failed.getMessage().startsWith(a + ": "), failed.getMessage());
         assertEquals(1, failed.getSuppressed().length);
     }

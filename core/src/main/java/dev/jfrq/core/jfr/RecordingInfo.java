@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +19,7 @@ import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.util.Durations;
+import dev.jfrq.core.util.TestOnly;
 
 /**
  * What a single pass over a recording learns about the recording itself: its time span,
@@ -27,8 +29,10 @@ import dev.jfrq.core.util.Durations;
  * shorter than 20 ms exists in the file.
  *
  * @param file        the recording that was read
- * @param span        the data span: first chunk start to last chunk end, from the chunk
- *                    headers alone (see {@link Chunks}), so the same for every command
+ * @param span        what the analyses cover: the data span (first chunk start to last chunk
+ *                    end, from the chunk headers alone, see {@link Chunks}, so the same for
+ *                    every command), or the part of it {@code --from}/{@code --to} chose;
+ *                    every analysis clips events to it and takes rates over it
  * @param chunks      how many chunks the file holds
  * @param eventCounts events per type name, only for types present among those the pass
  *                    read (all of them for {@code info}, the subscribed ones otherwise); iterates
@@ -39,6 +43,10 @@ import dev.jfrq.core.util.Durations;
  *                    iterates in {@link ThreadRef#ORDER}
  * @param warnings    structural problems with the file that limit every answer: truncation,
  *                    chunks that do not follow one another (files joined)
+ * @param fileSpan    the data span of the whole file, which {@code span} is unless a window was asked for
+ * @param settingHistory per event type, each {@code enabled} and {@code threshold} setting the file
+ *                    carries, in time order: a setting can change between chunks, which {@code settings}
+ *                    (the last value) hides
  */
 public record RecordingInfo(
         Path file,
@@ -47,7 +55,9 @@ public record RecordingInfo(
         Map<String, Long> eventCounts,
         Map<String, Map<String, String>> settings,
         Set<ThreadRef> threads,
-        List<String> warnings) {
+        List<String> warnings,
+        Interval fileSpan,
+        Map<String, List<Setting>> settingHistory) {
 
     /**
      * The copies iterate in a fixed order (see the parameters) and stay hashed for lookups:
@@ -61,10 +71,49 @@ public record RecordingInfo(
         settings = Collections.unmodifiableMap(new LinkedHashMap<>(copy));
         threads = ThreadRef.ordered(threads);
         warnings = List.copyOf(warnings);
+        final Map<String, List<Setting>> history = new TreeMap<>();
+        settingHistory.forEach((k, v) -> history.put(k, v.stream()
+                .sorted(Comparator.comparingLong(Setting::atNanos)).toList()));
+        settingHistory = Collections.unmodifiableMap(new LinkedHashMap<>(history));
+    }
+
+    /** A recording read whole: the span is the file's. */
+    @TestOnly
+    public RecordingInfo(
+            final Path file,
+            final Interval span,
+            final int chunks,
+            final Map<String, Long> eventCounts,
+            final Map<String, Map<String, String>> settings,
+            final Set<ThreadRef> threads,
+            final List<String> warnings
+    ) {
+        this(file, span, chunks, eventCounts, settings, threads, warnings, span, Map.of());
+    }
+
+    /**
+     * Whether {@code --from}/{@code --to} chose a part of the file: {@link #span} is then less
+     * than {@link #fileSpan}.
+     */
+    public boolean isWindowed() {
+        return !span.equals(fileSpan);
+    }
+
+    /** What the answer covers, in the words it prints: {@code the window} or {@code the recording}. */
+    public String spanName() {
+        return isWindowed() ? "the window" : "the recording";
     }
 
     private static <V> Map<String, V> sorted(final Map<String, V> map) {
         return Collections.unmodifiableMap(new LinkedHashMap<>(new TreeMap<>(map)));
+    }
+
+    /**
+     * Where every {@code +offset} jfrq prints is measured from: the start of the file, not of the
+     * window, so an offset shown pastes back into {@code --from +D}.
+     */
+    public long originNanos() {
+        return fileSpan.start();
     }
 
     public long startNanos() {
@@ -111,6 +160,38 @@ public record RecordingInfo(
         return setting(eventType, "enabled").map(Boolean::parseBoolean).orElse(false);
     }
 
+    /**
+     * Whether the event type was enabled at {@code atNanos}: the last {@code enabled} setting
+     * written at or before it, so a chunk recorded with the type off answers {@code false} though a
+     * later chunk turned it on. {@code false} before the first setting. Two recordings in one JVM
+     * each write their own settings, and the last one written stands for both.
+     */
+    public boolean isEnabledAt(final String eventType, final long atNanos) {
+        final String value = settingAt(eventType, "enabled", atNanos);
+        return value != null && Boolean.parseBoolean(value);
+    }
+
+    /**
+     * {@link #thresholdNanos} in force at {@code atNanos}, as {@link #isEnabledAt} reads it, or
+     * {@link Nulls#LONG_NULL} before the first threshold written.
+     */
+    public long thresholdNanosAt(final String eventType, final long atNanos) {
+        final String value = settingAt(eventType, "threshold", atNanos);
+        return value == null ? Nulls.LONG_NULL : Durations.parseNanosQuiet(value);
+    }
+
+    /** The last {@code name} setting of {@code eventType} written at or before {@code atNanos}, or {@code null}. */
+    private String settingAt(final String eventType, final String name, final long atNanos) {
+        String value = null;
+        for (final Setting s : settingHistory.getOrDefault(eventType, List.of())) {
+            if (s.atNanos() > atNanos) {
+                break;
+            }
+            value = s.name().equals(name) ? s.value() : value;
+        }
+        return value;
+    }
+
     public Optional<Duration> threshold(final String eventType) {
         return durationSetting(eventType, "threshold");
     }
@@ -147,5 +228,9 @@ public record RecordingInfo(
         final Map<String, String> s = settings.get(eventType);
         final String value = s == null ? null : s.get(name);
         return value == null ? Nulls.LONG_NULL : Durations.parseNanosQuiet(value);
+    }
+
+    /** One setting of an event type as JFR wrote it: {@code name} has {@code value} from {@code atNanos} on. */
+    public record Setting(long atNanos, String name, String value) {
     }
 }

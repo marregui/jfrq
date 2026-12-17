@@ -1331,12 +1331,12 @@ public final class StallAnalysis {
         }
         final StringBuilder note = new StringBuilder("; ");
         if ((edge & FROM_START) != 0 && silence.start() == tl.lifeStart()) {
-            note.append("from the thread's first moment in the recording");
+            note.append("from the thread's first moment in the span read");
             if ((edge & TO_END) != 0 && silence.end() == tl.lifeEnd()) {
                 note.append(" to its last, without a single sample");
             }
         } else if ((edge & TO_END) != 0 && silence.end() == tl.lifeEnd()) {
-            note.append("runs to the thread's last moment in the recording")
+            note.append("runs to the thread's last moment in the span read")
                     .append(tl.samples().isEmpty() ? ", which has no sample of it" : ", after its last sample")
                     .append(": a call still in progress when the recording stopped has written no event");
         } else {

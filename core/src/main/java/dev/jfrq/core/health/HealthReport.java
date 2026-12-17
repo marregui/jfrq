@@ -51,7 +51,7 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
 
     /** What both renderers say when the recording has none of the events a trend is read from. */
     public static final String NO_TRENDS = "no jdk.GCHeapSummary, jdk.ResidentSetSize, jdk.JavaThreadStatistics or "
-            + "jdk.CPULoad events in the recording";
+            + "jdk.CPULoad events";
 
     /** What both renderers say when there is no finding. */
     public static final String NO_FINDINGS = "no OutOfMemoryError Java code created, no failed evacuation or full "
@@ -122,7 +122,7 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
     /** What the comparison table is, in the words both renderers print above it. */
     public static final String COMPARED_RULE = "one row each, in the order given; a range is the first value to "
             + "the last, heap after GC the floor of the first third to the floor of the last; run health on one "
-            + "for its trends and throwables";
+            + "for its trends and throwables; under --from/--to, Start and Span are the window's";
 
     /** The columns of {@code health} over several recordings, both renderers': one row per recording. */
     public static final List<String> COMPARED = List.of("Recording", "Start", "Span", "Findings", "GC paused",

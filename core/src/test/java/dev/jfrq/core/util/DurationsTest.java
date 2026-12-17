@@ -144,4 +144,17 @@ class DurationsTest {
         assertEquals("+13.682s 23:37:15.286Z", Durations.at(1_790_811_435_286_000_000L,
                 1_790_811_435_286_000_000L - 13_682_000_000L));
     }
+
+    /// An offset is cut down to the millisecond, never rounded up: pasted back into `--from`, the
+    /// printed offset of an event must select a window that still holds the event.
+    @Test
+    void anOffsetIsCutDownSoPastingItBackKeepsTheEvent() {
+        assertEquals("+0.017s", Durations.offset(17_696_000L));
+        assertEquals("+0.000s", Durations.offset(999_999L));
+        assertEquals("+0.000s", Durations.offset(0));
+        assertEquals("+1.000s", Durations.offset(1_000_000_000L));
+        assertEquals("-0.001s", Durations.offset(-1L));
+        assertEquals("+9223372036.854s", Durations.offset(Long.MAX_VALUE));
+        assertEquals("-9223372036.855s", Durations.offset(Long.MIN_VALUE));
+    }
 }

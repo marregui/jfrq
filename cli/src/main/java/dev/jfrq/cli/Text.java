@@ -4,6 +4,7 @@
 package dev.jfrq.cli;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -50,7 +51,11 @@ final class Text {
 
     static String header(final RecordingInfo info) {
         final StringBuilder sb = new StringBuilder(String.format(Locale.ROOT, "Recording  %s  %s  starting %s\n",
-                info.file().getFileName(), Durations.format(info.duration()), info.start()));
+                info.file().getFileName(), Durations.format(info.fileSpan().duration()),
+                Instant.ofEpochSecond(0, info.originNanos())));
+        if (info.isWindowed()) {
+            sb.append("Window     ").append(RecordingSummary.window(info)).append('\n');
+        }
         for (final String w : info.warnings()) {
             sb.append("WARNING    ").append(w).append('\n');
         }
@@ -114,11 +119,13 @@ final class Text {
     /** {@code info --thread}: when the matching threads were started, at the busiest, and by which code. */
     static String starts(final RecordingSummary.Starts s, final RecordingInfo info) {
         final StringBuilder sb = new StringBuilder("\nSTARTS OF ").append(s.glob()).append('\n');
-        sb.append(String.format(Locale.ROOT, "  %-8s %s\n", "Starts", RecordingSummary.startsLine(s, info.startNanos())));
+        sb.append(String.format(Locale.ROOT, "  %-8s %s\n", "Starts",
+                RecordingSummary.startsLine(s, info)));
         if (s.starts() == 0) {
             return sb.toString();
         }
-        sb.append(String.format(Locale.ROOT, "  %-8s %s\n", "Busiest", RecordingSummary.peaksLine(s, info.startNanos())));
+        sb.append(String.format(Locale.ROOT, "  %-8s %s\n", "Busiest",
+                RecordingSummary.peaksLine(s, info.originNanos())));
         sb.append(String.format(Locale.ROOT, "\n  CREATED BY (%s)%s\n", RecordingSummary.CREATOR_RULE,
                 s.creatorsFound() > s.creators().size() ? ", showing " + s.creators().size() + " of " + s.creatorsFound()
                         : ""));
@@ -176,7 +183,7 @@ final class Text {
         final HealthReport.Gc gc = r.gc();
         sb.append("\nGC\n");
         if (gc.count() == 0) {
-            sb.append("  no jdk.GarbageCollection events in the recording\n");
+            sb.append("  no jdk.GarbageCollection events ").append(RecordingSummary.scope(r.info())).append('\n');
         } else {
             sb.append(String.format(Locale.ROOT, "  %-12s %d (%s); %d old-generation cycle%s\n", "Collections",
                     gc.count(), HealthReport.counts(gc.collections()), gc.oldCycles(), gc.oldCycles() == 1 ? "" : "s"));
@@ -198,7 +205,8 @@ final class Text {
         sb.append("\nTRENDS (floor: the lowest value in the first and in the last third of the window; a floor that "
                 + "rises is growth that did not come back down)\n");
         if (r.trends().isEmpty()) {
-            sb.append("  ").append(HealthReport.NO_TRENDS).append('\n');
+            sb.append("  ").append(HealthReport.NO_TRENDS).append(' ').append(RecordingSummary.scope(r.info()))
+                    .append('\n');
         } else {
             final TextTable trends = new TextTable("Series", "Start", "End", "Min", "Max", "Mean", "Floor, first third",
                     "Floor, last third").numeric(1, 2, 3, 4, 5, 6, 7);
@@ -246,6 +254,9 @@ final class Text {
         for (int i = 0; i < reports.size(); i++) {
             final HealthReport r = reports.get(i);
             sb.append('\n').append(labels.get(i)).append('\n');
+            if (r.info().isWindowed()) {
+                sb.append("  Window   ").append(RecordingSummary.window(r.info())).append('\n');
+            }
             for (final String w : r.info().warnings()) {
                 sb.append("  WARNING  ").append(w).append('\n');
             }
@@ -310,7 +321,7 @@ final class Text {
         for (final HealthReport.ClassRow c : t.byClass().subList(0, Math.min(top, t.byClass().size()))) {
             classes.row(ClassNames.pretty(c.className()), c.samples(), pct(c.share()),
                     Double.isNaN(rate) ? "" : String.format(Locale.ROOT, "~%.1f", c.share() * rate),
-                    HealthReport.when(c, r.info().startNanos()),
+                    HealthReport.when(c, r.info().originNanos()),
                     c.message() == null ? "" : c.message().replace('\n', ' '));
         }
         sb.append(classes.render("    "));
@@ -339,6 +350,8 @@ final class Text {
                     + "estimate for those, over the same stretches, is %s%s%s\n", "Counted", Bytes.format(r.countedBytes()),
                     r.countedByThread().size(), r.countedByThread().size() == 1 ? "thread that has" : "threads that have",
                     Bytes.format(r.estimatedOnCountedThreads()), errorNote(r), coverageNote(r)));
+        } else if (r.isCounterOutsideWindow()) {
+            sb.append(String.format(Locale.ROOT, "%-10s %s\n", "Counted", AllocationReport.NO_COUNTER_IN_WINDOW));
         }
         if (r.samples() == 0) {
             if (r.events() == 0) {
@@ -437,6 +450,11 @@ final class Text {
         return path ? info.file() : info.file().getFileName();
     }
 
+    /** A recording's length, or under {@code --from}/{@code --to} the window it was read in. */
+    private static String span(final RecordingInfo info) {
+        return info.isWindowed() ? "window " + RecordingSummary.window(info) : Durations.format(info.duration());
+    }
+
     static String allocDiff(final AllocationDiff d, final int top, final int sites, final SiteKey key) {
         final StringBuilder sb = new StringBuilder();
         // Two files of one name, from two runs' directories, are told apart by their paths.
@@ -444,12 +462,12 @@ final class Text {
         final Path current = d.current().info().file();
         final boolean sameName = baseline.getFileName().equals(current.getFileName()) && !baseline.equals(current);
         sb.append(String.format(Locale.ROOT, "%-10s %s  %s  %s\n", "Baseline", label(d.baseline().info(), sameName),
-                Durations.format(d.baseline().info().duration()), Bytes.rate(d.baseline().rate())));
+                span(d.baseline().info()), Bytes.rate(d.baseline().rate())));
         for (final String w : d.baseline().info().warnings()) {
             sb.append("WARNING    baseline: ").append(w).append('\n');
         }
         sb.append(String.format(Locale.ROOT, "%-10s %s  %s  %s\n", "Current", label(d.current().info(), sameName),
-                Durations.format(d.current().info().duration()), Bytes.rate(d.current().rate())));
+                span(d.current().info()), Bytes.rate(d.current().rate())));
         for (final String w : d.current().info().warnings()) {
             sb.append("WARNING    current: ").append(w).append('\n');
         }
@@ -511,9 +529,9 @@ final class Text {
         sb.append(String.format(Locale.ROOT, "%-10s %s across %d wait%s\n", "Blocked", Durations.format(r.totalNanos()),
                 r.waits().size(), r.waits().size() == 1 ? "" : "s"));
         if (r.clippedCount() > 0) {
-            sb.append(String.format(Locale.ROOT, "%-10s %d wait%s began before the recording or outlived it; "
+            sb.append(String.format(Locale.ROOT, "%-10s %d wait%s began before %s or outlived it; "
                             + "only the part inside it is counted\n", "Note", r.clippedCount(),
-                    r.clippedCount() == 1 ? "" : "s"));
+                    r.clippedCount() == 1 ? "" : "s", r.info().spanName()));
         }
         if (!r.moved().isEmpty()) {
             sb.append(String.format(Locale.ROOT, "%-10s %s of it on locks the collector probably moved from under "
@@ -574,7 +592,7 @@ final class Text {
         if (!convoys.isEmpty()) {
             sb.append("\nCONVOYS (the holder was itself blocked)\n");
             for (final ContentionReport.Convoy c : convoys) {
-                sb.append("  ").append(Durations.at(c.head().start(), r.info().startNanos())).append("  ");
+                sb.append("  ").append(Durations.at(c.head().start(), r.info().originNanos())).append("  ");
                 boolean first = true;
                 for (final Wait w : c.links()) {
                     if (!first) {
@@ -597,7 +615,7 @@ final class Text {
         int n = 1;
         for (final Wait w : r.longest(top)) {
             sb.append(String.format(Locale.ROOT, "  %2d  %s  %8s  %s waited for %s%s\n", n++,
-                    Durations.at(w.start(), r.info().startNanos()), Durations.format(w.duration()),
+                    Durations.at(w.start(), r.info().originNanos()), Durations.format(w.duration()),
                     w.waiter().name(), w.lock().pretty(), w.owner() == null ? "" : " " + w.heldBy()));
             sb.append(w.stack().pretty("        ", STACK_FRAMES));
         }
@@ -995,7 +1013,7 @@ final class Text {
         for (int i = 0; i < Math.min(top, pauses.size()); i++) {
             final Pause p = pauses.get(i);
             sb.append(String.format(Locale.ROOT, "  %s  %8s  %s: %s\n", Durations.at(p.interval().start(),
-                    r.info().startNanos()), Durations.format(p.duration()), p.kind().label(), p.detail()));
+                    r.info().originNanos()), Durations.format(p.duration()), p.kind().label(), p.detail()));
         }
         if (pauses.size() > top) {
             sb.append("  ... ").append(pauses.size() - top).append(" more\n");
@@ -1015,7 +1033,7 @@ final class Text {
         for (final Stall s : stalls) {
             final int row = n++;
             sb.append(String.format(Locale.ROOT, "  %2d  %-22s %s  %8s  %-15s %s%s\n", row, s.thread().name(),
-                    Durations.at(s.start(), r.info().startNanos()), Durations.format(s.duration()),
+                    Durations.at(s.start(), r.info().originNanos()), Durations.format(s.duration()),
                     s.verdict(), s.detail(), evidence(s)));
             if (!s.meanwhile().isEmpty()) {
                 sb.append("        ").append(Meanwhile.LABEL).append(":\n");
@@ -1046,9 +1064,9 @@ final class Text {
     static String blindSpotNote(final RecordingInfo info) {
         final long writes = info.eventCounts().getOrDefault("jdk.SocketWrite", 0L);
         return String.format(Locale.ROOT, "  No blocking event and too few samples to say what the thread was doing.\n"
-                        + "  This recording holds %d jdk.SocketWrite event%s in %s: some HTTP stacks produce none, so a\n"
-                        + "  response being written is invisible here.\n", writes, writes == 1 ? "" : "s",
-                Durations.format(info.duration()));
+                        + "  There %s %d jdk.SocketWrite event%s %s (%s): some HTTP stacks produce none, so a\n"
+                        + "  response being written is invisible here.\n", writes == 1 ? "is" : "are", writes,
+                writes == 1 ? "" : "s", RecordingSummary.scope(info), Durations.format(info.duration()));
     }
 
     /** {@code " (+7%)"} when the counted threads carry enough of the estimate for the comparison to mean something. */

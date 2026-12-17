@@ -130,6 +130,13 @@ public final class Smoke {
             final Run help = run(JFRQ, "help", "locks");
             expect(help, 0);
             check(help.out().contains("--class GLOB") && !help.out().contains("--gap"), "help locks is locks' alone");
+            // --from/--to: a window inside the file answers and says so; one outside it is a usage error.
+            final Run window = run(JFRQ, "health", a.toString(), "--from", "+1s", "--to", "-1s");
+            expect(window, 0);
+            check(window.out().contains("\nWindow     +1.000s "), "health --from names its window");
+            final Run outside = run(JFRQ, "locks", a.toString(), "--from", "+10h");
+            expect(outside, 2);
+            check(outside.err().contains("outside the recording"), "a window outside the recording says so");
         } finally {
             workload.destroy();
             if (!workload.waitFor(20, TimeUnit.SECONDS)) {

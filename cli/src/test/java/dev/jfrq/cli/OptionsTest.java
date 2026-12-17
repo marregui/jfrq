@@ -54,6 +54,7 @@ class OptionsTest {
         return switch (o.valueOrNull()) {
             case "N" -> "3";
             case "D" -> "1s";
+            case "TIME" -> "+1s";
             case "GLOB" -> "x*";
             case "PREFIX" -> "dev.jfrq";
             case "REGEX" -> "none";

@@ -11,9 +11,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongPredicate;
 import jdk.jfr.consumer.RecordedEvent;
 
 import dev.jfrq.core.coll.LongList;
+import dev.jfrq.core.coll.LongObjHashMap;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.coll.ObjList;
 import dev.jfrq.core.coll.ObjLongHashMap;
@@ -34,6 +36,7 @@ import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.jfr.Transient;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interner;
+import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.util.Durations;
@@ -58,7 +61,7 @@ public final class HealthCollector implements JfrReader.Sink {
             EventKinds.JAVA_EXCEPTION_THROW, EventKinds.JAVA_ERROR_THROW, EventKinds.EVACUATION_FAILED,
             EventKinds.THREAD_CPU_LOAD, EventKinds.THREAD_START, EventKinds.NATIVE_MEMORY_USAGE,
             EventKinds.NATIVE_MEMORY_USAGE_TOTAL, EventKinds.OS_INFORMATION, EventKinds.JVM_INFORMATION,
-            EventKinds.THREAD_SLEEP, EventKinds.THREAD_PARK);
+            EventKinds.THREAD_SLEEP, EventKinds.THREAD_PARK, EventKinds.GC_PHASE_PAUSE);
 
     /**
      * How far past its timeout a timed sleep or park must wake to be a finding. On 2026-12-06 three
@@ -78,16 +81,16 @@ public final class HealthCollector implements JfrReader.Sink {
 
     private final ObjLongHashMap<String> collections = new ObjLongHashMap<>(8);
     private final ObjLongHashMap<String> causes = new ObjLongHashMap<>(8);
-    /** Each collection's longest pause, and when it started, checked against the pause target once it is known. */
-    private final LongList longestPauses = new LongList(64);
-    private final LongList pauseTimes = new LongList(64);
     /** When each {@link Finding.Kind} first and last happened, epoch nanoseconds, by ordinal. */
     private final long[] first = new long[Finding.Kind.values().length];
     private final long[] last = new long[Finding.Kind.values().length];
     private long oldCycles;
     /** The collection of each {@code jdk.EvacuationFailed}: one collection can report several. */
     private final LongList evacuationFailures = new LongList(8);
-    private long pauseNanos;
+    /** Each collection's start, end, sum of pauses, longest pause and GC id, five slots per collection. */
+    private final LongList pauses = new LongList(256);
+    /** Each top-level pause's start, end and GC id ({@code jdk.GCPhasePause}), three slots per pause. */
+    private final LongList phasePauses = new LongList(128);
     private int gcTimeRatio = Nulls.INT_NULL;
     private long pauseTargetNanos = Nulls.LONG_NULL;
     private long maxHeapBytes = Nulls.LONG_NULL;
@@ -155,6 +158,11 @@ public final class HealthCollector implements JfrReader.Sink {
         switch (kind) {
             case EventKinds.GARBAGE_COLLECTION -> collection(e);
             case EventKinds.OLD_GARBAGE_COLLECTION -> oldCycles++;
+            case EventKinds.GC_PHASE_PAUSE -> {
+                phasePauses.add(Events.startNanos(e));
+                phasePauses.add(Events.endNanos(e));
+                phasePauses.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
+            }
             case EventKinds.EVACUATION_FAILED -> {
                 evacuationFailures.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
                 when(Finding.Kind.EVACUATION_FAILED, Events.startNanos(e));
@@ -259,9 +267,11 @@ public final class HealthCollector implements JfrReader.Sink {
         if (FULL_COLLECTORS.contains(name)) {
             when(Finding.Kind.FULL_GC, t);
         }
-        pauseNanos += Events.durationNanosOr(e, Fields.SUM_OF_PAUSES, 0, interner);
-        longestPauses.add(Events.durationNanosOr(e, Fields.LONGEST_PAUSE, 0, interner));
-        pauseTimes.add(t);
+        pauses.add(t);
+        pauses.add(Events.endNanos(e));
+        pauses.add(Events.durationNanosOr(e, Fields.SUM_OF_PAUSES, 0, interner));
+        pauses.add(Events.durationNanosOr(e, Fields.LONGEST_PAUSE, 0, interner));
+        pauses.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
     }
 
     /** A timed sleep or park that asked for {@code askedNanos}; one that woke far past it is counted. */
@@ -404,7 +414,7 @@ public final class HealthCollector implements JfrReader.Sink {
     public void finish(final RecordingInfo info) {
         final Map<String, Long> collectionsMap = sorted(collections);
         final Map<String, Long> causesMap = sorted(causes);
-        final Gc gc = new Gc(collectionsMap, causesMap, oldCycles, pauseNanos, longest(), gcTimeRatio,
+        final Gc gc = new Gc(collectionsMap, causesMap, oldCycles, paused(info, false), paused(info, true), gcTimeRatio,
                 pauseTargetNanos, maxHeapBytes);
         final List<Series> trends = new ArrayList<>(5);
         heapAfterGc.series(HealthReport.HEAP_AFTER_GC, Series.Unit.BYTES, trends);
@@ -552,12 +562,137 @@ public final class HealthCollector implements JfrReader.Sink {
         return span - twice;
     }
 
-    private long longest() {
-        long max = 0;
-        for (int i = 0, n = longestPauses.size(); i < n; i++) {
-            max = Math.max(max, longestPauses.getQuick(i));
+    /**
+     * The collections' pauses in the span read, summed, or the longest of them. A whole file
+     * counts each collection's own sum and longest pause. In a {@code --from}/{@code --to}
+     * window, a collection gives its pauses as one figure, not when each was: a 1 ms window
+     * inside an 8.78 ms pause said 8.78 ms paused in 1.00 ms. So the window counts the part of
+     * each collection's own phase pauses inside it (see {@link #phaseShares}); a collection with
+     * none inside counts zero when its phases were recorded (the window fell between its pauses),
+     * and otherwise at most its overlap with the window, which bounds its pauses.
+     */
+    private long paused(final RecordingInfo info, final boolean longest) {
+        return pausedIn(pauses, phasePauses, info.isWindowed() ? info.span() : null, phaseTimed(info), longest);
+    }
+
+    /**
+     * Whether a collection starting at a time had every phase pause recorded: {@code jdk.GCPhasePause}
+     * enabled then with no threshold to drop the short ones, both as in force at that time, since
+     * settings can change between chunks.
+     */
+    static LongPredicate phaseTimed(final RecordingInfo info) {
+        final String phase = EventKinds.nameOf(EventKinds.GC_PHASE_PAUSE);
+        return startNanos -> info.isEnabledAt(phase, startNanos) && info.thresholdNanosAt(phase, startNanos) == 0;
+    }
+
+    /**
+     * {@link #paused} over {@code pauses} (five slots per collection: start, end, sum of pauses,
+     * longest pause, GC id) and {@code phases} (three slots per pause: start, end, GC id).
+     * {@code windowOrNull} is {@code null} for a whole file, which counts each collection's own
+     * figures; {@code phaseTimedAt} says whether a collection starting at a time had its phase
+     * pauses recorded, for one with none in the window.
+     */
+    static long pausedIn(final LongList pauses, final LongList phases, final Interval windowOrNull,
+            final LongPredicate phaseTimedAt, final boolean longest) {
+        long totalNanos = 0;
+        long longestNanos = 0;
+        if (windowOrNull == null) {
+            for (int i = 0, n = pauses.size(); i < n; i += 5) {
+                totalNanos += pauses.getQuick(i + 2);
+                longestNanos = Math.max(longestNanos, pauses.getQuick(i + 3));
+            }
+            return longest ? longestNanos : totalNanos;
         }
-        return max;
+        final long[] shares = phaseShares(pauses, phases, windowOrNull);
+        for (int i = 0, c = 0, n = pauses.size(); i < n; i += 5, c += 4) {
+            if (shares[c + 2] >= 0) {
+                totalNanos += shares[c];
+                longestNanos = Math.max(longestNanos, shares[c + 1]);
+            } else if (!isPhaseTimed(pauses, i, phaseTimedAt)) {
+                final long overlapNanos = Math.max(0, Math.min(pauses.getQuick(i + 1), windowOrNull.end())
+                        - Math.max(pauses.getQuick(i), windowOrNull.start()));
+                totalNanos += Math.min(pauses.getQuick(i + 2), overlapNanos);
+                longestNanos = Math.max(longestNanos, Math.min(pauses.getQuick(i + 3), overlapNanos));
+            }
+        }
+        return longest ? longestNanos : totalNanos;
+    }
+
+    /** Whether the collection at slot {@code i} of {@code pauses} had its phase pauses recorded: it needs a GC id. */
+    private static boolean isPhaseTimed(final LongList pauses, final int i, final LongPredicate phaseTimedAt) {
+        return pauses.getQuick(i + 4) != Nulls.LONG_NULL && phaseTimedAt.test(pauses.getQuick(i));
+    }
+
+    /**
+     * Each collection's own phase pauses that overlap {@code window}, four slots per collection:
+     * their parts inside it summed, the longest part, the longest pause whole ({@code -1} when it
+     * has none), and when that pause started. A phase pause is a collection's when it carries the
+     * collection's GC id and starts within it: a file joined from two JVMs numbers both from 0.
+     */
+    static long[] phaseShares(final LongList pauses, final LongList phases, final Interval window) {
+        final int collections = pauses.size() / 5;
+        final long[] shares = new long[collections * 4];
+        final LongObjHashMap<LongList> byId = new LongObjHashMap<>(16);
+        for (int c = 0; c < collections; c++) {
+            shares[c * 4 + 2] = -1;
+            final long id = pauses.getQuick(c * 5 + 4);
+            if (id != Nulls.LONG_NULL) {
+                final int index = byId.keyIndex(id);
+                (index < 0 ? byId.valueAtQuick(index) : byId.putAt(index, id, new LongList(2))).add(c);
+            }
+        }
+        for (int i = 0, n = phases.size(); i < n; i += 3) {
+            final long startNanos = phases.getQuick(i);
+            final long endNanos = phases.getQuick(i + 1);
+            final long insideNanos = Math.max(0, Math.min(endNanos, window.end())
+                    - Math.max(startNanos, window.start()));
+            final long id = phases.getQuick(i + 2);
+            final LongList candidates = id == Nulls.LONG_NULL ? null : byId.get(id);
+            // The reader delivers only the phases that overlap the window.
+            if (insideNanos == 0 || candidates == null) {
+                continue;
+            }
+            for (int k = 0, m = candidates.size(); k < m; k++) {
+                final int c = (int) candidates.getQuick(k);
+                if (startNanos >= pauses.getQuick(c * 5) && startNanos <= pauses.getQuick(c * 5 + 1)) {
+                    shares[c * 4] += insideNanos;
+                    shares[c * 4 + 1] = Math.max(shares[c * 4 + 1], insideNanos);
+                    if (endNanos - startNanos > shares[c * 4 + 2]) {
+                        shares[c * 4 + 2] = endNanos - startNanos;
+                        shares[c * 4 + 3] = startNanos;
+                    }
+                    break;
+                }
+            }
+        }
+        return shares;
+    }
+
+    /**
+     * The collections that paused longer than {@code targetNanos}, two slots each: the pause, and
+     * when it started. A pause is over its target or not as a whole, so one that crosses a window's
+     * edge is compared and quoted whole. In a window ({@code sharesOrNull} from {@link #phaseShares})
+     * only pauses that reach into it count: a collection's own phase pauses there, none when its
+     * phases were recorded and none is there, or else the collection's longest.
+     */
+    static LongList overTarget(final LongList pauses, final long[] sharesOrNull, final LongPredicate phaseTimedAt,
+            final long targetNanos) {
+        final LongList over = new LongList(8);
+        for (int i = 0, c = 0, n = pauses.size(); i < n; i += 5, c += 4) {
+            long pauseNanos = pauses.getQuick(i + 3);
+            long atNanos = pauses.getQuick(i);
+            if (sharesOrNull != null && sharesOrNull[c + 2] >= 0) {
+                pauseNanos = sharesOrNull[c + 2];
+                atNanos = sharesOrNull[c + 3];
+            } else if (sharesOrNull != null && isPhaseTimed(pauses, i, phaseTimedAt)) {
+                continue;
+            }
+            if (pauseNanos > targetNanos) {
+                over.add(pauseNanos);
+                over.add(atNanos);
+            }
+        }
+        return over;
     }
 
     /** The conditions the JVM reports about itself, in {@link Finding.Kind} order. */
@@ -602,17 +737,19 @@ public final class HealthCollector implements JfrReader.Sink {
             }
         }
         if (gc.pauseTargetNanos() != Nulls.LONG_NULL) {
-            int over = 0;
-            for (int i = 0, n = longestPauses.size(); i < n; i++) {
-                if (longestPauses.getQuick(i) > gc.pauseTargetNanos()) {
-                    over++;
-                    when(Finding.Kind.PAUSE_OVER_TARGET, pauseTimes.getQuick(i));
-                }
+            final LongList over = overTarget(pauses, info.isWindowed() ? phaseShares(pauses, phasePauses, info.span())
+                    : null, phaseTimed(info), gc.pauseTargetNanos());
+            long longestOverNanos = 0;
+            for (int i = 0, n = over.size(); i < n; i += 2) {
+                longestOverNanos = Math.max(longestOverNanos, over.getQuick(i));
+                when(Finding.Kind.PAUSE_OVER_TARGET, over.getQuick(i + 1));
             }
-            if (over > 0) {
-                add(out, info, Finding.Kind.PAUSE_OVER_TARGET, over, over + (over == 1 ? " collection" : " collections")
-                        + " paused longer than the target of " + Durations.format(gc.pauseTargetNanos())
-                        + " (MaxGCPauseMillis)", "the longest " + Durations.format(gc.longestPauseNanos()));
+            final int count = over.size() / 2;
+            if (count > 0) {
+                add(out, info, Finding.Kind.PAUSE_OVER_TARGET, count,
+                        count + (count == 1 ? " collection" : " collections") + " paused longer than the target of "
+                        + Durations.format(gc.pauseTargetNanos()) + " (MaxGCPauseMillis)",
+                        "the longest " + Durations.format(longestOverNanos));
             }
         }
         if (lateWakeups > 0) {
@@ -651,8 +788,9 @@ public final class HealthCollector implements JfrReader.Sink {
         final long f = first[kind.ordinal()];
         final long l = last[kind.ordinal()];
         final String when = f == Nulls.LONG_NULL ? ""
-                : f == l ? ", at " + Durations.offset(f - info.startNanos())
-                : ", from " + Durations.offset(f - info.startNanos()) + " to " + Durations.offset(l - info.startNanos());
+                : f == l ? ", at " + Durations.offset(f - info.originNanos())
+                : ", from " + Durations.offset(f - info.originNanos()) + " to "
+                        + Durations.offset(l - info.originNanos());
         out.add(new Finding(kind, count, f, l, what + when + ": " + why));
     }
 

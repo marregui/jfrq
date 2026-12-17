@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import dev.jfrq.core.jfr.EventKinds;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.SiteKey;
@@ -262,6 +263,23 @@ public record AllocationReport(
     public boolean hasCounters() {
         return !countedByThread.isEmpty();
     }
+
+    /**
+     * Whether the recording has the JVM's allocation counters but the window holds no reading of
+     * them: they are written at chunk edges only, so {@link #NO_COUNTER_IN_WINDOW} says why. The
+     * setting is read at the window's end: a chunk writes its settings a moment after it starts.
+     */
+    public boolean isCounterOutsideWindow() {
+        return !hasCounters() && info.isWindowed()
+                && info.isEnabledAt(EventKinds.nameOf(EventKinds.THREAD_ALLOCATION_STATISTICS), info.endNanos());
+    }
+
+    /**
+     * What to say when a window has no counter: the JVM writes {@code jdk.ThreadAllocationStatistics}
+     * at chunk edges only, so a window inside one chunk holds none even where the file does.
+     */
+    public static final String NO_COUNTER_IN_WINDOW = "none in the window: the JVM writes its allocation counters "
+            + "at chunk edges, and a window inside one chunk holds no reading";
 
     /** The JVM's counters summed over the threads that have one. */
     public long countedBytes() {

@@ -115,6 +115,20 @@ public final class JfrReader {
      *                     it: it waits for the chunk to finish, forever.
      */
     public static RecordingInfo read(final Path file, final Sink... sinks) throws IOException {
+        return read(file, Window.WHOLE, sinks);
+    }
+
+    /**
+     * {@link #read(Path, Sink...)} of the part of the file {@code window} chooses, {@code [from, to)}:
+     * an event that overlaps it is delivered (the sinks clip it to {@link RecordingInfo#span}), a
+     * point event at {@code from} is in and one at {@code to} is out, and the events that describe
+     * the recording ({@link EventKinds#isContext}) are delivered wherever they lie. The selection is
+     * the reader's own: {@code EventStream.setEndTime} drops an event that starts inside the window
+     * and ends after it, and {@code setStartTime} drops the settings a chunk carries at its start.
+     *
+     * @throws Window.Outside when the window does not overlap the file
+     */
+    public static RecordingInfo read(final Path file, final Window window, final Sink... sinks) throws IOException {
         final Chunks chunks = Chunks.scan(file);
         final List<String> warnings = new ArrayList<>();
         if (chunks.isInProgress()) {
@@ -136,8 +150,11 @@ public final class JfrReader {
             warnings.add(damage(d, length) + "; " + chunks.complete() + " complete chunk(s) were read");
         }
         joins(chunks, warnings);
+        final Interval fileSpan = new Interval(chunks.startNanos(), chunks.endNanos());
+        final Interval span = window.isWhole() ? fileSpan : window.resolve(fileSpan, file.toString());
 
-        final Pass pass = new Pass(sinks);
+        // A window that covers the whole file reads as the whole file: no time test per event.
+        final Pass pass = new Pass(sinks, span, !span.equals(fileSpan));
         for (final Sink s : sinks) {
             s.begin(pass.interner);
         }
@@ -165,8 +182,8 @@ public final class JfrReader {
 
         // The chunk headers alone bound the span. Widening it to the last event read made the
         // span depend on which event types a command subscribed to.
-        final RecordingInfo info = new RecordingInfo(file, new Interval(chunks.startNanos(), chunks.endNanos()),
-                chunks.count(), pass.eventCounts(), pass.settings(), pass.threads(), warnings);
+        final RecordingInfo info = new RecordingInfo(file, span, chunks.count(), pass.eventCounts(), pass.settings(),
+                pass.threads(), warnings, fileSpan, pass.settingHistory());
         final long parsed = System.nanoTime();
         for (final Sink s : sinks) {
             s.finish(info);
@@ -289,12 +306,15 @@ public final class JfrReader {
         final String name;
         final int kind;
         final Sink[] targets;
+        /** Delivered wherever it lies in time: it describes the recording ({@link EventKinds#isContext}). */
+        final boolean context;
         long count;
 
         Dispatch(final String name, final int kind, final Sink[] targets) {
             this.name = name;
             this.kind = kind;
             this.targets = targets;
+            this.context = EventKinds.isContext(kind);
         }
     }
 
@@ -313,7 +333,16 @@ public final class JfrReader {
         /** Bounded like the interner's identity caches: event types are per chunk. */
         private final IdentityObjObjHashMap<EventType, Dispatch> byType = new IdentityObjObjHashMap<>(256);
         private final ObjObjHashMap<String, ObjObjHashMap<String, String>> settings = new ObjObjHashMap<>(256);
+        /** Every {@code enabled} and {@code threshold} setting by event type, with when it was written. */
+        private final ObjObjHashMap<String, ObjList<RecordingInfo.Setting>> settingHistory = new ObjObjHashMap<>(64);
         private final ObjHashSet<ThreadRef> threads = new ObjHashSet<>(256);
+        /**
+         * {@code --from}/{@code --to} as nanoseconds; with {@code windowed} false the whole file is
+         * read, with no time test.
+         */
+        private final boolean windowed;
+        private final long fromNanos;
+        private final long toNanos;
         /** Events a sink failed on (a damaged constant pool can hand a sink nulls), and the first failure. */
         long failures;
         Throwable firstFailure;
@@ -324,7 +353,10 @@ public final class JfrReader {
             }
         }
 
-        Pass(final Sink[] sinks) {
+        Pass(final Sink[] sinks, final Interval span, final boolean windowed) {
+            this.windowed = windowed;
+            fromNanos = span.start();
+            toNanos = span.end();
             final ObjList<Sink> everything = new ObjList<>();
             for (final Sink s : sinks) {
                 if (s.eventTypes().isEmpty()) {
@@ -357,6 +389,9 @@ public final class JfrReader {
             final EventType type = e.getEventType();
             final int index = byType.keyIndex(type);
             final Dispatch dispatch = index < 0 ? byType.valueAtQuick(index) : resolve(type, index);
+            if (windowed && !dispatch.context && !inWindow(e)) {
+                return;
+            }
             dispatch.count++;
             final ThreadRef thread = interner.thread(e);
             if (thread != null) {
@@ -374,7 +409,23 @@ public final class JfrReader {
             }
         }
 
-        /** Settings can change between chunks; the last chunk's values are the ones reported. */
+        /**
+         * Whether {@code e} overlaps {@code [from, to)}: it starts before {@code to} and either ends
+         * after {@code from} or, a point event, is at or after it. Two {@code Instant}s per event, on
+         * a windowed read only.
+         */
+        private boolean inWindow(@Transient final RecordedEvent e) {
+            final long startNanos = Events.startNanos(e);
+            if (startNanos >= toNanos) {
+                return false;
+            }
+            return startNanos >= fromNanos || Events.endNanos(e) > fromNanos;
+        }
+
+        /**
+         * Settings can change between chunks; the last chunk's values are the ones reported, and
+         * every {@code enabled} and {@code threshold} value is also kept with its time.
+         */
         private void setting(@Transient final RecordedEvent e) {
             final String owner = typeNames.get(e.getLong("id"));
             if (owner == null) {
@@ -383,7 +434,14 @@ public final class JfrReader {
             final int index = settings.keyIndex(owner);
             final ObjObjHashMap<String, String> values = index < 0 ? settings.valueAtQuick(index)
                     : settings.putAt(index, owner, new ObjObjHashMap<>(16));
-            values.put(e.getString("name"), e.getString("value"));
+            final String name = e.getString("name");
+            final String value = e.getString("value");
+            values.put(name, value);
+            if ("enabled".equals(name) || "threshold".equals(name)) {
+                final int at = settingHistory.keyIndex(owner);
+                (at < 0 ? settingHistory.valueAtQuick(at) : settingHistory.putAt(at, owner, new ObjList<>(4)))
+                        .add(new RecordingInfo.Setting(Events.startNanos(e), name, value));
+            }
         }
 
         /** First sight of an {@link EventType} object: one string hash, then identity. */
@@ -435,6 +493,16 @@ public final class JfrReader {
                         }
                     }
                     out.put(settings.keyAtSlot(s), copy);
+                }
+            }
+            return out;
+        }
+
+        Map<String, List<RecordingInfo.Setting>> settingHistory() {
+            final Map<String, List<RecordingInfo.Setting>> out = new HashMap<>(settingHistory.size() * 2);
+            for (int s = 0, n = settingHistory.slots(); s < n; s++) {
+                if (settingHistory.hasKeyAtSlot(s)) {
+                    out.put(settingHistory.keyAtSlot(s), settingHistory.valueAtSlot(s).toList());
                 }
             }
             return out;
