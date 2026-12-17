@@ -9,6 +9,10 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.io.Serial;
+import java.lang.reflect.Modifier;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -30,6 +34,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordedMethod;
+import jdk.jfr.consumer.RecordingFile;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -729,6 +735,116 @@ class MainTest {
         final Run all = run("hot", file, "--top", "1000", "--sites", "1000");
         assertEquals(0, all.status(), all.err());
         assertFalse(familyTable(all.out()).contains("--sites to list them"), all.out());
+    }
+
+    /// Without `--native`, `hot` counts Java samples and its header says so in the words it always
+    /// used; `--native` is hot's alone.
+    @Test
+    void hotWithoutNativeReadsJavaSamples() {
+        final Run text = run("hot", recording.toString());
+        assertEquals(0, text.status(), text.err());
+        final Map<String, Object> doc = JsonParser.object(json("hot", recording.toString()));
+        assertEquals("jdk.ExecutionSample", doc.get("event"));
+        final String families = doc.get("familiesFound") + (count(doc, "familiesFound") == 1 ? " family" : " families");
+        assertTrue(text.out().contains("\nSamples    " + doc.get("samples") + " of threads running Java code, in "
+                + families + "\n"), text.out());
+        assertTrue(text.out().contains("\nSampling   ExecutionSample "), text.out());
+        assertFalse(text.out().contains("NativeMethodSample"), text.out());
+        final Run waits = run("waits", recording.toString(), "--native");
+        assertEquals(2, waits.status());
+        assertTrue(waits.err().startsWith("jfrq: unknown option --native"), waits.err());
+    }
+
+    /// `hot --native` on a thread blocked in a socket read counts exactly the recording's
+    /// `jdk.NativeMethodSample` events of that thread, read back with `RecordingFile`, and each
+    /// sample's leaf is the native method the read sat in; with the event off it names the setting.
+    @Test
+    void hotNativeCountsNativeSamplesWithTheNativeMethodAsLeaf() throws Exception {
+        final Path file = dir.resolve("native.jfr");
+        try (final Recording r = new Recording();
+             final ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             final Socket client = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
+             final Socket peer = server.accept()) {
+            r.enable("jdk.ActiveSetting");
+            r.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(10));
+            r.enable("jdk.NativeMethodSample").withPeriod(Duration.ofMillis(10));
+            r.setDestination(file);
+            r.start();
+            // The peer writes nothing: the read blocks in native code until the peer shuts its output.
+            final Thread reader = new Thread(() -> {
+                try {
+                    client.getInputStream().read();
+                } catch (final IOException e) {
+                    throw new IllegalStateException("the read failed instead of seeing the peer's end", e);
+                }
+            }, "native-reader");
+            reader.start();
+            final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(600);
+            while (System.nanoTime() - deadline < 0) {
+                Thread.onSpinWait();
+            }
+            r.stop();
+            peer.shutdownOutput();
+            reader.join(Duration.ofSeconds(30));
+            assertFalse(reader.isAlive(), "native-reader never finished");
+            assertFalse(server.isClosed());
+        }
+        // The oracle: the reader's native samples and their top frames, straight from the file.
+        final Map<String, Long> leaves = new HashMap<>();
+        long samples = 0;
+        for (final RecordedEvent e : RecordingFile.readAllEvents(file)) {
+            if (!e.getEventType().getName().equals("jdk.NativeMethodSample")
+                    || !"native-reader".equals(e.getThread("sampledThread").getJavaName())) {
+                continue;
+            }
+            samples++;
+            final RecordedMethod leaf = e.getStackTrace().getFrames().getFirst().getMethod();
+            assertTrue(Modifier.isNative(leaf.getModifiers()), leaf.getType().getName() + "." + leaf.getName());
+            leaves.merge(leaf.getType().getName() + "." + leaf.getName(), 1L, Long::sum);
+        }
+        assertTrue(samples > 0, "no native sample of the reader: the fixture did not block in native code");
+
+        final Map<String, Object> doc = JsonParser.object(json("hot", file.toString(), "--native", "--thread",
+                "native-reader", "--top", "1000"));
+        assertEquals("jdk.NativeMethodSample", doc.get("event"));
+        assertEquals(samples, count(doc, "samples"));
+        final Map<String, Long> reported = new HashMap<>();
+        for (final Object leaf : list(doc, "leaves")) {
+            reported.put((String) object(leaf).get("frame"), count(object(leaf), "samples"));
+        }
+        assertEquals(leaves, reported);
+
+        final Run text = run("hot", file.toString(), "--native", "--thread", "native-reader");
+        assertEquals(0, text.status(), text.err());
+        assertTrue(text.out().contains("\nSamples    " + samples + " native samples (where threads sat in native "
+                + "code; not CPU), in 1 family\n"), text.out());
+        assertTrue(text.out().contains("\nSampling   NativeMethodSample 10.0 ms"), text.out());
+        final Path html = dir.resolve("native.html");
+        assertEquals(0, run("hot", file.toString(), "--native", "--html", html.toString()).status());
+        assertTrue(Files.readString(html).contains("native samples (where threads sat in native code; not CPU)"));
+        // The sampler was on, but no thread matches: the answer says so instead of asking to enable it.
+        final Run empty = run("hot", file.toString(), "--native", "--thread", "no-such-thread");
+        assertEquals(0, empty.status(), empty.err());
+        assertTrue(empty.out().contains("\nNo native samples: jdk.NativeMethodSample was on, and no sample matched "
+                + "the query"), empty.out());
+
+        // A recording with the event off: no sample is native, so the answer names the setting.
+        final Path off = dir.resolve("native-off.jfr");
+        try (final Recording r = new Recording()) {
+            r.enable("jdk.ActiveSetting");
+            r.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(10));
+            r.disable("jdk.NativeMethodSample");
+            r.setDestination(off);
+            r.start();
+            Burn.first();
+            r.stop();
+        }
+        final Run none = run("hot", off.toString(), "--native");
+        assertEquals(0, none.status(), none.err());
+        assertTrue(none.out().contains("\nNo native samples. Record with jdk.NativeMethodSample#enabled=true,"
+                + "jdk.NativeMethodSample#period=20ms"), none.out());
+        final Map<String, Object> noneDoc = JsonParser.object(json("hot", off.toString(), "--native"));
+        assertEquals(0L, noneDoc.get("samples"));
     }
 
     private static long count(final Map<String, Object> doc, final String name) {

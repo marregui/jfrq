@@ -59,6 +59,8 @@ final class Options {
             + "fifteen queues of the same kind are one site with fifteen instances");
     static final Option BASELINE = new Option("baseline", "F", "compare against recording F (rates, so lengths may "
             + "differ)");
+    static final Option NATIVE = new Option("native", null, "count native samples instead of Java samples: where "
+            + "threads were in native code, from jdk.NativeMethodSample; not CPU use");
 
     /** Every command takes these, after its own. */
     static final List<Use> COMMON = List.of(
@@ -85,7 +87,9 @@ final class Options {
                     + "families; --json lists --top sites"),
             use(THREAD, "only samples of threads matching GLOB (e.g. 'event-loop-*'); a family's name as printed "
                     + "selects that family"),
-            use(LINES, LINES.meaning() + "; the code below a site and the leaf methods too")));
+            use(LINES, LINES.meaning() + "; the code below a site and the leaf methods too"),
+            use(NATIVE, NATIVE.meaning() + ". The rows are the same; a native sample's leaf is its native "
+                    + "method")));
 
     static final Command PROCS = new Command("procs", "which processes the JVM started: by command, thread family "
             + "and site, per minute", List.of(

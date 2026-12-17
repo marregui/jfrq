@@ -427,13 +427,12 @@ public final class Html {
     /** {@code jfrq hot}: the same tables as the text, cut to the same limits; {@code sites} per family. */
     public static String hot(final HotReport r, final int top, final int sites) {
         final Page p = new Page("jfrq hot", r.info());
-        p.kv("Sampling", RecordingSummary.settings(r.info(), "jdk.ExecutionSample"));
+        p.kv("Sampling", RecordingSummary.settings(r.info(), r.event()));
         if (r.samples() == 0) {
-            p.para("No execution samples. Record with the 'profile' or 'default' settings, or enable "
-                    + "jdk.ExecutionSample; with --thread, check it against 'jfrq info'.");
+            p.para(r.noSamples());
             return p.finish();
         }
-        p.kv("Samples", r.samples() + " of threads running Java code, in " + r.groups().size()
+        p.kv("Samples", r.samples() + " " + r.samplesAre() + ", in " + r.groups().size()
                 + (r.groups().size() == 1 ? " family" : " families"));
         p.kv("Sites", Listing.sites(r.siteKey()));
         p.h2("By thread family");

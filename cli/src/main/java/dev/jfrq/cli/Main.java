@@ -36,6 +36,7 @@ import dev.jfrq.core.health.HealthCollector;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.hot.HotCollector;
 import dev.jfrq.core.hot.HotReport;
+import dev.jfrq.core.jfr.EventKinds;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.jfr.Window;
@@ -350,8 +351,9 @@ public final class Main {
     private record Info(Path recording, int top, Glob threads, Path html) implements Question {
     }
 
-    private record Hot(Path recording, int top, int sites, Glob threads, SiteKey key, long bucket, Path html)
-            implements Question {
+    /** {@code sampleKind} is the {@code EventKinds} tag of the samples read, native under {@code --native}. */
+    private record Hot(Path recording, int top, int sites, Glob threads, SiteKey key, int sampleKind, long bucket,
+            Path html) implements Question {
     }
 
     private record Procs(Path recording, int top, int sites, Glob threads, SiteKey key, Path html)
@@ -395,7 +397,8 @@ public final class Main {
 
     private static Hot hot(final Args args, final Path recording) {
         return new Hot(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
-                args.globs("thread").orElse(Glob.any()), siteKey(args), bucket(args),
+                args.globs("thread").orElse(Glob.any()), siteKey(args),
+                args.flag("native") ? EventKinds.NATIVE_METHOD_SAMPLE : EventKinds.EXECUTION_SAMPLE, bucket(args),
                 htmlTarget(args, recording, null));
     }
 
@@ -512,7 +515,7 @@ public final class Main {
     }
 
     private int hot(final Hot q) throws IOException {
-        final HotCollector collector = new HotCollector(q.threads(), q.key(), q.bucket());
+        final HotCollector collector = new HotCollector(q.threads(), q.key(), q.sampleKind(), q.bucket());
         JfrReader.read(q.recording(), window, collector);
         phase("read");
         final HotReport report = collector.report();
