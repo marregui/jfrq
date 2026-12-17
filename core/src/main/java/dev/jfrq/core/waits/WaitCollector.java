@@ -29,6 +29,7 @@ import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.util.ClassNames;
 
 /**
@@ -54,6 +55,7 @@ public final class WaitCollector implements JfrReader.Sink {
     private final Predicate<String> classes;
     private final SiteKey key;
     private final long minNanos;
+    private final long bucketNanos;
     private final ObjObjHashMap<String, Waits> waits = new ObjObjHashMap<>(64);
     private final ObjObjHashMap<String, Waits> parks = new ObjObjHashMap<>(64);
     private Interner interner = new Interner();
@@ -63,14 +65,16 @@ public final class WaitCollector implements JfrReader.Sink {
      * @param threads  which waiting threads are read, by name
      * @param classes  which classes waited on are read, by JVM name or as printed ({@code byte[]})
      * @param key      which frame of a waiting stack names its site
-     * @param minNanos the shortest wait counted, by its time inside the recording ({@code --min}); 0 counts all
+     * @param minNanos    the shortest wait counted, by its time inside the recording ({@code --min}); 0 counts all
+     * @param bucketNanos each class's timeline resolution ({@code --bucket}), positive, or {@link Series#AUTO}
      */
     public WaitCollector(final Predicate<String> threads, final Predicate<String> classes, final SiteKey key,
-            final long minNanos) {
+            final long minNanos, final long bucketNanos) {
         this.threads = new ThreadFilter(threads);
         this.classes = classes;
         this.key = key;
         this.minNanos = minNanos;
+        this.bucketNanos = bucketNanos;
     }
 
     @Override
@@ -163,6 +167,7 @@ public final class WaitCollector implements JfrReader.Sink {
             final Interval window, final long[] totals) {
         // Per distinct stack first: the site and the frame below it are resolved once per stack.
         final Map<Stack, Acc> byStack = new IdentityHashMap<>();
+        final Series.Builder timeline = Series.over(window, bucketNanos);
         for (int i = 0, n = w.stacks.size(); i < n; i++) {
             final Interval whole = new Interval(w.startsNanos.getQuick(i), w.endsNanos.getQuick(i));
             final long insideNanos = whole.clampTo(window).duration();
@@ -173,6 +178,7 @@ public final class WaitCollector implements JfrReader.Sink {
                 totals[2]++;
             }
             byStack.computeIfAbsent(w.stacks.getQuick(i), _ -> new Acc()).add(insideNanos);
+            timeline.span(whole.start(), whole.end());
         }
         if (byStack.isEmpty()) {
             return null;
@@ -205,7 +211,8 @@ public final class WaitCollector implements JfrReader.Sink {
                 .thenComparing(WaitReport.Site::frame));
         totals[0] += all.totalNanos;
         totals[1] += all.waits;
-        return new WaitReport.Monitor(kind, cls, all.totalNanos, all.waits, all.maxNanos, List.copyOf(siteRows));
+        return new WaitReport.Monitor(kind, cls, all.totalNanos, all.waits, all.maxNanos, List.copyOf(siteRows),
+                timeline.build());
     }
 
     /** The answer, after {@link #finish}. */

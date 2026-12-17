@@ -48,6 +48,7 @@ import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.report.Html;
 import dev.jfrq.core.report.Json;
 import dev.jfrq.core.report.JsonParser;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.stalls.Meanwhile;
 import dev.jfrq.core.stalls.Stall;
 import dev.jfrq.core.stalls.StallReport;
@@ -55,6 +56,7 @@ import dev.jfrq.core.util.Listing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -382,7 +384,8 @@ class MainTest {
         // The same file by another name is the same file.
         final Run dotted = run("locks", copy.toString(), "--html", dir.resolve(".").resolve("copy.jfr").toString());
         assertEquals(2, dotted.status());
-        final Run baseline = run("alloc", recording.toString(), "--baseline", copy.toString(), "--html", copy.toString());
+        final Run baseline = run("alloc", recording.toString(), "--baseline", copy.toString(), "--html",
+                copy.toString());
         assertEquals(2, baseline.status());
         assertEquals(size, Files.size(copy));
         assertEquals("", baseline.out());
@@ -404,7 +407,8 @@ class MainTest {
         Main.check(new String[] {"stalls", "--thread", "x", "--gap", "10ms"}, later);
         Main.check(new String[] {"info"}, later);
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"stalls"}, later));
-        assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"stalls", "--thread", "x", "--gap", "50"}, later));
+        assertThrows(Args.UsageException.class,
+                () -> Main.check(new String[] {"stalls", "--thread", "x", "--gap", "50"}, later));
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"frobnicate"}, later));
         // A window is checked before the dump: a bound that is not a time, and a pair known to be inverted.
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"locks", "--from", "noon"}, later));
@@ -418,7 +422,8 @@ class MainTest {
             assertTrue(refused.getMessage().contains("file=" + later + "]"), refused.getMessage());
         }
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"info", "extra"}, later));
-        assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"locks", "--html", later.toString()}, later));
+        assertThrows(Args.UsageException.class,
+                () -> Main.check(new String[] {"locks", "--html", later.toString()}, later));
         assertThrows(NoSuchFileException.class, () -> Main.check(new String[] {"alloc", "--baseline",
                 dir.resolve("gone.jfr").toString()}, later));
         // The file about to be written cannot be the baseline: the dump would replace it before it is read.
@@ -501,7 +506,8 @@ class MainTest {
         final Run r = run("info", recording.toString());
         assertEquals(0, r.status());
         // Found before the analysis: nothing on standard output.
-        final Run bad = run("locks", recording.toString(), "--html", dir.resolve("no-such-dir").resolve("x.html").toString());
+        final Run bad = run("locks", recording.toString(), "--html",
+                dir.resolve("no-such-dir").resolve("x.html").toString());
         assertEquals(2, bad.status());
         assertTrue(bad.err().contains("no such directory"), bad.err());
         assertEquals("", bad.out());
@@ -513,7 +519,8 @@ class MainTest {
         try {
             final Run refused = run("info", recording.toString(), "--html", readOnly.toString());
             assertEquals(1, refused.status());
-            assertTrue(refused.err().contains("cannot write HTML report " + readOnly + ": permission denied"), refused.err());
+            assertTrue(refused.err().contains("cannot write HTML report " + readOnly + ": permission denied"),
+                    refused.err());
             assertFalse(refused.err().contains("cannot read recording"), refused.err());
         } finally {
             assertTrue(readOnly.toFile().setWritable(true));
@@ -563,7 +570,8 @@ class MainTest {
         assertEquals("cli.jfr", map(info, "recording").get("file"));
 
         final Run stallsText = run("stalls", recording.toString(), "--thread", "loop-*");
-        final Map<String, Object> stalls = JsonParser.object(json("stalls", recording.toString(), "--thread", "loop-*"));
+        final Map<String, Object> stalls = JsonParser.object(json("stalls", recording.toString(), "--thread",
+                "loop-*"));
         assertTrue(stallsText.out().contains("STALLS >= 50.0 ms: " + stalls.get("stallsFound") + " found"),
                 stallsText.out() + stalls);
         assertEquals(1L, stalls.get("threadsMatched"));
@@ -676,7 +684,8 @@ class MainTest {
         final Run r = run("hot", recording.toString(), "--app", "dev.jfrq", "--bucket", "1s", "--html",
                 html.toString());
         assertEquals(0, r.status(), r.err());
-        for (final String section : List.of("BY THREAD FAMILY", "LEAF METHODS", "TIMELINE (samples per 1.00 s, UTC)")) {
+        for (final String section : List.of("BY THREAD FAMILY", "LEAF METHODS",
+                "TIMELINE (samples per 1.00 s from the window's start, UTC)")) {
             assertTrue(r.out().contains("\n" + section), section + " in " + r.out());
         }
         // The fixture's loop spins in Loop.idle: the family and its site, named under --app.
@@ -814,7 +823,112 @@ class MainTest {
         assertTrue(moved.err().contains("--monitor is now --class GLOB"), moved.err());
         assertTrue(run("locks", recording.toString(), "--lock", "x").err().contains("--lock is now --class GLOB"));
         assertEquals(2, run("waits", recording.toString(), "--sites", "0").status());
-        assertEquals(2, run("waits", recording.toString(), "--bucket", "1s").status());
+        assertEquals(0, run("waits", recording.toString(), "--bucket", "1s").status());
+    }
+
+    /// Every `--bucket` command gives each ranked row a series whose buckets add up to the row's total; text and
+    /// HTML print the same timeline.
+    @Test
+    void aRowsSeriesAddsUpToItsTotal() throws Exception {
+        final String file = recording.toString();
+        final Map<String, Object> hot = JsonParser.object(json("hot", file, "--top", "1000", "--bucket", "1s"));
+        assertFalse(list(hot, "families").isEmpty(), hot.toString());
+        for (final Object f : list(hot, "families")) {
+            assertEquals(count(object(f), "samples"), seriesSum(object(f)), f.toString());
+        }
+        final Map<String, Object> waits = JsonParser.object(json("waits", file, "--top", "1000", "--bucket", "1s"));
+        assertFalse(list(waits, "classes").isEmpty(), waits.toString());
+        for (final Object c : list(waits, "classes")) {
+            assertEquals(count(object(c), "totalNanos"), seriesSum(object(c)), c.toString());
+        }
+        final Map<String, Object> locks = JsonParser.object(json("locks", file, "--top", "1000", "--bucket", "1s"));
+        assertFalse(list(locks, "locks").isEmpty(), locks.toString());
+        for (final Object l : list(locks, "locks")) {
+            assertEquals(count(object(l), "totalNanos"), seriesSum(object(l)), l.toString());
+        }
+        final Map<String, Object> sites = JsonParser.object(json("locks", file, "--top", "1000", "--by-site"));
+        assertFalse(list(sites, "sites").isEmpty(), sites.toString());
+        for (final Object s : list(sites, "sites")) {
+            assertEquals(count(object(s), "totalNanos"), seriesSum(object(s)), s.toString());
+        }
+        final Map<String, Object> stalls = JsonParser.object(json("stalls", file, "--thread", "loop-*", "--top", "1000",
+                "--bucket", "500ms"));
+        assertFalse(list(stalls, "threads").isEmpty(), stalls.toString());
+        for (final Object t : list(stalls, "threads")) {
+            assertEquals(count(object(t), "stalledNanos"), seriesSum(object(t)), t.toString());
+            assertEquals(500_000_000L, count(map(object(t), "series"), "bucketNanos"), t.toString());
+        }
+
+        final Path html = dir.resolve("waits-bucket.html");
+        final Run text = run("waits", file, "--bucket", "1s", "--html", html.toString());
+        assertEquals(0, text.status(), text.err());
+        assertTrue(text.out().contains("\nTIMELINE (wait time per 1.00 s from the window's start, UTC)"), text.out());
+        assertTrue(Files.readString(html).contains("Timeline (wait time per 1.00 s from the window"),
+                Files.readString(html));
+    }
+
+    /// `--bucket` takes a positive duration with a unit, or `auto`, on every command that draws a timeline; the
+    /// rest is exit 2 naming the option.
+    @Test
+    void bucketTakesAPositiveDurationOrAuto() {
+        final String file = recording.toString();
+        for (final List<String> command : List.of(List.of("hot"), List.of("waits"), List.of("locks"),
+                List.of("stalls", "--thread", "loop-*"))) {
+            for (final String bad : List.of("0", "-1s", "5")) {
+                final List<String> argv = new ArrayList<>(command);
+                argv.add(1, file);
+                argv.add("--bucket");
+                argv.add(bad);
+                final Run r = run(argv.toArray(String[]::new));
+                assertEquals(2, r.status(), argv + ": " + r.err());
+                assertTrue(r.err().contains("--bucket"), argv + ": " + r.err());
+            }
+            final List<String> auto = new ArrayList<>(command);
+            auto.add(1, file);
+            auto.add("--bucket");
+            auto.add("auto");
+            final Run r = run(auto.toArray(String[]::new));
+            assertEquals(0, r.status(), auto + ": " + r.err());
+        }
+        // No --bucket and --bucket auto both give the auto width of the window, not a fixed default.
+        for (final Map<String, Object> doc : List.of(JsonParser.object(json("hot", file)),
+                JsonParser.object(json("hot", file, "--bucket", "auto")))) {
+            final long windowNanos = count(map(doc, "window"), "durationNanos");
+            assertEquals(Series.autoNanos(windowNanos), count(doc, "bucketNanos"), doc.toString());
+            assertNotEquals(300_000_000_000L, count(doc, "bucketNanos"), doc.toString());
+        }
+    }
+
+    /// `--from` moves the buckets with it: the first starts at the window's start, not the file's.
+    @Test
+    void fromMovesTheBucketsToTheWindowsStart() {
+        final String file = recording.toString();
+        final Map<String, Object> whole = JsonParser.object(json("hot", file, "--top", "1"));
+        final Map<String, Object> wholeSeries = map(object(list(whole, "families").getFirst()), "series");
+        assertEquals(count(map(whole, "window"), "startOffsetNanos"), count(wholeSeries, "startOffsetNanos"));
+
+        final Map<String, Object> doc = JsonParser.object(json("hot", file, "--from", "+0.25s", "--top", "1",
+                "--bucket", "100ms"));
+        final long windowStart = count(map(doc, "window"), "startOffsetNanos");
+        assertEquals(250_000_000L, windowStart, doc.toString());
+        for (final Object f : list(doc, "families")) {
+            final Map<String, Object> series = map(object(f), "series");
+            assertEquals(windowStart, count(series, "startOffsetNanos"), f.toString());
+            assertEquals(100_000_000L, count(series, "bucketNanos"), f.toString());
+        }
+        final Map<String, Object> waits = JsonParser.object(json("waits", file, "--from", "+0.25s"));
+        for (final Object c : list(waits, "classes")) {
+            assertEquals(windowStart, count(map(object(c), "series"), "startOffsetNanos"), c.toString());
+        }
+    }
+
+    /// A row's series values added up.
+    private static long seriesSum(final Map<String, Object> row) {
+        long sum = 0;
+        for (final Object v : list(map(row, "series"), "values")) {
+            sum += ((Number) v).longValue();
+        }
+        return sum;
     }
 
     /// `waits` takes `--sites` as `hot` does: one listed site per class, the rest summed on a line naming the option.
@@ -859,7 +973,8 @@ class MainTest {
         final Path cut = dir.resolve("cut-baseline.jfr");
         Files.write(cut, Arrays.copyOf(bytes, bytes.length + 20));
         final Path cutHtml = dir.resolve("cut-diff.html");
-        final Run damaged = run("alloc", recording.toString(), "--baseline", cut.toString(), "--html", cutHtml.toString());
+        final Run damaged = run("alloc", recording.toString(), "--baseline", cut.toString(), "--html",
+                cutHtml.toString());
         assertEquals(0, damaged.status(), damaged.err());
         assertTrue(damaged.out().contains("WARNING    baseline: the file is truncated"), damaged.out());
         assertTrue(Files.readString(cutHtml).contains("baseline: the file is truncated"));

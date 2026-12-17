@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.LongFunction;
 
 import dev.jfrq.core.alloc.AllocationDiff;
 import dev.jfrq.core.alloc.AllocationReport;
@@ -23,6 +25,7 @@ import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.procs.ProcessReport;
 import dev.jfrq.core.report.RecordingSummary;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.report.ThreadCensus;
 import dev.jfrq.core.stalls.Meanwhile;
 import dev.jfrq.core.stalls.Perch;
@@ -92,7 +95,8 @@ final class Text {
         // Derived, not a whitelist: this line exists to answer "did the settings I asked for
         // take effect", and a fixed list answers it for the events someone thought of in 2026.
         sb.append(settingsLine(info, "Thresholds", RecordingSummary.thresholded(info)));
-        sb.append(info.hasSettings() ? line("Throttled", RecordingSummary.throttles(info, RecordingSummary.throttled(info)))
+        sb.append(info.hasSettings()
+                ? line("Throttled", RecordingSummary.throttles(info, RecordingSummary.throttled(info)))
                 : settingsLine(info, "Throttled"));
         sb.append(settingsLine(info, "Allocation", "jdk.ObjectAllocationSample", "jdk.ObjectAllocationInNewTLAB"));
         sb.append('\n');
@@ -127,7 +131,8 @@ final class Text {
         sb.append(String.format(Locale.ROOT, "  %-8s %s\n", "Busiest",
                 RecordingSummary.peaksLine(s, info.originNanos())));
         sb.append(String.format(Locale.ROOT, "\n  CREATED BY (%s)%s\n", RecordingSummary.CREATOR_RULE,
-                s.creatorsFound() > s.creators().size() ? ", showing " + s.creators().size() + " of " + s.creatorsFound()
+                s.creatorsFound() > s.creators().size()
+                        ? ", showing " + s.creators().size() + " of " + s.creatorsFound()
                         : ""));
         int n = 1;
         for (final RecordingSummary.Creator c : s.creators()) {
@@ -199,7 +204,8 @@ final class Text {
             if (gc.maxHeapBytes() != Nulls.LONG_NULL) {
                 sb.append(String.format(Locale.ROOT, "  %-12s %s\n", "Heap max", Bytes.format(gc.maxHeapBytes())));
             }
-            sb.append(String.format(Locale.ROOT, "  %-12s %s\n", "Causes", HealthReport.counts(gc.causes()) + gc.causesNote()));
+            sb.append(String.format(Locale.ROOT, "  %-12s %s\n", "Causes",
+                    HealthReport.counts(gc.causes()) + gc.causesNote()));
         }
 
         sb.append("\nTRENDS (floor: the lowest value in the first and in the last third of the window; a floor that "
@@ -279,10 +285,12 @@ final class Text {
         if (r.nativeMemory().isEmpty()) {
             return "";
         }
-        final StringBuilder sb = new StringBuilder("\nNATIVE MEMORY (").append(HealthReport.NATIVE_MEMORY_RULE).append(")\n");
+        final StringBuilder sb = new StringBuilder("\nNATIVE MEMORY (").append(HealthReport.NATIVE_MEMORY_RULE)
+                .append(")\n");
         final TextTable table = new TextTable("Category", "Start", "End", "Min", "Max", "Floor, first third",
                 "Floor, last third").numeric(1, 2, 3, 4, 5, 6);
-        for (final HealthReport.Series s : r.nativeMemory().subList(0, (int) Math.min(top + 1L, r.nativeMemory().size()))) {
+        for (final HealthReport.Series s
+                : r.nativeMemory().subList(0, (int) Math.min(top + 1L, r.nativeMemory().size()))) {
             table.row(s.name(), s.format(s.start()), s.format(s.end()), s.format(s.min()), s.format(s.max()),
                     s.format(s.floorFirst()), s.format(s.floorLast()));
         }
@@ -295,12 +303,15 @@ final class Text {
 
     private static String throwables(final HealthReport r, final int top) {
         final HealthReport.Throwables t = r.throwables();
-        final StringBuilder sb = new StringBuilder("\nTHROWABLES CREATED (jdk.JavaExceptionThrow fires in the constructor: "
+        final StringBuilder sb = new StringBuilder(
+                "\nTHROWABLES CREATED (jdk.JavaExceptionThrow fires in the constructor: "
                 + "an object made only for its stack trace counts, a rethrow does not)\n");
         final double rate = t.rate();
         sb.append(String.format(Locale.ROOT, "  %-8s %s\n", "Created", Double.isNaN(rate)
                 ? "unknown: jdk.ExceptionStatistics was not recorded twice"
-                : String.format(Locale.ROOT, "%d in %s = %.1f/s, exactly (jdk.ExceptionStatistics, its first reading to its last)", t.created(),
+                : String.format(Locale.ROOT,
+                        "%d in %s = %.1f/s, exactly (jdk.ExceptionStatistics, its first reading to its last)",
+                        t.created(),
                         Durations.format(t.createdNanos()), rate)));
         if (t.samples() == 0) {
             sb.append("  ").append(r.noThrows()).append('\n');
@@ -310,7 +321,8 @@ final class Text {
                             + ": every one below that rate, a sample above it; the shares below are of the events)"));
         }
         if (!t.errors().isEmpty()) {
-            sb.append(String.format(Locale.ROOT, "  %-8s %s (jdk.JavaErrorThrow)\n", "Errors", HealthReport.counts(t.errors())));
+            sb.append(String.format(Locale.ROOT, "  %-8s %s (jdk.JavaErrorThrow)\n", "Errors",
+                    HealthReport.counts(t.errors())));
         }
         if (t.samples() == 0) {
             return sb.toString();
@@ -328,8 +340,8 @@ final class Text {
         sb.append("\n  BY SITE (").append(t.siteRule()).append(")\n");
         int n = 1;
         for (final HealthReport.SiteRow s : t.bySite().subList(0, Math.min(top, t.bySite().size()))) {
-            sb.append(String.format(Locale.ROOT, "  %2d  %6d  %6s  %s  %s\n", n++, s.samples(), pct(s.share()), s.site(),
-                    ClassNames.pretty(s.className())));
+            sb.append(String.format(Locale.ROOT, "  %2d  %6d  %6s  %s  %s\n", n++, s.samples(), pct(s.share()),
+                    s.site(), ClassNames.pretty(s.className())));
             sb.append(s.stack().pretty("        ", STACK_FRAMES));
         }
         return sb.toString();
@@ -347,8 +359,9 @@ final class Text {
                 Durations.format(r.info().duration()), Bytes.rate(r.rate())));
         if (r.hasCounters()) {
             sb.append(String.format(Locale.ROOT, "%-10s %s by the JVM's own counters on the %d %s one; the "
-                    + "estimate for those, over the same stretches, is %s%s%s\n", "Counted", Bytes.format(r.countedBytes()),
-                    r.countedByThread().size(), r.countedByThread().size() == 1 ? "thread that has" : "threads that have",
+                    + "estimate for those, over the same stretches, is %s%s%s\n", "Counted",
+                    Bytes.format(r.countedBytes()), r.countedByThread().size(),
+                    r.countedByThread().size() == 1 ? "thread that has" : "threads that have",
                     Bytes.format(r.estimatedOnCountedThreads()), errorNote(r), coverageNote(r)));
         } else if (r.classFiltered()) {
             sb.append(String.format(Locale.ROOT, "%-10s %s\n", "Counted", AllocationReport.NOT_BY_CLASS));
@@ -586,6 +599,7 @@ final class Text {
                 }
             }
         }
+        sb.append(lockTimeline(r, top, bySite));
 
         sb.append(movedByCollector(r, top));
 
@@ -658,6 +672,26 @@ final class Text {
                     Durations.format(l.maxNanos()), names(l.waiters()));
         }
         return sb.append(idle.render("  ")).toString();
+    }
+
+    /** The contended wait of the first ranked locks, or of the first sites under {@code --by-site}, per bucket. */
+    private static String lockTimeline(final ContentionReport r, final int top, final boolean bySite) {
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        final int shown = Math.min(top, TIMELINE_ROWS);
+        if (bySite) {
+            int n = 1;
+            for (final ContentionReport.SiteStats s : r.lockSites(shown)) {
+                names.add("Site " + n++);
+                series.add(r.timeline(s.locks()));
+            }
+        } else {
+            for (final ContentionReport.LockStats l : r.locks(shown)) {
+                names.add(l.lock().pretty());
+                series.add(r.timeline(List.of(l.lock())));
+            }
+        }
+        return timeline(r.info(), "contended wait", names, series, Text::duration);
     }
 
     /**
@@ -764,28 +798,54 @@ final class Text {
         }
         sb.append(leaves.render("  "));
 
-        final List<HotReport.Group> heads = shown(r.groups(), HotReport.TIMELINE_GROUPS);
-        sb.append("\nTIMELINE (samples per ").append(Durations.format(r.bucketNanos())).append(", UTC)\n");
-        final List<String> headers = new ArrayList<>(List.of("From", "All"));
-        for (final HotReport.Group g : heads) {
-            headers.add(g.name());
+        final List<String> names = new ArrayList<>(List.of("All"));
+        final List<Series> series = new ArrayList<>(List.of(r.timeline()));
+        for (final HotReport.Group g : shown(r.groups(), HotReport.TIMELINE_GROUPS)) {
+            names.add(g.name());
+            series.add(g.timeline());
         }
-        final int[] numeric = new int[headers.size() - 1];
+        sb.append(timeline(r.info(), "samples", names, series, n -> n));
+        return sb.toString();
+    }
+
+    /**
+     * A TIMELINE section: one row per bucket, the bucket's start as an offset from the file's
+     * start and the time of day, then one column per series, each value through {@code cell}.
+     * The series share one cut, the report's window at one width; the last row says when the
+     * window's end cuts it short. Empty without a series.
+     */
+    private static String timeline(final RecordingInfo info, final String quantity, final List<String> names,
+                                   final List<Series> series, final LongFunction<Object> cell) {
+        if (series.isEmpty()) {
+            return "";
+        }
+        final Series cut = series.getFirst();
+        final StringBuilder sb = new StringBuilder(String.format(Locale.ROOT,
+                "\nTIMELINE (%s per %s from the window's start, UTC)\n", quantity,
+                Durations.format(cut.bucketNanos())));
+        final List<String> headers = new ArrayList<>(List.of("From"));
+        headers.addAll(names);
+        final int[] numeric = new int[names.size()];
         for (int i = 0; i < numeric.length; i++) {
             numeric[i] = i + 1;
         }
-        final TextTable timeline = new TextTable(headers.toArray(String[]::new)).numeric(numeric);
-        for (int b = 0; b < r.buckets(); b++) {
+        final TextTable table = new TextTable(headers.toArray(String[]::new)).numeric(numeric);
+        for (int b = 0; b < cut.size(); b++) {
             final List<Object> cells = new ArrayList<>(headers.size());
-            cells.add(Durations.clock(r.bucketStartNanos(b)));
-            cells.add(r.bucketTotal(b));
-            for (final HotReport.Group g : heads) {
-                cells.add(g.timeline().get(b));
+            final String from = Durations.at(cut.bucketStartNanos(b), info.originNanos());
+            cells.add(b == cut.size() - 1 && cut.isLastPartial() ? from + " (partial)" : from);
+            for (final Series s : series) {
+                cells.add(cell.apply(s.value(b)));
             }
-            timeline.row(cells.toArray());
+            table.row(cells.toArray());
         }
-        sb.append(timeline.render("  "));
+        sb.append(table.render("  "));
         return sb.toString();
+    }
+
+    /** The cell of a timeline of nanoseconds. */
+    private static Object duration(final long nanos) {
+        return Durations.format(nanos);
     }
 
     /** Example command lines are cut to this many characters; JSON has them whole. */
@@ -889,8 +949,18 @@ final class Text {
         if (r.classes().size() > top) {
             sb.append("  ").append(Listing.more(r.classes().size() - top, "classes", "--top")).append('\n');
         }
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        for (final WaitReport.Monitor m : shown(r.classes(), Math.min(top, TIMELINE_ROWS))) {
+            names.add(ClassNames.pretty(m.className()));
+            series.add(m.timeline());
+        }
+        sb.append(timeline(r.info(), "wait time", names, series, Text::duration));
         return sb.toString();
     }
+
+    /** Ranked rows given a column of their own in a waits, locks or stalls timeline, as hot's families. */
+    private static final int TIMELINE_ROWS = HotReport.TIMELINE_GROUPS;
 
     static String stalls(final StallReport r, final int top) {
         final StringBuilder sb = new StringBuilder(header(r.info()));
@@ -930,7 +1000,8 @@ final class Text {
             sb.append("\nBY VERDICT\n");
             final TextTable verdicts = new TextTable("Verdict", "Stalls", "Stalled", "Worst").numeric(1, 2, 3);
             for (final StallReport.VerdictSummary v : r.byVerdict()) {
-                verdicts.row(v.verdict(), v.count(), Durations.format(v.totalNanos()), Durations.format(v.worstNanos()));
+                verdicts.row(v.verdict(), v.count(), Durations.format(v.totalNanos()),
+                        Durations.format(v.worstNanos()));
             }
             sb.append(verdicts.render("  "));
         }
@@ -958,6 +1029,14 @@ final class Text {
             sb.append(rows(r, shownGaps));
         }
         sb.append(pauses(r, top));
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        final Function<ThreadRef, Series> timelines = r.timelines();
+        for (final StallReport.ThreadSummary t : shown(r.stalledThreads(), Math.min(top, TIMELINE_ROWS))) {
+            names.add(t.thread().name());
+            series.add(timelines.apply(t.thread()));
+        }
+        sb.append(timeline(r.info(), "stalled time", names, series, Text::duration));
         if (!unseen.isEmpty()) {
             sb.append("\nUNSEEN (why, and the setting that helps)\n");
             sb.append(wrap(StallReport.UNSEEN_SCOPE, "  ", "  "));
@@ -1012,7 +1091,8 @@ final class Text {
             final double span = Math.max(1, r.info().span().duration());
             for (final StallReport.ThreadSummary t : shown) {
                 summary.row(t.thread().name(), t.samples(), Durations.formatOrDash(t.javaCadenceNanos()),
-                        Durations.formatOrDash(t.nativeCadenceNanos()), t.unseenBelow(r.info().span().duration()), t.stalls(),
+                        Durations.formatOrDash(t.nativeCadenceNanos()), t.unseenBelow(r.info().span().duration()),
+                        t.stalls(),
                         Durations.format(t.stalledNanos()), pct(t.stalledNanos() / span),
                         Durations.format(t.worstNanos()));
             }

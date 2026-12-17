@@ -26,6 +26,7 @@ import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.report.RecordingSummary;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.util.Count;
 import dev.jfrq.core.util.Listing;
 
@@ -52,12 +53,6 @@ public final class HotCollector implements JfrReader.Sink {
 
     private static final Set<String> TYPES = Set.of(EXECUTION_SAMPLE);
 
-    /**
-     * The most timeline buckets a report holds per family: a bucket asked for that would make
-     * more over the samples' span is widened to fit, and the report gives the width it used.
-     */
-    static final int MAX_BUCKETS = 1_000;
-
     private final Predicate<String> threads;
     private final SiteKey key;
     private final long bucketNanos;
@@ -71,11 +66,11 @@ public final class HotCollector implements JfrReader.Sink {
      * @param threads     which threads' samples count, by name ({@code --thread})
      * @param key         which frame of a sampled stack names its site: the innermost non-JDK
      *                    frame, or the innermost under {@code --app}'s prefixes
-     * @param bucketNanos the timeline's resolution, positive
+     * @param bucketNanos the timeline's resolution, positive, or {@link Series#AUTO}
      */
     public HotCollector(final Predicate<String> threads, final SiteKey key, final long bucketNanos) {
-        if (bucketNanos <= 0) {
-            throw new IllegalArgumentException("bucket must be positive: " + bucketNanos);
+        if (bucketNanos < 0) {
+            throw new IllegalArgumentException("bucket must be positive or AUTO [bucketNanos=" + bucketNanos + "]");
         }
         this.threads = threads;
         this.key = key;
@@ -136,28 +131,18 @@ public final class HotCollector implements JfrReader.Sink {
 
     @Override
     public void finish(final RecordingInfo info) {
-        long firstNanos = Long.MAX_VALUE;
-        long lastNanos = Long.MIN_VALUE;
+        // Anchored at the window's start, so a --from moves the buckets with it.
+        final Series.Builder all = Series.over(info.span(), bucketNanos);
         long total = 0;
         for (int s = 0, n = byName.slots(); s < n; s++) {
             if (byName.hasKeyAtSlot(s)) {
                 final LongList times = byName.valueAtSlot(s).times;
                 for (int i = 0, m = times.size(); i < m; i++) {
-                    final long timeNanos = times.getQuick(i);
-                    firstNanos = Math.min(firstNanos, timeNanos);
-                    lastNanos = Math.max(lastNanos, timeNanos);
+                    all.point(times.getQuick(i), 1);
                 }
                 total += times.size();
             }
         }
-        // A whole multiple of the bucket asked for, so buckets stay aligned to the clock, wide enough that
-        // the span fits MAX_BUCKETS - 1 of them and the aligned ends add at most one.
-        final long widthNanos = total == 0 ? bucketNanos
-                : Math.multiplyExact(Math.ceilDiv(Math.ceilDiv(lastNanos - firstNanos + 1, MAX_BUCKETS - 1), bucketNanos),
-                        bucketNanos);
-        final long originNanos = total == 0 ? 0 : Math.floorDiv(firstNanos, widthNanos) * widthNanos;
-        final int buckets = total == 0 ? 0
-                : (int) ((Math.floorDiv(lastNanos, widthNanos) * widthNanos - originNanos) / widthNanos + 1);
         final Map<String, List<ThreadRef>> members = new HashMap<>();
         for (int s = 0, n = byName.slots(); s < n; s++) {
             if (byName.hasKeyAtSlot(s)) {
@@ -168,18 +153,16 @@ public final class HotCollector implements JfrReader.Sink {
         final List<HotReport.Group> groups = new ArrayList<>(byName.size());
         for (int s = 0, n = byName.slots(); s < n; s++) {
             if (byName.hasKeyAtSlot(s)) {
-                groups.add(group(byName.keyAtSlot(s), byName.valueAtSlot(s), members, leaves, originNanos, widthNanos,
-                        buckets));
+                groups.add(group(byName.keyAtSlot(s), byName.valueAtSlot(s), members, leaves, info));
             }
         }
         groups.sort(Comparator.comparingLong(HotReport.Group::samples).reversed()
                 .thenComparing(HotReport.Group::name));
-        report = new HotReport(info, total, key.description(), widthNanos, originNanos, buckets, List.copyOf(groups),
-                Count.ranked(leaves));
+        report = new HotReport(info, total, key.description(), all.build(), List.copyOf(groups), Count.ranked(leaves));
     }
 
     private HotReport.Group group(final String glob, final Family family, final Map<String, List<ThreadRef>> members,
-            final Map<String, Long> leaves, final long originNanos, final long widthNanos, final int buckets) {
+            final Map<String, Long> leaves, final RecordingInfo info) {
         final Map<String, Map<String, Long>> sites = new HashMap<>();
         final ObjLongHashMap<Stack> stacks = family.stacks;
         for (int s = 0, n = stacks.slots(); s < n; s++) {
@@ -198,18 +181,14 @@ public final class HotCollector implements JfrReader.Sink {
             rows.add(new HotReport.Site(e.getKey(), Listing.sum(next, Count::count), next));
         }
         rows.sort(Comparator.comparingLong(HotReport.Site::samples).reversed().thenComparing(HotReport.Site::frame));
-        final long[] timeline = new long[buckets];
+        final Series.Builder timeline = Series.over(info.span(), bucketNanos);
         final LongList times = family.times;
         for (int i = 0, n = times.size(); i < n; i++) {
-            timeline[(int) ((times.getQuick(i) - originNanos) / widthNanos)]++;
-        }
-        final List<Long> perBucket = new ArrayList<>(buckets);
-        for (final long count : timeline) {
-            perBucket.add(count);
+            timeline.point(times.getQuick(i), 1);
         }
         final List<ThreadRef> threadsOf = family.threads;
         return new HotReport.Group(RecordingSummary.selector(threadsOf.getFirst().name(), threadsOf.size()),
-                threadsOf.size(), times.size(), List.copyOf(rows), List.copyOf(perBucket),
+                threadsOf.size(), times.size(), List.copyOf(rows), timeline.build(),
                 RecordingSummary.alsoMatches(glob, members));
     }
 

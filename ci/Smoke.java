@@ -16,9 +16,10 @@ import dev.jfrq.core.report.JsonParser;
 
 /**
  * The installed tools, run the way a user runs them: the {@code bin/} launchers of
- * {@code jfrq} and {@code jfrq-live} in the one distribution {@code live/} builds, on recordings of {@code ci/Workload.java}. The unit
- * tests call {@code Main} in-process; this is what they cannot see: the start scripts, the
- * JVM options they pass, attaching to another JVM, and files written and read back.
+ * {@code jfrq} and {@code jfrq-live} in the one distribution {@code live/} builds, on recordings of
+ * {@code ci/Workload.java}. The unit tests call {@code Main} in-process; this is what they cannot
+ * see: the start scripts, the JVM options they pass, attaching to another JVM, and files written and
+ * read back.
  *
  * <pre>
  *   java -cp core/build/libs/core-VERSION-test-fixtures.jar ci/Smoke.java live
@@ -104,7 +105,8 @@ public final class Smoke {
             // UTF-8 on every OS: the arrow of a range survives the launcher, also on Windows.
             final Run text = run(JFRQ, "health", a.toString(), b.toString());
             expect(text, 0);
-            check(text.out().contains(" \u2192 "), "health of two recordings prints its ranges with an arrow, in UTF-8");
+            check(text.out().contains(" \u2192 "),
+                    "health of two recordings prints its ranges with an arrow, in UTF-8");
             final Path html = OUT.resolve("health.html");
             expect(run(JFRQ, "health", a.toString(), b.toString(), "--html", html.toString()), 0);
             check(Files.exists(html) && Files.readString(html).contains("</html>"), "the HTML comparison is written");
@@ -167,7 +169,9 @@ public final class Smoke {
                 {"stalls", file, "--thread", "event-loop-*"}, {"hot", file, "--thread", "worker-*"},
                 {"hot", file, "--lines"}, {"alloc", file, "--class", "byte[]"}, {"waits", file, "--min", "10ms"},
                 {"procs", file, "--sites", "2"}, {"locks", file, "--app", "Workload", "--sites", "2"},
-                {"locks", file, "--lines"}, {"health", file, "--app", "Workload", "--lines"}}) {
+                {"locks", file, "--lines"}, {"health", file, "--app", "Workload", "--lines"},
+                {"waits", file, "--bucket", "1s"}, {"locks", file, "--bucket", "auto"},
+                {"stalls", file, "--thread", "event-loop-*", "--bucket", "500ms"}, {"hot", file}}) {
             final Run text = run(JFRQ, question);
             expect(text, 0);
             final String[] withJson = new String[question.length + 1];
@@ -182,6 +186,12 @@ public final class Smoke {
         check(locks.out().contains("housekeeper"), name + ": locks names the housekeeper as the holder");
         final Run sites = run(JFRQ, "locks", file, "--app", "Workload", "--sites", "2");
         check(sites.out().contains("sites: Workload"), name + ": locks --app names the workload's waiting sites");
+        final Run waits = run(JFRQ, "waits", file, "--bucket", "1s");
+        check(waits.out().contains("TIMELINE (wait time per 1.00 s from the window's start, UTC)"),
+                name + ": waits --bucket 1s prints its timeline");
+        final Map<String, Object> hot = json(run(JFRQ, "hot", file, "--json"), "hot --json");
+        check(!list(hot, "families").isEmpty() && map(list(hot, "families").getFirst()).containsKey("series"),
+                name + ": hot --json gives each family its series");
     }
 
     // ---------------------------------------------------------------------------- plumbing
@@ -208,7 +218,8 @@ public final class Smoke {
 
     private static void expect(final Run r, final int status) {
         if (r.status() != status) {
-            FAILED.add(r.command() + ": exit " + r.status() + ", expected " + status + "\n" + tail(r.out()) + tail(r.err()));
+            FAILED.add(r.command() + ": exit " + r.status() + ", expected " + status + "\n" + tail(r.out())
+                    + tail(r.err()));
         }
     }
 

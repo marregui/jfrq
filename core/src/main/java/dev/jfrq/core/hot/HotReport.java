@@ -8,6 +8,7 @@ import java.util.List;
 
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.SiteKey;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.util.Count;
 
 /**
@@ -18,15 +19,13 @@ import dev.jfrq.core.util.Count;
  * @param info        the recording
  * @param samples     every execution sample read
  * @param siteKey     what a site is, in the words the report prints ({@code SiteKey.description})
- * @param bucketNanos the timeline's bucket width: the one asked for, or the smallest multiple of it
- *                    that keeps the span within {@link HotCollector#MAX_BUCKETS} buckets
- * @param originNanos the start of the first bucket, epoch nanoseconds, a multiple of the width
- * @param buckets     how many buckets each {@link Group#timeline} has
+ * @param timeline    every family's samples per bucket, over the window: its buckets are every
+ *                    {@link Group#timeline}'s
  * @param groups      the thread families
  * @param leaves      the innermost frame of every sample, across families, with its samples
  */
-public record HotReport(RecordingInfo info, long samples, String siteKey, long bucketNanos, long originNanos,
-        int buckets, List<Group> groups, List<Count> leaves) {
+public record HotReport(RecordingInfo info, long samples, String siteKey, Series timeline, List<Group> groups,
+        List<Count> leaves) {
 
     /** Families given a column of their own in the timeline, beside the total. */
     public static final int TIMELINE_GROUPS = 5;
@@ -36,9 +35,18 @@ public record HotReport(RecordingInfo info, long samples, String siteKey, long b
         return samples == 0 ? 0 : (double) part / samples;
     }
 
+    /** The timeline's bucket width: the one asked for, or the smallest multiple of it that fits the window. */
+    public long bucketNanos() {
+        return timeline.bucketNanos();
+    }
+
+    public int buckets() {
+        return timeline.size();
+    }
+
     /** When bucket {@code index} starts, epoch nanoseconds. */
     public long bucketStartNanos(final int index) {
-        return originNanos + index * bucketNanos;
+        return timeline.bucketStartNanos(index);
     }
 
     /** {@link #bucketStartNanos} as an instant. */
@@ -49,11 +57,7 @@ public record HotReport(RecordingInfo info, long samples, String siteKey, long b
 
     /** The samples of every family in bucket {@code index}. */
     public long bucketTotal(final int index) {
-        long total = 0;
-        for (final Group g : groups) {
-            total += g.timeline().get(index);
-        }
-        return total;
+        return timeline.value(index);
     }
 
     /**
@@ -64,11 +68,11 @@ public record HotReport(RecordingInfo info, long samples, String siteKey, long b
      * @param threads     how many sampled threads it has
      * @param samples     its samples
      * @param sites       its samples by site, each split by the frame below the site
-     * @param timeline    its samples per bucket, {@link HotReport#buckets} of them
+     * @param timeline    its samples per bucket, in {@link HotReport#timeline}'s buckets
      * @param alsoMatches the other families its name also selects a sampled thread of, by their names;
      *                    empty for most
      */
-    public record Group(String name, int threads, long samples, List<Site> sites, List<Long> timeline,
+    public record Group(String name, int threads, long samples, List<Site> sites, Series timeline,
             List<String> alsoMatches) {
     }
 

@@ -11,6 +11,7 @@ import java.util.Set;
 import dev.jfrq.core.jfr.Absent;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.SiteKey;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.util.Durations;
 
 /**
@@ -78,8 +79,10 @@ public record WaitReport(RecordingInfo info, String siteKey, long minNanos, long
      * @param waits      how many
      * @param maxNanos   the longest single wait
      * @param sites      its waits by site
+     * @param timeline   its waits' time per {@code --bucket}, each wait split across the buckets it overlaps
      */
-    public record Monitor(Kind kind, String className, long totalNanos, long waits, long maxNanos, List<Site> sites) {
+    public record Monitor(Kind kind, String className, long totalNanos, long waits, long maxNanos, List<Site> sites,
+            Series timeline) {
     }
 
     /**

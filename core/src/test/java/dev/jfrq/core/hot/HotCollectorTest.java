@@ -16,6 +16,7 @@ import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.util.Count;
 import dev.jfrq.core.util.Glob;
 
@@ -92,11 +93,13 @@ class HotCollectorTest {
         assertEquals(new Count("sun.java2d.Renderer.end", 4), r.leaves().getFirst());
         assertEquals(new Count("com.app.Worker.run", 2), r.leaves().get(1));
 
-        // Minute buckets from the minute T0 falls in: the EDT in the first, the pool in the second.
-        assertEquals(Math.floorDiv(T0, 60 * SECOND) * 60 * SECOND, r.originNanos());
-        assertEquals(2, r.buckets());
-        assertEquals(List.of(4L, 0L), edtGroup.timeline());
-        assertEquals(List.of(0L, 2L), pool.timeline());
+        // Minute buckets from the window's start, T0, to its end: the EDT in the first, the pool in the second.
+        assertEquals(T0, r.bucketStartNanos(0));
+        assertEquals(10, r.buckets());
+        assertEquals(List.of(4L, 0L), List.of(edtGroup.timeline().value(0), edtGroup.timeline().value(1)));
+        assertEquals(List.of(0L, 2L), List.of(pool.timeline().value(0), pool.timeline().value(1)));
+        assertEquals(4, edtGroup.timeline().sum());
+        assertEquals(2, pool.timeline().sum());
         assertEquals(2, r.bucketTotal(1));
         assertEquals(1.0 / 3, r.share(pool.samples()), 1e-9);
     }
@@ -117,34 +120,44 @@ class HotCollectorTest {
         assertTrue(r.leaves().contains(new Count(SiteKey.NO_STACK, 1)), r.leaves().toString());
     }
 
-    /// A bucket too fine for the span is widened; a recording with no samples is an empty report.
+    /// A bucket too fine for the window is widened; a recording with no samples is an empty report over
+    /// the window's buckets; `auto` picks its width from the window.
     @Test
     void aBucketThatWouldMakeTooManyIsWidenedAndNoSamplesIsAnEmptyReport() {
         final HotCollector c = new HotCollector(Glob.any(), SiteKey.culpritMethod(), 1);
         final ThreadRef t = new ThreadRef(1, "main");
         c.sample(t, T0, stack("com.app.Main.main"));
+        // Past the window's end: counted in the last bucket, so the buckets add up to the samples.
         c.sample(t, T0 + 3600 * SECOND, stack("com.app.Main.main"));
         final HotReport r = finish(c);
-        assertTrue(r.buckets() <= HotCollector.MAX_BUCKETS, String.valueOf(r.buckets()));
-        assertEquals(List.of(1L, 1L), List.of(r.groups().getFirst().timeline().getFirst(),
-                r.groups().getFirst().timeline().getLast()));
+        assertEquals(Series.MAX_BUCKETS, r.buckets());
+        final Series main = r.groups().getFirst().timeline();
+        assertEquals(List.of(1L, 1L), List.of(main.value(0), main.value(main.size() - 1)));
 
         final HotReport none = finish(new HotCollector(Glob.any(), SiteKey.culpritMethod(), SECOND));
         assertEquals(0, none.samples());
-        assertEquals(0, none.buckets());
+        assertEquals(600, none.buckets());
+        assertEquals(0, none.timeline().sum());
         assertTrue(none.groups().isEmpty());
 
-        // Widened to a multiple of the bucket asked for, so the buckets stay on the clock: 7 s over
-        // 10,000 s would be 1,429 buckets; 14 s is the smallest multiple within 1,000.
+        // Widened to a multiple of the bucket asked for: 7 s over 10,000 s would be 1,429 buckets;
+        // 14 s is the smallest multiple within 1,000. The buckets start at the window's start.
         final HotCollector wide = new HotCollector(Glob.any(), SiteKey.culpritMethod(), 7 * SECOND);
         wide.sample(t, T0 + 3 * SECOND, stack("com.app.Main.main"));
-        wide.sample(t, T0 + 10_000 * SECOND, stack("com.app.Main.main"));
-        final HotReport widened = finish(wide);
+        wide.sample(t, T0 + 9_999 * SECOND, stack("com.app.Main.main"));
+        wide.finish(new RecordingInfo(Path.of("t.jfr"), new Interval(T0, T0 + 10_000 * SECOND), 1, Map.of(),
+                Map.of(), Set.of(), List.of()));
+        final HotReport widened = wide.report();
         assertEquals(14 * SECOND, widened.bucketNanos());
-        assertEquals(0, widened.originNanos() % (14 * SECOND));
+        assertEquals(T0, widened.bucketStartNanos(0));
         assertEquals(2, widened.samples());
         assertEquals(0, none.share(0));
-        assertThrows(IllegalArgumentException.class, () -> new HotCollector(Glob.any(), SiteKey.culpritMethod(), 0));
+
+        final HotReport auto = finish(new HotCollector(Glob.any(), SiteKey.culpritMethod(), Series.AUTO));
+        // 600 s over 24 is 25 s, rounded up to 30 s: 20 buckets.
+        assertEquals(30 * SECOND, auto.bucketNanos());
+        assertEquals(20, auto.buckets());
+        assertThrows(IllegalArgumentException.class, () -> new HotCollector(Glob.any(), SiteKey.culpritMethod(), -1));
         assertThrows(IllegalStateException.class,
                 () -> new HotCollector(Glob.any(), SiteKey.culpritMethod(), SECOND).report());
     }

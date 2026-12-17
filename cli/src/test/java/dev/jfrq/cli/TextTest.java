@@ -29,6 +29,7 @@ import dev.jfrq.core.report.Html;
 import dev.jfrq.core.report.Json;
 import dev.jfrq.core.report.JsonParser;
 import dev.jfrq.core.report.RecordingSummary;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.report.ThreadCensus;
 import dev.jfrq.core.stalls.IdleMatcher;
 import dev.jfrq.core.stalls.Stall;
@@ -118,7 +119,8 @@ class TextTest {
                 Map.of("worker", 1070L, "short-lived", 500L), Map.of(), Map.of(), Map.of(), Map.of(),
                 AllocationReport.Support.NONE);
         final String text = Text.alloc(r, 15, 4, SiteKey.culpritMethod());
-        assertTrue(text.contains("on the 1 thread that has one; the estimate for those, over the same stretches, is 1.07 KB (+7%), 68.2% of the estimate above"), text);
+        assertTrue(text.contains("on the 1 thread that has one; the estimate for those, over the same "
+                + "stretches, is 1.07 KB (+7%), 68.2% of the estimate above"), text);
     }
 
     @Test
@@ -145,8 +147,10 @@ class TextTest {
         assertTrue(Html.locks(new ContentionReport(window(), many), 15, 4, false).contains("worker-* (20 threads)"));
         // Names that fit are all printed, pool or not.
         final List<Wait> two = List.of(
-                new Wait(new Interval(1_000 * MS, 1_010 * MS), new ThreadRef(1, "event-loop-3-1"), REGISTRY, HOLDER, Stack.EMPTY),
-                new Wait(new Interval(1_001 * MS, 1_011 * MS), new ThreadRef(2, "event-loop-3-2"), REGISTRY, HOLDER, Stack.EMPTY));
+                new Wait(new Interval(1_000 * MS, 1_010 * MS), new ThreadRef(1, "event-loop-3-1"), REGISTRY, HOLDER,
+                        Stack.EMPTY),
+                new Wait(new Interval(1_001 * MS, 1_011 * MS), new ThreadRef(2, "event-loop-3-2"), REGISTRY, HOLDER,
+                        Stack.EMPTY));
         final String named = Text.locks(new ContentionReport(window(), two), 15, 4, false);
         assertTrue(named.contains("event-loop-3-1, event-loop-3-2") || named.contains("event-loop-3-2, event-loop-3-1"),
                 named);
@@ -287,7 +291,8 @@ class TextTest {
     void locksPrintsOneStackForTheLocksThatShareIt() {
         // One mailbox per worker is one lock per worker and a single stack between them: printed
         // once per lock it was 66 lines of a 177-line report.
-        final Stack mailbox = new Stack(List.of(new Frame("dev.app.DefaultMailbox", "awaitNextMessage", 92, "JIT compiled"),
+        final Stack mailbox = new Stack(List.of(
+                new Frame("dev.app.DefaultMailbox", "awaitNextMessage", 92, "JIT compiled"),
                 new Frame("dev.app.Dispatcher", "run", 31, "JIT compiled")), false);
         final List<Wait> waits = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
@@ -415,7 +420,8 @@ class TextTest {
 
     @Test
     void locksBySiteRankOneRowPerStackWithItsInstanceCount() {
-        final Stack mailbox = new Stack(List.of(new Frame("dev.app.DefaultMailbox", "awaitNextMessage", 92, "JIT compiled"),
+        final Stack mailbox = new Stack(List.of(
+                new Frame("dev.app.DefaultMailbox", "awaitNextMessage", 92, "JIT compiled"),
                 new Frame("dev.app.Dispatcher", "run", 31, "JIT compiled")), false);
         final List<Wait> waits = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
@@ -449,7 +455,8 @@ class TextTest {
         final String diff = Text.allocDiff(new AllocationDiff(none, r), 15, 4, SiteKey.culpritMethod());
         assertEquals(1, occurrences(diff, "allocation on virtual threads"), diff);
         assertTrue(diff.contains("\nWARNING    allocation on virtual threads is under-counted, and can still be "
-                + "over-counted: baseline none; current 1 first sample of virtual threads, 2.05 KB, not counted"), diff);
+                + "over-counted: baseline none; current 1 first sample of virtual threads, 2.05 KB, "
+                + "not counted"), diff);
         assertTrue(Text.allocDiff(new AllocationDiff(none, none), 15, 4, SiteKey.culpritMethod())
                 .lines().noneMatch(l -> l.startsWith("WARNING")));
     }
@@ -547,7 +554,8 @@ class TextTest {
             assertTrue(line.length() <= Text.PROSE_WIDTH, line);
             assertFalse(line.endsWith(" "), line);
         });
-        assertEquals(words, String.join(" ", wrapped.lines().map(String::strip).map(l -> l.replaceFirst("^- ", "")).toList()));
+        assertEquals(words, String.join(" ",
+                wrapped.lines().map(String::strip).map(l -> l.replaceFirst("^- ", "")).toList()));
         // A word longer than a line stands on its own, unbroken.
         final String longWord = "x".repeat(Text.PROSE_WIDTH + 5);
         assertEquals("  a\n  " + longWord + "\n  b\n", Text.wrap("a " + longWord + " b", "  ", "  "));
@@ -658,7 +666,8 @@ class TextTest {
     static final long S = 1_000_000_000L;
 
     static HealthReport.Series bytes(final String name, final double start, final double end) {
-        return new HealthReport.Series(name, HealthReport.Series.Unit.BYTES, 9, start, end, start, end, end, start, end);
+        return new HealthReport.Series(name, HealthReport.Series.Unit.BYTES, 9, start, end, start, end, end,
+                start, end);
     }
 
     /** A report with every section {@code health} gained, and {@code categories} NMT categories. */
@@ -743,7 +752,8 @@ class TextTest {
         assertTrue(text.contains("  CREATED BY (" + RecordingSummary.CREATOR_RULE + "), showing 2 of 3\n"), text);
         assertTrue(text.contains("        started from submitter\n"), text);
         assertTrue(text.contains("  Attached: threads native code attached"), text);
-        assertTrue(text.contains("  CPU: the share of the JVM's CPUs (the machine's, unless -XX:ActiveProcessorCount"), text);
+        assertTrue(text.contains("  CPU: the share of the JVM's CPUs (the machine's, unless "
+                + "-XX:ActiveProcessorCount"), text);
         assertTrue(text.contains("50.0%"), text);
     }
 
@@ -801,7 +811,8 @@ class TextTest {
                 new WaitReport.Site("s.Two.run", 60 * MS, 2, 40 * MS, List.of()),
                 new WaitReport.Site("s.Three.run", 40 * MS, 1, 40 * MS, List.of()));
         final WaitReport r = new WaitReport(window(), "the innermost frame outside the JDK", 0, 200 * MS, 14, 0,
-                List.of(new WaitReport.Monitor(WaitReport.Kind.WAIT, "q.Queue", 200 * MS, 14, 40 * MS, sites)));
+                List.of(new WaitReport.Monitor(WaitReport.Kind.WAIT, "q.Queue", 200 * MS, 14, 40 * MS, sites,
+                        Series.over(window().span(), Series.AUTO).build())));
         final String text = Text.waits(r, 15, 1);
         final String html = Html.waits(r, 15, 1);
         assertTrue(text.contains("Waited     200 ms across 14 waits on 1 class\n"), text);
