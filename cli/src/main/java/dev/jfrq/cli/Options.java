@@ -113,6 +113,20 @@ final class Options {
             use(BUCKET, BUCKET.meaning() + "; each class's wait time per bucket"),
             use(LINES, LINES.meaning() + "; the code below a site too")));
 
+    static final Command IO = new Command("io", "which files and sockets threads read and wrote: time, operations "
+            + "and bytes by target, thread family and site, of the operations the events' thresholds and throttles "
+            + "let through",
+            List.of(
+                    use(THREAD, "only operations of threads matching GLOB; a family's name as printed selects that "
+                            + "family"),
+                    use(APP, APP.meaning() + ". An operation that crosses an end of the recording counts only the "
+                            + "part of its time inside it, and its bytes whole"),
+                    use(SITES, "sites listed per target (default 4); the rest are summed on one line. --top ranks "
+                            + "the targets of each kind, the families and the sites; --json lists --top sites"),
+                    use(MIN, "ignore operations shorter than D inside the recording (default 0; e.g. 10ms)"),
+                    use(BUCKET, BUCKET.meaning() + "; each target's I/O time per bucket"),
+                    use(LINES)));
+
     static final Command ALLOC = new Command("alloc", "allocation pressure by thread, class and site; --baseline "
             + "diffs two recordings", List.of(
             use(BASELINE),
@@ -171,7 +185,7 @@ final class Options {
                     + "with no line number keeps its plain name")));
 
     /** In the order {@code --help} lists them. */
-    static final List<Command> COMMANDS = List.of(INFO, HOT, PROCS, WAITS, ALLOC, LOCKS, STALLS, HEALTH);
+    static final List<Command> COMMANDS = List.of(INFO, HOT, PROCS, WAITS, IO, ALLOC, LOCKS, STALLS, HEALTH);
 
     /** The help's line length, indent included: an 80-column terminal shows each line whole. */
     private static final int WIDTH = 80;
