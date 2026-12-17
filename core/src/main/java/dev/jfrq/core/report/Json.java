@@ -211,12 +211,15 @@ public final class Json {
     // ----------------------------------------------------------------------------- info
 
     public static String info(final RecordingInfo info, final ThreadCensus.Result census, final String version) {
-        return info(info, census, null, version);
+        return info(info, census, null, Integer.MAX_VALUE, version);
     }
 
-    /** {@code info}, with {@code starts} when {@code --thread} was given; {@code "starts": null} otherwise. */
+    /**
+     * {@code info}, its event types and thread families cut at {@code top}, with {@code starts}
+     * when {@code --thread} was given; {@code "starts": null} otherwise.
+     */
     public static String info(final RecordingInfo info, final ThreadCensus.Result census,
-                              final RecordingSummary.Starts starts, final String version) {
+                              final RecordingSummary.Starts starts, final int top, final String version) {
         final Writer w = envelope("info", version, info);
         w.name("threadsSeen").value(info.threads().size());
         w.name("threadsAlive").object();
@@ -228,10 +231,11 @@ public final class Json {
         w.name("settingsKnown").value(info.hasSettings());
         w.name("thresholded").strings(List.of(RecordingSummary.thresholded(info)));
         w.name("throttled").strings(List.of(RecordingSummary.throttled(info)));
-        w.name("eventTypes").array();
         final List<Map.Entry<String, Long>> byCount = new ArrayList<>(info.eventCounts().entrySet());
         byCount.sort(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
-        for (final Map.Entry<String, Long> e : byCount) {
+        w.name("eventTypesFound").value(byCount.size());
+        w.name("eventTypes").array();
+        for (final Map.Entry<String, Long> e : top(byCount, top)) {
             final String type = e.getKey();
             w.object();
             w.name("type").value(type);
@@ -244,8 +248,10 @@ public final class Json {
             w.end();
         }
         w.end();
+        final List<RecordingSummary.Family> families = RecordingSummary.threadFamilies(info, census);
+        w.name("threadFamiliesFound").value(families.size());
         w.name("threadFamilies").array();
-        for (final RecordingSummary.Family f : RecordingSummary.threadFamilies(info, census)) {
+        for (final RecordingSummary.Family f : top(families, top)) {
             w.object();
             w.name("family").value(f.name());
             w.name("glob").value(f.count() > 1 ? RecordingSummary.glob(f.example()) : RecordingSummary.literal(f.example()));
@@ -259,6 +265,7 @@ public final class Json {
             w.name("attached").value(intOrNull(f.attached()));
             w.name("cpuShare").value(f.cpu());
             w.name("example").value(f.example());
+            w.name("alsoMatches").strings(f.alsoMatches());
             w.end();
         }
         w.end();
@@ -720,8 +727,7 @@ public final class Json {
         return w.finish();
     }
 
-    public static String alloc(final AllocationReport r, final int top, final boolean sites, final SiteKey key,
-                               final String version) {
+    public static String alloc(final AllocationReport r, final int top, final SiteKey key, final String version) {
         final Writer w = envelope("alloc", version, r.info());
         estimate(w, r);
         final List<AllocationReport.Row<String>> threads = r.threads(Integer.MAX_VALUE);
@@ -761,35 +767,33 @@ public final class Json {
             w.end();
         }
         w.end();
-        if (sites) {
-            w.name("siteKey").value(key.description());
-            final List<AllocationReport.Row<String>> roots = r.packageRoots(Integer.MAX_VALUE);
-            w.name("packagesFound").value(roots.size());
-            w.name("packages").array();
-            for (final AllocationReport.Row<String> root : top(roots, top)) {
-                w.object();
-                w.name("package").value(root.key());
-                w.name("share").value(root.share());
-                w.end();
-            }
-            w.end();
-            final List<AllocationReport.SiteRow> rows = r.sites(key, Integer.MAX_VALUE);
-            w.name("sitesFound").value(rows.size());
-            w.name("sites").array();
-            for (final AllocationReport.SiteRow row : top(rows, top)) {
-                w.object();
-                w.name("site").value(row.label());
-                w.name("bytes").value(row.bytes());
-                w.name("bytesPerSecond").value(Math.round(r.rate(row.bytes())));
-                w.name("share").value(row.share());
-                w.name("samples").value(row.samples());
-                w.name("virtualBytes").value(row.virtualBytes());
-                w.name("stacks").value(row.stacks());
-                stack(w, row.stack());
-                w.end();
-            }
+        w.name("siteKey").value(key.description());
+        final List<AllocationReport.Row<String>> roots = r.packageRoots(Integer.MAX_VALUE);
+        w.name("packagesFound").value(roots.size());
+        w.name("packages").array();
+        for (final AllocationReport.Row<String> root : top(roots, top)) {
+            w.object();
+            w.name("package").value(root.key());
+            w.name("share").value(root.share());
             w.end();
         }
+        w.end();
+        final List<AllocationReport.SiteRow> rows = r.sites(key, Integer.MAX_VALUE);
+        w.name("sitesFound").value(rows.size());
+        w.name("sites").array();
+        for (final AllocationReport.SiteRow row : top(rows, top)) {
+            w.object();
+            w.name("site").value(row.label());
+            w.name("bytes").value(row.bytes());
+            w.name("bytesPerSecond").value(Math.round(r.rate(row.bytes())));
+            w.name("share").value(row.share());
+            w.name("samples").value(row.samples());
+            w.name("virtualBytes").value(row.virtualBytes());
+            w.name("stacks").value(row.stacks());
+            stack(w, row.stack());
+            w.end();
+        }
+        w.end();
         return w.finish();
     }
 
@@ -809,8 +813,7 @@ public final class Json {
         }
     }
 
-    public static String allocDiff(final AllocationDiff d, final int top, final boolean sites, final SiteKey key,
-                                   final String version) {
+    public static String allocDiff(final AllocationDiff d, final int top, final SiteKey key, final String version) {
         final Writer w = envelope("alloc", version, d.current().info());
         w.name("baseline").object();
         w.name("recording").object();
@@ -848,22 +851,20 @@ public final class Json {
             w.end();
         }
         w.end();
-        if (sites) {
-            w.name("siteKey").value(key.description());
-            final List<AllocationDiff.Delta<AllocationDiff.Site>> deltas = d.sites(key, Integer.MAX_VALUE);
-            w.name("sitesFound").value(deltas.size());
-            w.name("sites").array();
-            for (final AllocationDiff.Delta<AllocationDiff.Site> x : top(deltas, top)) {
-                w.object();
-                w.name("site").value(x.key().label());
-                delta(w, x);
-                w.name("samplesBefore").value(x.key().beforeSamples());
-                w.name("samplesAfter").value(x.key().afterSamples());
-                stack(w, x.key().stack());
-                w.end();
-            }
+        w.name("siteKey").value(key.description());
+        final List<AllocationDiff.Delta<AllocationDiff.Site>> deltas = d.sites(key, Integer.MAX_VALUE);
+        w.name("sitesFound").value(deltas.size());
+        w.name("sites").array();
+        for (final AllocationDiff.Delta<AllocationDiff.Site> x : top(deltas, top)) {
+            w.object();
+            w.name("site").value(x.key().label());
+            delta(w, x);
+            w.name("samplesBefore").value(x.key().beforeSamples());
+            w.name("samplesAfter").value(x.key().afterSamples());
+            stack(w, x.key().stack());
             w.end();
         }
+        w.end();
         return w.finish();
     }
 

@@ -15,7 +15,10 @@ import java.util.function.ToLongFunction;
  */
 public final class Listing {
 
-    /** Sites listed per thread family ({@code hot}) or class ({@code waits}) unless {@code --sites} says how many. */
+    /**
+     * Sites listed per family ({@code hot}), per class ({@code waits}) or in all ({@code alloc}),
+     * unless {@code --sites} says.
+     */
     public static final int SITES_SHOWN = 4;
 
     /** Frames listed below each site ({@code SiteKey.below}). */

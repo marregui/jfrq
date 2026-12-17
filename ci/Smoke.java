@@ -116,7 +116,20 @@ public final class Smoke {
             // Mistakes a user makes: the exit status says which kind.
             expect(run(JFRQ, "info", OUT.resolve("missing.jfr").toString()), 1);
             expect(run(JFRQ, "health", a.toString(), a.toString()), 2);
-            expect(run(JFRQ, "info", "--top", "3", a.toString()), 2);
+            // Options 0.3 renamed or changed: the new forms answer, the old ones name the new.
+            expect(run(JFRQ, "info", "--top", "3", a.toString()), 0);
+            final Run monitor = run(JFRQ, "waits", a.toString(), "--monitor", "*");
+            expect(monitor, 2);
+            check(monitor.err().contains("--monitor is now --class"), "waits --monitor names --class");
+            final Run lock = run(JFRQ, "locks", a.toString(), "--lock", "*");
+            expect(lock, 2);
+            check(lock.err().contains("--lock is now --class"), "locks --lock names --class");
+            final Run sites = run(JFRQ, "alloc", a.toString(), "--sites");
+            expect(sites, 2);
+            check(sites.err().contains("--sites takes the number of sites"), "alloc --sites without a number says why");
+            final Run help = run(JFRQ, "help", "locks");
+            expect(help, 0);
+            check(help.out().contains("--class GLOB") && !help.out().contains("--gap"), "help locks is locks' alone");
         } finally {
             workload.destroy();
             if (!workload.waitFor(20, TimeUnit.SECONDS)) {
@@ -143,7 +156,7 @@ public final class Smoke {
         final String file = recording.toString();
         for (final String[] question : new String[][] {
                 {"info", file}, {"info", file, "--thread", "event-loop-*"}, {"health", file}, {"locks", file},
-                {"locks", file, "--by-site"}, {"alloc", file}, {"alloc", file, "--sites"},
+                {"locks", file, "--by-site"}, {"alloc", file}, {"alloc", file, "--sites", "2"},
                 {"stalls", file, "--thread", "event-loop-*"}}) {
             final Run text = run(JFRQ, question);
             expect(text, 0);

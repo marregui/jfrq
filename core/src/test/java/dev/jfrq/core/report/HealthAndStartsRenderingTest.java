@@ -115,13 +115,13 @@ class HealthAndStartsRenderingTest {
                 ThreadCpu.Result.UNKNOWN);
         final RecordingSummary.Starts s = RecordingSummary.starts(census, Glob.of("w-*"), 2);
         final RecordingInfo info = info("rec.jfr");
-        final String html = Html.info(info, census, s);
+        final String html = Html.info(info, census, s, Integer.MAX_VALUE);
         assertTrue(html.contains("Starts of w-*"), html);
         assertTrue(html.contains("2 starts of 2 threads"), html);
         assertTrue(html.contains("Created by: " + RecordingSummary.CREATOR_RULE), html);
         assertTrue(html.contains("com.example.Pool.grow"), html);
 
-        final Map<String, Object> doc = JsonParser.object(Json.info(info, census, s, "test"));
+        final Map<String, Object> doc = JsonParser.object(Json.info(info, census, s, Integer.MAX_VALUE, "test"));
         final Map<String, Object> js = JsonTest.map(doc, "starts");
         assertEquals("w-*", js.get("glob"));
         assertEquals(2L, js.get("starts"));
@@ -133,17 +133,20 @@ class HealthAndStartsRenderingTest {
         assertEquals(List.of(), JsonTest.list(js, "creators").getFirst().get("parents"));
         assertEquals(List.of("submitter"), JsonTest.list(js, "creators").get(1).get("parents"));
         assertEquals(1, JsonTest.list(JsonTest.map(JsonParser.object(Json.info(info, census,
-                RecordingSummary.starts(census, Glob.of("w-*"), 1), "test")), "starts"), "creators").size(), "--top 1");
+                RecordingSummary.starts(census, Glob.of("w-*"), 1), Integer.MAX_VALUE, "test")), "starts"), "creators")
+                .size(), "--top 1");
         // One second apart: one in any 100 ms, and one in any second, since a window is half open.
         assertEquals(1L, JsonTest.list(js, "peaks").getFirst().get("count"));
         assertEquals(1L, JsonTest.list(js, "peaks").get(1).get("count"));
 
         final RecordingSummary.Starts none = RecordingSummary.starts(census, Glob.of("x-*"), 1);
-        final Map<String, Object> empty = JsonTest.map(JsonParser.object(Json.info(info, census, none, "test")), "starts");
+        final Map<String, Object> empty = JsonTest.map(JsonParser.object(
+                Json.info(info, census, none, Integer.MAX_VALUE, "test")), "starts");
         assertNull(empty.get("first"));
         assertNull(empty.get("firstOffsetNanos"));
         assertNull(JsonTest.list(empty, "peaks").getFirst().get("start"));
-        assertTrue(Html.info(info, census, none).contains("no jdk.ThreadStart of a thread matching x-*"));
+        assertTrue(Html.info(info, census, none, Integer.MAX_VALUE)
+                .contains("no jdk.ThreadStart of a thread matching x-*"));
     }
 
     /** Seven starting threads, in name order: five entries once a pool is folded, one past the four shown. */
@@ -169,18 +172,20 @@ class HealthAndStartsRenderingTest {
         final RecordingInfo info = info("rec.jfr");
         final ThreadCensus.Result forward = startedFrom(PARENTS);
         final ThreadCensus.Result backward = startedFrom(PARENTS.reversed());
-        final String html = Html.info(info, forward, RecordingSummary.starts(forward, Glob.of("w-*"), 5));
-        assertEquals(html, Html.info(info, backward, RecordingSummary.starts(backward, Glob.of("w-*"), 5)));
-        assertTrue(html.contains("Signal Dispatcher, alpha, main, pool-N-thread-N* (3 threads) (+1 more)"), html);
+        final String html = Html.info(info, forward, RecordingSummary.starts(forward, Glob.of("w-*"), 5),
+                Integer.MAX_VALUE);
+        assertEquals(html, Html.info(info, backward, RecordingSummary.starts(backward, Glob.of("w-*"), 5),
+                Integer.MAX_VALUE));
+        assertTrue(html.contains("Signal Dispatcher, alpha, main, pool-*-thread-* (3 threads) (+1 more)"), html);
         final List<String> names = PARENTS.stream().map(ThreadRef::name).sorted().toList();
         for (final ThreadCensus.Result census : List.of(forward, backward)) {
             final Map<String, Object> js = JsonTest.map(JsonParser.object(Json.info(info, census,
-                    RecordingSummary.starts(census, Glob.of("w-*"), 5), "test")), "starts");
+                    RecordingSummary.starts(census, Glob.of("w-*"), 5), Integer.MAX_VALUE, "test")), "starts");
             assertEquals(names, JsonTest.list(js, "creators").getFirst().get("parents"));
         }
         // Under the cap nothing folds, and the order is still the names'.
         final ThreadCensus.Result few = startedFrom(List.of(PARENTS.get(4), PARENTS.get(1), PARENTS.get(2)));
-        assertTrue(Html.info(info, few, RecordingSummary.starts(few, Glob.of("w-*"), 5))
+        assertTrue(Html.info(info, few, RecordingSummary.starts(few, Glob.of("w-*"), 5), Integer.MAX_VALUE)
                 .contains("alpha, main, pool-2-thread-1"));
     }
 }

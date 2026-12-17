@@ -306,7 +306,7 @@ class MainTest {
         assertEquals(2, run("alloc", recording.toString(), "--top", "-1").status());
         assertEquals(2, run("locks", recording.toString(), "--min", "abc").status());
         assertEquals(2, run("locks", recording.toString(), "--thread", "").status());
-        assertEquals(2, run("alloc", recording.toString(), "--sites", "--app", " ,").status());
+        assertEquals(2, run("alloc", recording.toString(), "--app", " ,").status());
         // Each command's grouping option belongs to it alone.
         assertEquals(2, run("locks", recording.toString(), "--app", "dev.jfrq").status());
         assertEquals(2, run("alloc", recording.toString(), "--by-site").status());
@@ -314,7 +314,7 @@ class MainTest {
         final Run misplaced = run("locks", recording.toString(), "--gap", "1s");
         assertEquals(2, misplaced.status());
         assertTrue(misplaced.err().contains("unknown option --gap"), misplaced.err());
-        assertEquals(2, run("info", recording.toString(), "--top", "3").status());
+        assertEquals(0, run("info", recording.toString(), "--top", "3").status());
         assertEquals(2, run("stalls", recording.toString(), "--thread", "x", "--baseline", "y").status());
         final Run bare = run("stalls", recording.toString(), "--thread", "x", "--gap", "50");
         assertEquals(2, bare.status());
@@ -533,7 +533,7 @@ class MainTest {
         assertTrue(locksText.contains("across " + locks.get("waits") + " wait"), locksText + locks);
         JsonParser.object(json("locks", recording.toString(), "--by-site"));
 
-        final Map<String, Object> alloc = JsonParser.object(json("alloc", recording.toString(), "--sites"));
+        final Map<String, Object> alloc = JsonParser.object(json("alloc", recording.toString(), "--sites", "2"));
         assertEquals("alloc", alloc.get("command"));
         assertTrue(alloc.containsKey("sites"));
         final Map<String, Object> diff = JsonParser.object(json("alloc", recording.toString(), "--baseline",
@@ -597,7 +597,7 @@ class MainTest {
     @Test
     void alloc() throws Exception {
         final Path html = dir.resolve("alloc.html");
-        final Run r = run("alloc", recording.toString(), "--top", "3", "--sites", "--html", html.toString());
+        final Run r = run("alloc", recording.toString(), "--top", "3", "--sites", "1", "--html", html.toString());
         assertEquals(0, r.status(), r.err());
         assertTrue(r.out().contains("BY THREAD"));
         assertTrue(r.out().contains("alloc-cli"));
@@ -607,12 +607,22 @@ class MainTest {
         assertTrue(r.err().contains("HTML report written"));
         assertTrue(Files.readString(html).contains("<title>jfrq alloc"));
 
+        // The site table is always shown; --sites says how many rows, and the rest are counted,
+        // in the HTML report as in the text.
+        assertTrue(Files.readString(html).contains(" more site"), "the HTML report counts the sites it left out");
+        assertTrue(JsonParser.object(json("alloc", recording.toString())).containsKey("sites"));
         final Run plain = run("alloc", recording.toString());
-        assertFalse(plain.out().contains("BY SITE"));
+        assertTrue(plain.out().contains("BY SITE"), plain.out());
+        assertTrue(r.out().contains(" more site"), r.out());
+        // 0.2.1's flag spelling is refused with what the option now takes.
+        final Run flag = run("alloc", recording.toString(), "--sites");
+        assertEquals(2, flag.status());
+        assertTrue(flag.err().contains("--sites needs a value; since jfrq 0.3 --sites takes the number of sites"),
+                flag.err());
 
         // --app attributes each stack to the test's own frames instead of to the JDK method
         // that allocated, so the rows are named after this file rather than after the JDK.
-        final Run app = run("alloc", recording.toString(), "--sites", "--app", "dev.jfrq");
+        final Run app = run("alloc", recording.toString(), "--app", "dev.jfrq");
         assertEquals(0, app.status(), app.err());
         assertTrue(app.out().contains("dev.jfrq."), app.out());
     }
@@ -697,11 +707,11 @@ class MainTest {
     }
 
     /// `waits` names the fixture's `Object.wait` by its monitor's class, under its site, with the thresholds;
-    /// `--thread` and `--monitor` narrow it, and a foreign option is a usage error.
+    /// `--thread` and `--class` narrow it, 0.2.1's `--monitor` names `--class`, and a foreign option is a usage error.
     @Test
     void waits() throws Exception {
         final Path html = dir.resolve("waits.html");
-        final Run r = run("waits", recording.toString(), "--thread", "waits-*", "--monitor", "*MainTest$Flusher",
+        final Run r = run("waits", recording.toString(), "--thread", "waits-*", "--class", "*MainTest$Flusher",
                 "--app", "dev.jfrq", "--html", html.toString());
         assertEquals(0, r.status(), r.err());
         assertTrue(r.out().contains("Thresholds JavaMonitorWait 0 ns"), r.out());
@@ -710,7 +720,7 @@ class MainTest {
         assertTrue(Files.readString(html).contains("<title>jfrq waits"));
 
         final Map<String, Object> doc = JsonParser.object(json("waits", recording.toString(), "--thread", "waits-*",
-                "--monitor", "*Flusher"));
+                "--class", "*Flusher"));
         assertEquals(1L, doc.get("classesFound"), doc.toString());
         final Map<String, Object> flusher = object(list(doc, "classes").getFirst());
         assertEquals("WAIT", flusher.get("kind"));
@@ -723,7 +733,17 @@ class MainTest {
         final Run none = run("waits", recording.toString(), "--thread", "nobody");
         assertEquals(0, none.status(), none.err());
         assertTrue(none.out().contains("No waits match."), none.out());
-        assertEquals(2, run("waits", recording.toString(), "--monitor", ",").status());
+        assertEquals(2, run("waits", recording.toString(), "--class", ",").status());
+        // A filter that matches nothing points at the options that exist.
+        final Run nothing = run("waits", recording.toString(), "--class", "no.such.Class");
+        assertEquals(0, nothing.status(), nothing.err());
+        assertTrue(nothing.out().contains("check --thread and --class"), nothing.out());
+        assertTrue(run("locks", recording.toString(), "--class", "no.such.Class").out().contains("--class"));
+        assertEquals(2, run("waits", recording.toString(), "--class", "--json").status());
+        final Run moved = run("waits", recording.toString(), "--monitor", "*Flusher");
+        assertEquals(2, moved.status());
+        assertTrue(moved.err().contains("--monitor is now --class GLOB"), moved.err());
+        assertTrue(run("locks", recording.toString(), "--lock", "x").err().contains("--lock is now --class GLOB"));
         assertEquals(2, run("waits", recording.toString(), "--sites", "0").status());
         assertEquals(2, run("waits", recording.toString(), "--bucket", "1s").status());
     }
@@ -752,7 +772,7 @@ class MainTest {
     @Test
     void allocDiff() throws Exception {
         final Path html = dir.resolve("diff.html");
-        final Run r = run("alloc", recording.toString(), "--baseline", recording.toString(), "--sites", "--html",
+        final Run r = run("alloc", recording.toString(), "--baseline", recording.toString(), "--html",
                 html.toString());
         assertEquals(0, r.status(), r.err());
         assertTrue(r.out().contains("Baseline   cli.jfr"));
@@ -955,9 +975,10 @@ class MainTest {
         assertEquals(0, none.status());
         assertTrue(none.out().contains("no jdk.ThreadStart of a thread matching nobody in the recording"), none.out());
         assertEquals(2, run("info", file.toString(), "--thread", " ").status());
+        // --top bounds info's own tables too: the event types, cut with a line that counts the rest.
         final Run topAlone = run("info", file.toString(), "--top", "3");
-        assertEquals(2, topAlone.status());
-        assertTrue(topAlone.err().contains("info takes --top only with --thread"), topAlone.err());
+        assertEquals(0, topAlone.status(), topAlone.err());
+        assertTrue(topAlone.out().contains(" more event type"), topAlone.out());
     }
 
     @Test

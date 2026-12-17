@@ -116,7 +116,7 @@ class TextTest {
                 "jdk.ObjectAllocationSample", 1570, 100, 100, Map.of("worker", 1000L),
                 Map.of("worker", 1070L, "short-lived", 500L), Map.of(), Map.of(), Map.of(), Map.of(),
                 AllocationReport.Support.NONE);
-        final String text = Text.alloc(r, 15, false, SiteKey.culpritMethod());
+        final String text = Text.alloc(r, 15, 4, SiteKey.culpritMethod());
         assertTrue(text.contains("on the 1 thread that has one; the estimate for those, over the same stretches, is 1.07 KB (+7%), 68.2% of the estimate above"), text);
     }
 
@@ -130,7 +130,7 @@ class TextTest {
         final String text = Text.locks(new ContentionReport(window(), many), 15, false);
         // One pool's workers are one entry, named as info names the family; the threads still
         // have their own rows in THREADS BY TIME BLOCKED, which --top governs.
-        assertTrue(text.contains("  worker-N* (20 threads)  "), text);
+        assertTrue(text.contains("  worker-* (20 threads)  "), text);
         // Threads of different families are named, four of them, and the rest counted.
         final List<Wait> mixed = new ArrayList<>();
         final String[] names = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta"};
@@ -141,7 +141,7 @@ class TextTest {
         final String capped = Text.locks(new ContentionReport(window(), mixed), 15, false);
         assertTrue(capped.contains(" (+2 more)"), capped);
         // The HTML report folds and caps the same way.
-        assertTrue(Html.locks(new ContentionReport(window(), many), 15, false).contains("worker-N* (20 threads)"));
+        assertTrue(Html.locks(new ContentionReport(window(), many), 15, false).contains("worker-* (20 threads)"));
         // Names that fit are all printed, pool or not.
         final List<Wait> two = List.of(
                 new Wait(new Interval(1_000 * MS, 1_010 * MS), new ThreadRef(1, "event-loop-3-1"), REGISTRY, HOLDER, Stack.EMPTY),
@@ -149,7 +149,7 @@ class TextTest {
         final String named = Text.locks(new ContentionReport(window(), two), 15, false);
         assertTrue(named.contains("event-loop-3-1, event-loop-3-2") || named.contains("event-loop-3-2, event-loop-3-1"),
                 named);
-        assertFalse(named.contains("event-loop-N-N*"), named);
+        assertFalse(named.contains("event-loop-*-*"), named);
     }
 
     @Test
@@ -162,14 +162,14 @@ class TextTest {
                 new Interval(0, 1_000 * MS), 1, Map.of(), Map.of(), Set.of(), List.of()),
                 "jdk.ObjectAllocationSample", 1000, 1, 1, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
                 AllocationReport.Support.NONE);
-        final String diff = Text.allocDiff(new AllocationDiff(r1, r2), 15, false, SiteKey.culpritMethod());
+        final String diff = Text.allocDiff(new AllocationDiff(r1, r2), 15, 4, SiteKey.culpritMethod());
         assertTrue(diff.startsWith("Baseline   " + Path.of("r1", "exit.jfr") + "  "), diff);
         assertTrue(diff.contains("\nCurrent    " + Path.of("r2", "exit.jfr") + "  "), diff);
         // Different names need no path.
         final String named = Text.allocDiff(new AllocationDiff(r1, new AllocationReport(new RecordingInfo(
                 Path.of("r2", "other.jfr"), new Interval(0, 1_000 * MS), 1, Map.of(), Map.of(), Set.of(), List.of()),
                 "jdk.ObjectAllocationSample", 1000, 1, 1, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                AllocationReport.Support.NONE)), 15, false, SiteKey.culpritMethod());
+                AllocationReport.Support.NONE)), 15, 4, SiteKey.culpritMethod());
         assertTrue(named.startsWith("Baseline   exit.jfr  "), named);
     }
 
@@ -188,9 +188,9 @@ class TextTest {
         assertTrue(text.contains("Thresholds SocketWrite 1.00 ms"), text);
         assertTrue(text.contains("Throttled  ObjectAllocationSample 1000/s"), text);
         assertTrue(text.contains("Threads    4 seen in events"), text);
-        assertTrue(text.contains("milo-shared-thread-pool-N*"), text);
+        assertTrue(text.contains("milo-shared-thread-pool-*"), text);
         assertTrue(text.contains("main"), text);
-        // A family of one is named by its thread: "event-loop-N" is not a name --thread can match.
+        // Each family is named by what --thread takes to select it: a glob, or a family of one by its thread.
         assertTrue(text.contains("  event-loop-1 "), text);
         assertFalse(text.contains("event-loop-N"), text);
     }
@@ -305,7 +305,7 @@ class TextTest {
         waits.add(blocked(1_100, 1_400));
         final String text = Text.locks(new ContentionReport(window(), waits, 0, name -> name.startsWith("worker-")),
                 15, false);
-        assertTrue(text.contains("No contention: every wait that matches the filters (--thread, --min, --lock) was "
+        assertTrue(text.contains("No contention: every wait that matches the filters (--thread, --min, --class) was "
                 + "a worker waiting for work, not a thread held up by another; 4 in the recording.\n"), text);
         assertFalse(text.contains("every wait was a worker"), text);
         assertTrue(text.contains("WAITING FOR WORK"), text);
@@ -389,18 +389,18 @@ class TextTest {
         final AllocationReport r = new AllocationReport(window(), "jdk.ObjectAllocationSample", 1000, 1, 2,
                 Map.of(), Map.of("vt-1", 1000L), Map.of(), Map.of(), Map.of(), Map.of(), AllocationReport.Support.NONE,
                 new AllocationReport.Dropped(1, 2048));
-        final String text = Text.alloc(r, 15, false, SiteKey.culpritMethod());
+        final String text = Text.alloc(r, 15, 4, SiteKey.culpritMethod());
         assertTrue(text.contains("\nWARNING    allocation on virtual threads is under-counted, and can still be "
                 + "over-counted: 1 first sample of virtual threads, 2.05 KB, not counted"), text);
         // A diff says it once, with both recordings' counts, and names a side that had none.
         final AllocationReport none = new AllocationReport(window(), "jdk.ObjectAllocationSample", 1000, 1, 2,
                 Map.of(), Map.of("vt-1", 1000L), Map.of(), Map.of(), Map.of(), Map.of(), AllocationReport.Support.NONE,
                 AllocationReport.Dropped.NONE);
-        final String diff = Text.allocDiff(new AllocationDiff(none, r), 15, false, SiteKey.culpritMethod());
+        final String diff = Text.allocDiff(new AllocationDiff(none, r), 15, 4, SiteKey.culpritMethod());
         assertEquals(1, occurrences(diff, "allocation on virtual threads"), diff);
         assertTrue(diff.contains("\nWARNING    allocation on virtual threads is under-counted, and can still be "
                 + "over-counted: baseline none; current 1 first sample of virtual threads, 2.05 KB, not counted"), diff);
-        assertTrue(Text.allocDiff(new AllocationDiff(none, none), 15, false, SiteKey.culpritMethod())
+        assertTrue(Text.allocDiff(new AllocationDiff(none, none), 15, 4, SiteKey.culpritMethod())
                 .lines().noneMatch(l -> l.startsWith("WARNING")));
     }
 
@@ -417,23 +417,24 @@ class TextTest {
                 Map.of(), Map.of(), new AllocationReport.Support(Map.of(), Map.of(),
                 Map.of(viaSubstring, 900L, viaCopy, 300L)));
 
-        final String sites = section(Text.alloc(r, 15, true, SiteKey.culpritMethod()), "BY SITE");
+        final String sites = section(Text.alloc(r, 15, Integer.MAX_VALUE, SiteKey.culpritMethod()), "BY SITE");
         assertTrue(sites.contains("1200 samples  dev.app.NodeId.parse  (2 stacks, the biggest below)"), sites);
         // A row whose bytes partly came from virtual-thread samples says what share, in bytes.
         final AllocationReport v = new AllocationReport(window(), "jdk.ObjectAllocationSample", 1000, 1200, 1200,
                 Map.of(), Map.of("worker", 1000L), Map.of(), Map.of(viaSubstring, 700L, viaCopy, 300L),
                 Map.of(), Map.of(), new AllocationReport.Support(Map.of("worker", 1200L), Map.of(),
                 Map.of(viaSubstring, 900L, viaCopy, 300L), Map.of("worker", 1000L), Map.of(), Map.of(viaCopy, 300L)));
-        final String marked = Text.alloc(v, 15, true, SiteKey.culpritMethod());
+        final String marked = Text.alloc(v, 15, Integer.MAX_VALUE, SiteKey.culpritMethod());
         assertTrue(section(marked, "BY SITE").contains("1200 samples (30% virtual)  dev.app.NodeId.parse"), marked);
         assertTrue(section(marked, "BY THREAD").contains("1200 (all virtual)"), marked);
-        assertTrue(Html.alloc(v, 15, true, SiteKey.culpritMethod()).contains("1200 (30% virtual)"));
-        assertTrue(Json.alloc(v, 15, true, SiteKey.culpritMethod(), "test").contains("\"virtualBytes\":300"));
+        assertTrue(Html.alloc(v, 15, Integer.MAX_VALUE, SiteKey.culpritMethod()).contains("1200 (30% virtual)"));
+        assertTrue(Json.alloc(v, 15, SiteKey.culpritMethod(), "test").contains("\"virtualBytes\":300"));
         assertEquals(1, occurrences(sites, "dev.app.NodeId.parse "), sites);
         // The line that tells a reader what --app could be pointed at.
         assertTrue(sites.contains("Packages dev.app 100.0%  (--app PREFIX"), sites);
         // Under --app the packages are still listed, the hint to use --app is not.
-        final String app = section(Text.alloc(r, 15, true, SiteKey.inPackages(List.of("dev.app"))), "BY SITE");
+        final String app = section(Text.alloc(r, 15, Integer.MAX_VALUE, SiteKey.inPackages(List.of("dev.app"))),
+                "BY SITE");
         assertTrue(app.contains("Packages dev.app 100.0%\n"), app);
         assertFalse(app.contains("--app PREFIX"), app);
     }
@@ -634,7 +635,8 @@ class TextTest {
                 Set.of(w0), Set.of(w0), starts, new ThreadCpu.Result(Map.of(w0, 0.5), 0.5, 4, 1));
         final RecordingInfo info = new RecordingInfo(Path.of("rec.jfr"), new Interval(10 * S, 110 * S), 1, Map.of(),
                 Map.of(), Set.of(w0), List.of());
-        final String text = Text.info(info, census, RecordingSummary.starts(census, Glob.of("w-*"), 2));
+        final String text = Text.info(info, census, RecordingSummary.starts(census, Glob.of("w-*"), 2),
+                Integer.MAX_VALUE);
         assertTrue(text.contains("  CREATED BY (" + RecordingSummary.CREATOR_RULE + "), showing 2 of 3\n"), text);
         assertTrue(text.contains("        started from submitter\n"), text);
         assertTrue(text.contains("  Attached: threads native code attached"), text);
@@ -651,8 +653,8 @@ class TextTest {
                 Set.of(t), Set.of(t), starts, ThreadCpu.Result.UNKNOWN);
         final RecordingInfo info = new RecordingInfo(Path.of("rec.jfr"), new Interval(10 * S, 110 * S), 1, Map.of(),
                 Map.of(), Set.of(t), List.of());
-        final String created = section(Text.info(info, census, RecordingSummary.starts(census, Glob.of("Thread-*"), 5)),
-                "  CREATED BY");
+        final String created = section(Text.info(info, census, RecordingSummary.starts(census, Glob.of("Thread-*"), 5),
+                Integer.MAX_VALUE), "  CREATED BY");
         assertTrue(created.endsWith("   1       1  100.0%  " + RecordingSummary.ATTACHED + "\n"), created);
         assertFalse(created.contains("started from"), created);
     }
@@ -667,7 +669,7 @@ class TextTest {
                 Map.of(), Set.of(), List.of());
         final String forward = startedFrom(info, parents);
         assertEquals(forward, startedFrom(info, parents.reversed()));
-        assertTrue(forward.contains("        started from Signal Dispatcher, alpha, main, pool-N-thread-N* (3 threads)"
+        assertTrue(forward.contains("        started from Signal Dispatcher, alpha, main, pool-*-thread-* (3 threads)"
                 + " (+1 more)\n"), forward);
         assertTrue(startedFrom(info, List.of(parents.get(4), parents.get(1), parents.get(2)))
                 .contains("        started from alpha, main, pool-2-thread-1\n"));
@@ -682,7 +684,7 @@ class TextTest {
         }
         final ThreadCensus.Result census = new ThreadCensus.Result(null, null, null, null, null, Set.of(), starts,
                 ThreadCpu.Result.UNKNOWN);
-        return Text.info(info, census, RecordingSummary.starts(census, Glob.of("w-*"), 5));
+        return Text.info(info, census, RecordingSummary.starts(census, Glob.of("w-*"), 5), Integer.MAX_VALUE);
     }
 
     /// `waits` in text and HTML: the same header with its class count, the sites cut at `--sites` with the same

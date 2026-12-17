@@ -158,9 +158,9 @@ class HtmlTest {
         assertTrue(html.contains("<dt>Throttled</dt><dd>ObjectAllocationSample 1000/s</dd>"), html);
         assertTrue(html.contains("<dt>Allocation</dt><dd>ObjectAllocationSample 1000/s</dd>"), html);
         assertTrue(html.contains("<h2>Threads (the names --thread matches)</h2>"), html);
-        assertTrue(html.contains("<tr><td>pool-N-thread-N*</td><td class=\"n\">2</td><td class=\"n\">2</td>"
+        assertTrue(html.contains("<tr><td>pool-*-thread-*</td><td class=\"n\">2</td><td class=\"n\">2</td>"
                 + "<td>pool-3-thread-1</td></tr>"), html);
-        // A family of one is named by its thread: "event-loop-N" is not a name --thread can match.
+        // Each family is named by what --thread takes to select it: a glob, or a family of one by its thread.
         assertTrue(html.contains("<tr><td>event-loop-1</td><td class=\"n\">1</td><td class=\"n\">1</td><td></td></tr>"),
                 html);
 
@@ -179,7 +179,8 @@ class HtmlTest {
                 List.of("the file is truncated: <cut>"));
         final AllocationReport a = new AllocationReport(damaged, "jdk.ObjectAllocationSample", 0, 0, 0, Map.of(),
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), AllocationReport.Support.NONE);
-        assertTrue(Html.alloc(a, 5, true, SiteKey.culpritMethod()).contains("<li>the file is truncated: &lt;cut&gt;</li>"));
+        assertTrue(Html.alloc(a, 5, Integer.MAX_VALUE, SiteKey.culpritMethod())
+                .contains("<li>the file is truncated: &lt;cut&gt;</li>"));
         assertTrue(Html.locks(new ContentionReport(damaged, List.of()), 5, false).contains("class=\"warn\""));
         final StallReport r = new StallReport(damaged, MS, List.of(), List.of(), List.of(), List.of());
         assertTrue(Html.stalls(r, 5).contains("the file is truncated"));
@@ -260,7 +261,7 @@ class HtmlTest {
         assertFalse(none.contains("Total blocked time"), none);
         final String filtered = Html.locks(new ContentionReport(info(), one, 0, name -> name.equals("nobody")), 10,
                 false);
-        assertTrue(filtered.contains("match the filters (--thread, --min, --lock); 1 in the recording."), filtered);
+        assertTrue(filtered.contains("match the filters (--thread, --min, --class); 1 in the recording."), filtered);
 
         // A queue a pool worker idles on for the whole window is the page's one section.
         final Stack noWork = new Stack(List.of(
@@ -297,7 +298,7 @@ class HtmlTest {
                 Map.of("worker", 1000L), Map.of("[B", 1000L), Map.of(STACK, 1000L),
                 Map.of("worker", Map.of("[B", 1000L)), Map.of("worker", Map.of(STACK, 1000L)),
                 new AllocationReport.Support(Map.of("worker", 7L), Map.of("[B", 7L), Map.of(STACK, 7L)));
-        final String html = Html.alloc(a, 10, true, SiteKey.culpritMethod());
+        final String html = Html.alloc(a, 10, Integer.MAX_VALUE, SiteKey.culpritMethod());
         assertTrue(html.contains("By thread"));
         assertTrue(html.contains("<dt>JVM counters</dt><dd>950 B on 1 thread that has one; the estimate for those, over the "
                 + "same stretches, is 1.00 KB (+5%), 100.0% of the estimate above</dd>"), html);
@@ -308,7 +309,7 @@ class HtmlTest {
         assertTrue(html.contains("worker"));
         // The hint to use --app, only when it is not in use.
         assertTrue(html.contains("<dt>Packages</dt>") && html.contains("--app PREFIX ranks"), html);
-        final String app = Html.alloc(a, 10, true, SiteKey.inPackages(List.of("dev")));
+        final String app = Html.alloc(a, 10, Integer.MAX_VALUE, SiteKey.inPackages(List.of("dev")));
         assertTrue(app.contains("<dt>Packages</dt>"), app);
         assertFalse(app.contains("--app PREFIX ranks"), app);
 
@@ -316,7 +317,7 @@ class HtmlTest {
                 Map.of("worker", 500L), Map.of("[B", 500L), Map.of(STACK, 500L),
                 Map.of(), Map.of(), new AllocationReport.Support(Map.of("worker", 3L), Map.of("[B", 3L),
                 Map.of(STACK, 3L)));
-        final String diff = Html.allocDiff(new AllocationDiff(a, b), 10, true, SiteKey.culpritMethod());
+        final String diff = Html.allocDiff(new AllocationDiff(a, b), 10, Integer.MAX_VALUE, SiteKey.culpritMethod());
         assertTrue(diff.contains("<title>jfrq alloc diff"));
         assertTrue(diff.contains("Baseline"));
         assertTrue(diff.contains("-50%"));
@@ -328,14 +329,11 @@ class HtmlTest {
         assertTrue(diff.contains("<td>byte[]</td>"), diff);
         assertTrue(diff.contains("a few hundred percent on a handful of samples is noise"), diff);
 
-        // Sites are what --sites asks for, in the HTML report as in the text one.
-        final String noSites = Html.alloc(a, 10, false, SiteKey.culpritMethod());
-        assertTrue(noSites.contains("By class"));
-        assertFalse(noSites.contains("By site"), noSites);
-        assertFalse(noSites.contains("class=\"stack\""), noSites);
-        final String noSitesDiff = Html.allocDiff(new AllocationDiff(a, b), 10, false, SiteKey.culpritMethod());
-        assertTrue(noSitesDiff.contains("By class"));
-        assertFalse(noSitesDiff.contains("By site"), noSitesDiff);
+        // The site table is always there, --sites rows of it, in the HTML report as in the text one.
+        final String fewSites = Html.alloc(a, 10, 4, SiteKey.culpritMethod());
+        assertTrue(fewSites.contains("By site"), fewSites);
+        assertTrue(fewSites.contains("class=\"stack\""), fewSites);
+        assertTrue(Html.allocDiff(new AllocationDiff(a, b), 10, 4, SiteKey.culpritMethod()).contains("By site"));
     }
 
     @Test
@@ -343,10 +341,10 @@ class HtmlTest {
         final AllocationReport vt = new AllocationReport(info(), "jdk.ObjectAllocationSample", 1000, 10, 13, Map.of(),
                 Map.of("vt-1", 1000L), Map.of("[B", 1000L), Map.of(STACK, 1000L), Map.of(), Map.of(),
                 AllocationReport.Support.NONE, new AllocationReport.Dropped(3, 4_000_000_000L));
-        final String html = Html.alloc(vt, 10, false, SiteKey.culpritMethod());
+        final String html = Html.alloc(vt, 10, 4, SiteKey.culpritMethod());
         assertTrue(html.contains("<ul class=\"warn\"><li>allocation on virtual threads is under-counted, and can "
                 + "still be over-counted: 3 first samples of virtual threads, 4.00 GB, not counted"), html);
-        final String diff = Html.allocDiff(new AllocationDiff(vt, vt), 10, false, SiteKey.culpritMethod());
+        final String diff = Html.allocDiff(new AllocationDiff(vt, vt), 10, 4, SiteKey.culpritMethod());
         assertTrue(diff.contains("<li>allocation on virtual threads is under-counted, and can still be over-counted: "
                 + "baseline 3 first samples of virtual threads, 4.00 GB; current 3 first samples"), diff);
         assertEquals(diff.indexOf("allocation on virtual threads"), diff.lastIndexOf("allocation on virtual threads"));
@@ -358,7 +356,7 @@ class HtmlTest {
         final AllocationReport once = new AllocationReport(info(), "jdk.ObjectAllocationSample", 0, 0, 3,
                 Map.of("worker", 950L, "main", 20L), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
                 AllocationReport.Support.NONE);
-        final String html = Html.alloc(once, 10, true, SiteKey.culpritMethod());
+        final String html = Html.alloc(once, 10, Integer.MAX_VALUE, SiteKey.culpritMethod());
         assertTrue(html.contains("Every thread was sampled once"), html);
         assertTrue(html.contains("<h2>By thread (JVM counters)</h2>"), html);
         assertTrue(html.indexOf("<td>worker</td><td class=\"n\">950 B</td>") < html.indexOf("<td>main</td>"), html);
@@ -367,7 +365,7 @@ class HtmlTest {
 
         final AllocationReport none = new AllocationReport(info(), "jdk.ObjectAllocationSample", 0, 0, 0, Map.of(),
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), AllocationReport.Support.NONE);
-        final String empty = Html.alloc(none, 10, true, SiteKey.culpritMethod());
+        final String empty = Html.alloc(none, 10, Integer.MAX_VALUE, SiteKey.culpritMethod());
         assertTrue(empty.contains("No allocation events."), empty);
         assertFalse(empty.contains("JVM counters"), empty);
     }
