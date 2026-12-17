@@ -136,6 +136,13 @@ public final class Smoke {
             final Run window = run(JFRQ, "health", a.toString(), "--from", "+1s", "--to", "-1s");
             expect(window, 0);
             check(window.out().contains("\nWindow     +1.000s "), "health --from names its window");
+            expect(run(JFRQ, "io", a.toString(), "--from", "+1s", "--to", "-1s"), 0);
+            final Path ioHtml = OUT.resolve("io.html");
+            expect(run(JFRQ, "io", a.toString(), "--html", ioHtml.toString()), 0);
+            check(Files.exists(ioHtml) && Files.readString(ioHtml).contains("</html>"), "io's HTML report is written");
+            expect(run(JFRQ, "io", "--help"), 0);
+            // waits' object filter is not io's: an operation has no class.
+            expect(run(JFRQ, "io", a.toString(), "--class", "x"), 2);
             final Run outside = run(JFRQ, "locks", a.toString(), "--from", "+10h");
             expect(outside, 2);
             check(outside.err().contains("outside the recording"), "a window outside the recording says so");
@@ -170,6 +177,8 @@ public final class Smoke {
                 {"hot", file, "--lines"}, {"alloc", file, "--class", "byte[]"}, {"waits", file, "--min", "10ms"},
                 {"procs", file, "--sites", "2"}, {"locks", file, "--app", "Workload", "--sites", "2"},
                 {"locks", file, "--lines"}, {"health", file, "--app", "Workload", "--lines"},
+                {"io", file}, {"io", file, "--thread", "worker-*", "--min", "1ms"},
+                {"io", file, "--app", "Workload", "--lines", "--sites", "2", "--top", "3", "--timing"},
                 {"waits", file, "--bucket", "1s"}, {"locks", file, "--bucket", "auto"},
                 {"stalls", file, "--thread", "event-loop-*", "--bucket", "500ms"}, {"hot", file},
                 {"hot", file, "--native"}}) {

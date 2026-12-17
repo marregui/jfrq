@@ -18,6 +18,7 @@ import dev.jfrq.core.alloc.AllocationReport;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.hot.HotReport;
+import dev.jfrq.core.io.IoReport;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.locks.Wait;
@@ -849,6 +850,8 @@ final class Text {
 
     /** Example command lines are cut to this many characters; JSON has them whole. */
     private static final int EXAMPLE_CHARS = 100;
+    /** Columns a file path or socket address takes in an {@code io} row before its middle is cut. */
+    private static final int TARGET_CHARS = 60;
 
     /** {@code sites}: the sites listed per command, {@code --sites}. */
     static String procs(final ProcessReport r, final int top, final int sites) {
@@ -958,8 +961,103 @@ final class Text {
         return sb.toString();
     }
 
-    /** Ranked rows given a column of their own in a waits, locks or stalls timeline, as hot's families. */
+    /** Ranked rows given a column of their own in a waits, locks, stalls or io timeline, as hot's families. */
     private static final int TIMELINE_ROWS = HotReport.TIMELINE_GROUPS;
+
+    /** {@code sites}: the sites listed per target, {@code --sites}; {@code top} bounds each kind's targets. */
+    static String io(final IoReport r, final int top, final int sites) {
+        final StringBuilder sb = new StringBuilder(header(r.info()));
+        final String[] types = IoReport.TYPES.toArray(String[]::new);
+        sb.append(settingsLine(r.info(), "Thresholds", types));
+        sb.append(r.info().hasSettings() ? line("Throttled", RecordingSummary.throttles(r.info(), types)) : "");
+        if (r.operations() == 0) {
+            sb.append('\n').append(wrap(r.noOperations(), "", ""));
+            return sb.toString();
+        }
+        final String rest = " ".repeat(11);
+        sb.append(wrap(r.totalsLine(), String.format(Locale.ROOT, "%-10s ", "Recorded"), rest));
+        sb.append(wrap(r.recordedNote(), String.format(Locale.ROOT, "%-10s ", "Note"), rest));
+        if (!r.sampledNote().isEmpty()) {
+            sb.append(wrap(r.sampledNote(), rest, rest));
+        }
+        if (r.clipped() > 0) {
+            sb.append(wrap(r.clippedNote(), rest, rest));
+        }
+        sb.append(wrap("a site is " + r.siteKey(), String.format(Locale.ROOT, "%-10s ", "Sites"), rest));
+
+        for (final IoReport.Kind kind : IoReport.Kind.values()) {
+            final List<IoReport.Target> targets = r.targets(kind);
+            if (targets.isEmpty()) {
+                continue;
+            }
+            sb.append(String.format(Locale.ROOT, "\n%s (%d target%s)\n", kind.label().toUpperCase(Locale.ROOT),
+                    targets.size(), targets.size() == 1 ? "" : "s"));
+            int n = 1;
+            for (final IoReport.Target t : shown(targets, top)) {
+                sb.append(String.format(Locale.ROOT, "  %2d  %s  %s, longest %s\n", n++, middle(t.target()),
+                        IoReport.measure(t.totalNanos(), t.operations(), t.bytes()), Durations.format(t.maxNanos())));
+                sb.append("                    threads  ").append(Listing.listed(t.threads(), IoReport.SHOWN))
+                        .append('\n');
+                for (final IoReport.Site site : shown(t.sites(), sites)) {
+                    sb.append(String.format(Locale.ROOT, "%18s %7d %10s  %s\n", Durations.format(site.totalNanos()),
+                            site.operations(), Bytes.format(site.bytes()), site.frame()));
+                }
+                if (t.sites().size() > sites) {
+                    sb.append(String.format(Locale.ROOT, "%18s %7d %10s  (%s)\n",
+                            Durations.format(Listing.rest(t.sites(), sites, IoReport.Site::totalNanos)),
+                            Listing.rest(t.sites(), sites, IoReport.Site::operations),
+                            Bytes.format(Listing.rest(t.sites(), sites, IoReport.Site::bytes)),
+                            Listing.more(t.sites().size() - sites, "sites", "--sites")));
+                }
+            }
+            if (targets.size() > top) {
+                sb.append("  ").append(Listing.more(targets.size() - top, "targets", "--top")).append('\n');
+            }
+        }
+
+        sb.append("\nBY THREAD FAMILY\n");
+        final TextTable families = new TextTable("Total", "Ops", "Bytes", "Family", "Threads").numeric(0, 1, 2, 4);
+        for (final IoReport.Family f : shown(r.families(), top)) {
+            families.row(Durations.format(f.totalNanos()), f.operations(), Bytes.format(f.bytes()), f.name(),
+                    f.threads());
+        }
+        sb.append(families.render("  "));
+        if (r.families().size() > top) {
+            sb.append("  ").append(Listing.more(r.families().size() - top, "families", "--top")).append('\n');
+        }
+        for (final IoReport.Family f : shown(r.families(), top)) {
+            if (!f.alsoMatches().isEmpty()) {
+                sb.append("  ").append(RecordingSummary.alsoMatchesNote(f.name(), f.alsoMatches())).append('\n');
+            }
+        }
+
+        sb.append("\nBY SITE\n");
+        final TextTable bySite = new TextTable("Total", "Ops", "Bytes", "Site").numeric(0, 1, 2);
+        for (final IoReport.Site s : shown(r.sites(), top)) {
+            bySite.row(Durations.format(s.totalNanos()), s.operations(), Bytes.format(s.bytes()), s.frame());
+        }
+        sb.append(bySite.render("  "));
+        if (r.sites().size() > top) {
+            sb.append("  ").append(Listing.more(r.sites().size() - top, "sites", "--top")).append('\n');
+        }
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        for (final IoReport.Target t : r.busiest(Math.min(top, TIMELINE_ROWS))) {
+            names.add(t.kind().label() + " " + middle(t.target()));
+            series.add(t.timeline());
+        }
+        sb.append(timeline(r.info(), "I/O time", names, series, Text::duration));
+        return sb.toString();
+    }
+
+    /** A target's name in at most {@link #TARGET_CHARS}, its middle cut: a path's file name is its end. */
+    static String middle(final String target) {
+        if (target.length() <= TARGET_CHARS) {
+            return target;
+        }
+        final int head = (TARGET_CHARS - 1) / 2;
+        return target.substring(0, head) + "…" + target.substring(target.length() - (TARGET_CHARS - 1 - head));
+    }
 
     static String stalls(final StallReport r, final int top) {
         final StringBuilder sb = new StringBuilder(header(r.info()));

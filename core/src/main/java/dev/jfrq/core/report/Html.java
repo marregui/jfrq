@@ -22,6 +22,7 @@ import dev.jfrq.core.alloc.AllocationReport;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.hot.HotReport;
+import dev.jfrq.core.io.IoReport;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.locks.Wait;
@@ -504,7 +505,7 @@ public final class Html {
         p.tableEnd();
     }
 
-    /** Ranked rows given a column of their own in a waits, locks or stalls timeline, as hot's families. */
+    /** Ranked rows given a column of their own in a waits, locks, stalls or io timeline, as hot's families. */
     private static final int TIMELINE_ROWS = HotReport.TIMELINE_GROUPS;
 
     /** The cell of a timeline of nanoseconds. */
@@ -597,6 +598,88 @@ public final class Html {
             series.add(m.timeline());
         }
         timelineTable(p, r.info(), "wait time", names, series, Html::duration);
+        return p.finish();
+    }
+
+    /**
+     * {@code jfrq io}: the same tables as the text, cut to the same limits, each target whole;
+     * {@code top} targets per kind, {@code sites} per target.
+     */
+    public static String io(final IoReport r, final int top, final int sites) {
+        final Page p = new Page("jfrq io", r.info());
+        final String[] types = IoReport.TYPES.toArray(String[]::new);
+        settingsKv(p, r.info(), "Thresholds", types);
+        final String throttles = r.info().hasSettings() ? RecordingSummary.throttles(r.info(), types) : "";
+        if (!throttles.isEmpty()) {
+            p.kv("Throttled", throttles);
+        }
+        if (r.operations() == 0) {
+            p.para(r.noOperations());
+            return p.finish();
+        }
+        p.kv("Recorded", r.totalsLine());
+        p.kv("Note", r.recordedNote() + (r.sampledNote().isEmpty() ? "" : ". " + r.sampledNote())
+                + (r.clipped() > 0 ? ". " + r.clippedNote() : ""));
+        p.kv("Sites", "a site is " + r.siteKey());
+        p.h2("By target");
+        p.tableStart("Kind", "Target", "Total", "Ops", "Bytes", "Longest", "Threads", "Site", "Site total",
+                "Site ops", "Site bytes");
+        for (final IoReport.Kind kind : IoReport.Kind.values()) {
+            final List<IoReport.Target> targets = r.targets(kind);
+            for (final IoReport.Target t : Json.top(targets, top)) {
+                boolean first = true;
+                for (final IoReport.Site site : Json.top(t.sites(), sites)) {
+                    p.row(first ? kind.label() : "", first ? t.target() : "",
+                            first ? Durations.format(t.totalNanos()) : "", first ? t.operations() : "",
+                            first ? Bytes.format(t.bytes()) : "", first ? Durations.format(t.maxNanos()) : "",
+                            first ? Listing.listed(t.threads(), IoReport.SHOWN) : "", site.frame(),
+                            Durations.format(site.totalNanos()), site.operations(), Bytes.format(site.bytes()));
+                    first = false;
+                }
+                if (t.sites().size() > sites) {
+                    p.row("", "", "", "", "", "", "",
+                            "(" + Listing.more(t.sites().size() - sites, "sites", "--sites") + ")",
+                            Durations.format(Listing.rest(t.sites(), sites, IoReport.Site::totalNanos)),
+                            Listing.rest(t.sites(), sites, IoReport.Site::operations),
+                            Bytes.format(Listing.rest(t.sites(), sites, IoReport.Site::bytes)));
+                }
+            }
+            if (targets.size() > top) {
+                p.row(kind.label(), "(" + Listing.more(targets.size() - top, "targets", "--top") + ")", "", "", "",
+                        "", "", "", "", "", "");
+            }
+        }
+        p.tableEnd();
+        p.h2("By thread family");
+        p.tableStart("Total", "Ops", "Bytes", "Family", "Threads");
+        for (final IoReport.Family f : Json.top(r.families(), top)) {
+            p.row(Durations.format(f.totalNanos()), f.operations(), Bytes.format(f.bytes()), f.name(), f.threads());
+        }
+        if (r.families().size() > top) {
+            p.row("", "", "", "(" + Listing.more(r.families().size() - top, "families", "--top") + ")", "");
+        }
+        p.tableEnd();
+        for (final IoReport.Family f : Json.top(r.families(), top)) {
+            if (!f.alsoMatches().isEmpty()) {
+                p.para(RecordingSummary.alsoMatchesNote(f.name(), f.alsoMatches()));
+            }
+        }
+        p.h2("By site");
+        p.tableStart("Total", "Ops", "Bytes", "Site");
+        for (final IoReport.Site s : Json.top(r.sites(), top)) {
+            p.row(Durations.format(s.totalNanos()), s.operations(), Bytes.format(s.bytes()), s.frame());
+        }
+        if (r.sites().size() > top) {
+            p.row("", "", "", "(" + Listing.more(r.sites().size() - top, "sites", "--top") + ")");
+        }
+        p.tableEnd();
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        for (final IoReport.Target t : r.busiest(Math.min(top, TIMELINE_ROWS))) {
+            names.add(t.kind().label() + " " + t.target());
+            series.add(t.timeline());
+        }
+        timelineTable(p, r.info(), "I/O time", names, series, Html::duration);
         return p.finish();
     }
 

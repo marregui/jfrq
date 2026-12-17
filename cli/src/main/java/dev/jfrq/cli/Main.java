@@ -36,6 +36,8 @@ import dev.jfrq.core.health.HealthCollector;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.hot.HotCollector;
 import dev.jfrq.core.hot.HotReport;
+import dev.jfrq.core.io.IoCollector;
+import dev.jfrq.core.io.IoReport;
 import dev.jfrq.core.jfr.EventKinds;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
@@ -269,6 +271,7 @@ public final class Main {
                 case final Hot q -> hot(q);
                 case final Procs q -> procs(q);
                 case final Waits q -> waits(q);
+                case final Io q -> io(q);
                 case final Alloc q -> alloc(q);
                 case final Locks q -> locks(q);
                 case final Stalls q -> stalls(q);
@@ -343,7 +346,7 @@ public final class Main {
     }
 
     /** A question with every option resolved into a final value, before any file is read. */
-    private sealed interface Question permits Info, Hot, Procs, Waits, Alloc, Locks, Stalls, Health {
+    private sealed interface Question permits Info, Hot, Procs, Waits, Io, Alloc, Locks, Stalls, Health {
         Path recording();
     }
 
@@ -362,6 +365,10 @@ public final class Main {
 
     private record Waits(Path recording, int top, int sites, Glob threads, Glob monitors, long min, SiteKey key,
             long bucket, Path html) implements Question {
+    }
+
+    private record Io(Path recording, int top, int sites, Glob threads, long min, SiteKey key, long bucket,
+            Path html) implements Question {
     }
 
     /** {@code classes} is empty without {@code --class}. */
@@ -387,6 +394,7 @@ public final class Main {
             case "hot" -> hot(args, recording);
             case "procs" -> procs(args, recording);
             case "waits" -> waits(args, recording);
+            case "io" -> io(args, recording);
             case "alloc" -> alloc(args, recording);
             case "locks" -> locks(args, recording);
             case "stalls" -> stalls(args, recording);
@@ -403,7 +411,7 @@ public final class Main {
     }
 
     /** {@code --bucket}: a positive finite duration, or {@link Series#AUTO} for {@code auto} and when absent. */
-    private static long bucket(final Args args) {
+    static long bucket(final Args args) {
         final Optional<String> value = args.option("bucket");
         if (value.isEmpty() || value.orElseThrow().equals("auto")) {
             return Series.AUTO;
@@ -425,6 +433,12 @@ public final class Main {
                 args.globs("thread").orElse(Glob.any()), args.globs("class").orElse(Glob.any()),
                 args.durationOption("min", "0", true), siteKey(args), bucket(args),
                 htmlTarget(args, recording, null));
+    }
+
+    private static Io io(final Args args, final Path recording) {
+        return new Io(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("thread").orElse(Glob.any()), args.durationOption("min", "0", true), siteKey(args),
+                bucket(args), htmlTarget(args, recording, null));
     }
 
     private static Alloc alloc(final Args args, final Path recording) throws IOException {
@@ -544,6 +558,17 @@ public final class Main {
         final WaitReport report = collector.report();
         out.print(json ? Json.waits(report, q.top(), VERSION) : Text.waits(report, q.top(), q.sites()));
         html(q.html(), () -> Html.waits(report, q.top(), q.sites()));
+        phase("render");
+        return 0;
+    }
+
+    private int io(final Io q) throws IOException {
+        final IoCollector collector = new IoCollector(q.threads(), q.key(), q.min(), q.bucket());
+        JfrReader.read(q.recording(), window, collector);
+        phase("read");
+        final IoReport report = collector.report();
+        out.print(json ? Json.io(report, q.top(), VERSION) : Text.io(report, q.top(), q.sites()));
+        html(q.html(), () -> Html.io(report, q.top(), q.sites()));
         phase("render");
         return 0;
     }
