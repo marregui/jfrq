@@ -39,28 +39,58 @@ record Histogram(Map<String, long[]> classes) {
     /** {@code   12:   4607   405416  java.lang.reflect.Method (java.base@25)}: the module is optional. */
     private static final Pattern ROW = Pattern.compile("^\\s*\\d+:\\s+(\\d+)\\s+(\\d+)\\s+(\\S+).*$");
 
+    /** A line numbered as a row is: a row, or one cut short. */
+    private static final Pattern NUMBERED = Pattern.compile("^\\s*\\d+:.*$");
+
+    /**
+     * The pid line {@code jcmd} prints first ({@code 23059:}): a number and nothing after it, on the first line that
+     * is not blank. Anywhere else, the same line is a row cut down to its number.
+     */
+    private static final Pattern PID = Pattern.compile("^\\s*\\d+:\\s*$");
+
     /**
      * The rows of {@code text}; the header, the pid line {@code jcmd} prints first and the total are skipped. Lines
      * end in {@code \n} or {@code \r\n}: a histogram saved on Windows reads as one saved elsewhere.
      *
      * @param source names the text in the error, a file or the JVM
-     * @throws IOException when a row's count does not fit a {@code long}, naming {@code source} and the line
+     * @throws IOException when a numbered row does not parse (a row cut short, down to its number included unless
+     *                     it is the first line that is not blank; a count that is not a number), a
+     *                     count does not fit a {@code long}, or the rows of one class add up past a {@code long},
+     *                     naming {@code source} and the line
      */
     static Histogram parse(final String text, final String source) throws IOException {
         final Map<String, long[]> classes = new HashMap<>();
         int lineNo = 0;
+        boolean first = true;
         for (final String line : text.split("\r?\n", -1)) {
             lineNo++;
+            final boolean pidLine = first && PID.matcher(line).matches();
+            first &= line.isBlank();
             final Matcher m = ROW.matcher(line);
-            if (m.matches()) {
-                final long[] counts = classes.computeIfAbsent(m.group(3), k -> new long[2]);
-                try {
-                    counts[0] += Long.parseLong(m.group(1));
-                    counts[1] += Long.parseLong(m.group(2));
-                } catch (final NumberFormatException e) {
-                    throw new IOException(source + " line " + lineNo + ": a count does not fit 64 bits: "
-                            + line.strip(), e);
+            if (!m.matches()) {
+                if (NUMBERED.matcher(line).matches() && !pidLine) {
+                    // Dropping it would make the class look absent here, and absent counts as 0 in growth.
+                    throw new IOException(source + " line " + lineNo + ": not a histogram row (num: #instances "
+                            + "#bytes class name): " + line.strip());
                 }
+                continue;
+            }
+            final long instances;
+            final long bytes;
+            try {
+                instances = Long.parseLong(m.group(1));
+                bytes = Long.parseLong(m.group(2));
+            } catch (final NumberFormatException e) {
+                throw new IOException(source + " line " + lineNo + ": a count does not fit 64 bits: "
+                        + line.strip(), e);
+            }
+            final long[] counts = classes.computeIfAbsent(m.group(3), k -> new long[2]);
+            try {
+                counts[0] = Math.addExact(counts[0], instances);
+                counts[1] = Math.addExact(counts[1], bytes);
+            } catch (final ArithmeticException e) {
+                throw new IOException(source + " line " + lineNo + ": the rows of " + m.group(3)
+                        + " add up past 64 bits: " + line.strip(), e);
             }
         }
         return new Histogram(classes);
@@ -81,7 +111,8 @@ record Histogram(Map<String, long[]> classes) {
             // UTF-16 of ASCII without a byte-order mark decodes as UTF-8, a zero beside each character.
             throw new IOException(file + " is not UTF-8 text: " + notUtf8(bytes));
         }
-        final Histogram h = parse(text, file.toString());
+        // A byte-order mark (PowerShell's Out-File -Encoding utf8 writes one) would hide a first line's row number.
+        final Histogram h = parse(text.startsWith("\uFEFF") ? text.substring(1) : text, file.toString());
         if (h.classes().isEmpty()) {
             throw new IOException(file + " holds no class histogram rows (num: #instances #bytes class name)");
         }

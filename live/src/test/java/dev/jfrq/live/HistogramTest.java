@@ -136,6 +136,111 @@ class HistogramTest {
         assertEquals(150, h.bytes("a.B"));
     }
 
+    /// A numbered row cut short (a histogram copied in part, a file written while it was cut off) is a failure that
+    /// names the file and the line, not a class silently absent, which growth would count as 0.
+    @Test
+    void aNumberedRowThatDoesNotParseIsAFailure() throws IOException {
+        final Path a = Files.writeString(dir.resolve("a.txt"), START, StandardCharsets.UTF_8);
+        final Path cut = Files.writeString(dir.resolve("cut.txt"), END.replace(
+                "   3:         88996        2135904  java.lang.String (java.base@25)", "  2:  11 110"),
+                StandardCharsets.UTF_8);
+        final LiveTest.Run bad = LiveTest.run("growth", a.toString(), cut.toString());
+        assertEquals(1, bad.status(), bad.err());
+        assertTrue(bad.err().contains(cut + " line 6: not a histogram row"), bad.err());
+        assertTrue(bad.err().contains("2:  11 110"), bad.err());
+        assertEquals("", bad.out());
+    }
+
+    /// Two rows of one class whose instances, or whose bytes, add up past a `long` are a failure that names the
+    /// class, never a count that wrapped to a negative one.
+    @Test
+    void rowsOfOneClassAddingUpPast64BitsAreAFailure() throws IOException {
+        final Path a = Files.writeString(dir.resolve("a.txt"), START, StandardCharsets.UTF_8);
+        final Path wraps = Files.writeString(dir.resolve("wraps.txt"), """
+                   1:   9223372036854775807   100  a.B
+                   2:                     1    50  a.B
+                """, StandardCharsets.UTF_8);
+        final LiveTest.Run bad = LiveTest.run("growth", a.toString(), wraps.toString());
+        assertEquals(1, bad.status(), bad.err());
+        assertTrue(bad.err().contains(wraps + " line 2: the rows of a.B add up past 64 bits"), bad.err());
+        assertEquals("", bad.out());
+        final Path bytes = Files.writeString(dir.resolve("bytes.txt"), """
+                   1:   1   9223372036854775807  a.B
+                   2:   1                     1  a.B
+                """, StandardCharsets.UTF_8);
+        final LiveTest.Run badBytes = LiveTest.run("growth", a.toString(), bytes.toString());
+        assertEquals(1, badBytes.status(), badBytes.err());
+        assertTrue(badBytes.err().contains(bytes + " line 2: the rows of a.B add up past 64 bits"), badBytes.err());
+        assertEquals("", badBytes.out());
+    }
+
+    /// After a row, a line cut down to its number is a row cut short, a failure that names the file and the line.
+    @Test
+    void aBareNumberAfterARowIsAFailure() throws IOException {
+        final Path a = Files.writeString(dir.resolve("a.txt"), START, StandardCharsets.UTF_8);
+        final Path bare = Files.writeString(dir.resolve("bare.txt"), """
+                   1:   11   110  a.B
+                   2:
+                """, StandardCharsets.UTF_8);
+        final LiveTest.Run bad = LiveTest.run("growth", a.toString(), bare.toString());
+        assertEquals(1, bad.status(), bad.err());
+        assertTrue(bad.err().startsWith("jfrq-live: " + bare + " line 2: not a histogram row (num: #instances "
+                + "#bytes class name): 2:\n"), bad.err());
+        assertEquals("", bad.out());
+    }
+
+    /// The pid line `jcmd` prints before the rows is a number alone too, and is skipped there.
+    @Test
+    void aBareNumberBeforeTheRowsIsThePidLine() throws IOException {
+        final Histogram h = Histogram.parse("""
+                23059:
+                   1:   11   110  a.B
+                """, "PID");
+        assertEquals(1, h.classes().size());
+        assertEquals(110, h.bytes("a.B"));
+    }
+
+    /// A bare number is the pid line only on the first line that is not blank. After the header, or after the pid
+    /// line, it is a first row cut down to its number, a failure that names the file and the line.
+    @Test
+    void aBareNumberAfterTheFirstLineIsAFailure() throws IOException {
+        final Path a = Files.writeString(dir.resolve("a.txt"), START, StandardCharsets.UTF_8);
+        final Path cut = Files.writeString(dir.resolve("cut.txt"), """
+
+                23059:
+                 num     #instances         #bytes  class name (module)
+                -------------------------------------------------------
+                   1:
+                   2:   20   200  a.C
+                """, StandardCharsets.UTF_8);
+        final LiveTest.Run bad = LiveTest.run("growth", a.toString(), cut.toString());
+        assertEquals(1, bad.status(), bad.err());
+        assertTrue(bad.err().startsWith("jfrq-live: " + cut + " line 5: not a histogram row (num: #instances "
+                + "#bytes class name): 1:\n"), bad.err());
+        assertEquals("", bad.out());
+        final Path twice = Files.writeString(dir.resolve("twice.txt"), """
+                23059:
+                4242:
+                   1:   20   200  a.B
+                """, StandardCharsets.UTF_8);
+        final LiveTest.Run second = LiveTest.run("growth", a.toString(), twice.toString());
+        assertEquals(1, second.status(), second.err());
+        assertTrue(second.err().startsWith("jfrq-live: " + twice + " line 2: not a histogram row"), second.err());
+    }
+
+    /// A file that starts with a UTF-8 byte-order mark and then a row reads that row: the mark is not part of it.
+    @Test
+    void aByteOrderMarkBeforeTheFirstRowIsNotPartOfIt() throws IOException {
+        final Path bom = Files.writeString(dir.resolve("bom.txt"), "\uFEFF" + """
+                   1:   20   200  a.B
+                   2:   20   200  a.C
+                """, StandardCharsets.UTF_8);
+        final Histogram h = Histogram.read(bom);
+        assertEquals(2, h.classes().size());
+        assertEquals(20, h.instances("a.B"));
+        assertEquals(200, h.bytes("a.B"));
+    }
+
     /// A grower grew in instances and bytes at every step; a class that shrank once, or held still once, is not one.
     @Test
     void growersGrewAtEveryStep() throws IOException {

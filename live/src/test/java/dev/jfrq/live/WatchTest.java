@@ -57,8 +57,7 @@ class WatchTest {
     @Test
     void aWatchLeavesItsFilesAndEndsByItself() throws Exception {
         final String name = "watch-test-" + System.nanoTime();
-        final LiveTest.Run start = LiveTest.run(PID, "start", "--name", name, "--max-age", "5m", "--state",
-                dir.toString());
+        final LiveTest.Run start = LiveTest.run(PID, "start", "--name", name, "--max-age", "5m");
         assertEquals(0, start.status(), start.err());
         try {
             final Path out = dir.resolve("w");
@@ -116,7 +115,7 @@ class WatchTest {
     @Test
     void aStoppedWatchWritesItsSummary() throws Exception {
         final String name = "watch-stop-" + System.nanoTime();
-        assertEquals(0, LiveTest.run(PID, "start", "--name", name, "--state", dir.toString()).status());
+        assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
         try {
             final Path out = dir.resolve("s");
             final Args args = Args.parse(new String[] {"--every", "1h", "--for", "1h", "--sample", "1s", "--recording",
@@ -183,7 +182,7 @@ class WatchTest {
     @Test
     void aRecordingStoppedUnderTheWatchEndsIt() throws Exception {
         final String name = "watch-gone-" + System.nanoTime();
-        assertEquals(0, LiveTest.run(PID, "start", "--name", name, "--state", dir.toString()).status());
+        assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
         final Path out = dir.resolve("g");
         final CompletableFuture<LiveTest.Run> watch = CompletableFuture.supplyAsync(() -> LiveTest.run(PID, "watch",
                 "--every", "1s", "--for", "1m", "--sample", "1s", "--recording", name, "--state", dir.toString(),
@@ -225,7 +224,7 @@ class WatchTest {
     @Test
     void theWatchLastsForItsFullTime() throws Exception {
         final String name = "watch-tail-" + System.nanoTime();
-        assertEquals(0, LiveTest.run(PID, "start", "--name", name, "--state", dir.toString()).status());
+        assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
         try {
             final Path out = dir.resolve("t");
             final LiveTest.Run watch = LiveTest.run(PID, "watch", "--every", "2s", "--for", "2.9s", "--sample", "500ms",
@@ -248,7 +247,7 @@ class WatchTest {
     @Test
     void aFailureAfterTheDumpKeepsTheWindow() throws Exception {
         final String name = "watch-after-" + System.nanoTime();
-        assertEquals(0, LiveTest.run(PID, "start", "--name", name, "--state", dir.toString()).status());
+        assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
         try {
             final Path out = dir.resolve("a");
             final Args args = Args.parse(new String[] {"--every", "1s", "--for", "1s", "--recording", name, "--state",
@@ -285,7 +284,7 @@ class WatchTest {
     @Test
     void aRuntimeFailureEndsTheWatchWithOneDescription() throws Exception {
         final String name = "watch-boom-" + System.nanoTime();
-        assertEquals(0, LiveTest.run(PID, "start", "--name", name, "--state", dir.toString()).status());
+        assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
         try {
             final Path out = dir.resolve("b");
             final Args args = Args.parse(new String[] {"--every", "1h", "--for", "1h", "--recording", name, "--state",
