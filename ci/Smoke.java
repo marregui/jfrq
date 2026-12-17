@@ -179,6 +179,7 @@ public final class Smoke {
                 {"locks", file, "--lines"}, {"health", file, "--app", "Workload", "--lines"},
                 {"io", file}, {"io", file, "--thread", "worker-*", "--min", "1ms"},
                 {"io", file, "--app", "Workload", "--lines", "--sites", "2", "--top", "3", "--timing"},
+                {"health", file, "--throwable", "java.*", "--sites", "2"},
                 {"waits", file, "--bucket", "1s"}, {"locks", file, "--bucket", "auto"},
                 {"stalls", file, "--thread", "event-loop-*", "--bucket", "500ms"}, {"hot", file},
                 {"hot", file, "--native"}}) {
@@ -190,6 +191,8 @@ public final class Smoke {
             final Map<String, Object> doc = json(run(JFRQ, withJson), String.join(" ", question) + " --json");
             check(question[0].equals(doc.get("command")), name + ": " + question[0] + " --json names its command");
         }
+        final Run paths = run(JFRQ, "health", file, "--throwable", "java.*", "--sites", "2");
+        check(paths.out().contains("CREATING PATHS (java.*"), name + ": health --throwable lists the creating paths");
         final Run stalls = run(JFRQ, "stalls", file, "--thread", "event-loop-*");
         check(stalls.out().contains("Threads    2 matched"), name + ": stalls finds both event loops");
         final Run locks = run(JFRQ, "locks", file);

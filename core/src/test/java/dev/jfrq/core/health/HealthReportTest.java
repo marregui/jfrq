@@ -50,7 +50,9 @@ class HealthReportTest {
         final HealthReport.Throwables t = new HealthReport.Throwables(500, 50 * S, throwSamples, null, List.of(),
                 List.of(), Map.of(), HealthReport.SITE_RULE);
         return new HealthReport(info, List.of(), gc, trends, new HealthReport.Threads(7, 30), t, cpu, List.of(),
-                List.of());
+                List.of(),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
     }
 
     static Series bytes(final String name, final double start, final double end, final double floorFirst,
@@ -99,7 +101,7 @@ class HealthReportTest {
         assertTrue(partly.noThrows().contains("the event was off in part of the recording (enabled false from +0"),
                 partly.noThrows());
         assertTrue(partly.noThrows().contains(HealthReport.ENABLE_THROWS), partly.noThrows());
-        final Map<String, Object> doc = JsonParser.object(Json.health(partly, 10, "9.9.9"));
+        final Map<String, Object> doc = JsonParser.object(Json.health(partly, 10, 4, "9.9.9"));
         final Map<String, Object> throwables = map(doc, "throwables");
         assertTrue(throwables.containsKey("events") && throwables.get("events") == null, throwables.toString());
         assertEquals(HealthReport.ENABLE_THROWS, throwables.get("enableWith"));
@@ -108,8 +110,10 @@ class HealthReportTest {
         // No collection either, with jdk.GarbageCollection off in the first chunk: the count is unknown.
         final HealthReport none = new HealthReport(info, List.of(), new HealthReport.Gc(Map.of(), Map.of(), 0, 0, 0,
                 12, Nulls.LONG_NULL, Nulls.LONG_NULL), List.of(), new HealthReport.Threads(7, 30),
-                partly.throwables(), ThreadCpu.Result.UNKNOWN, List.of(), List.of());
-        final Map<String, Object> noGc = map(JsonParser.object(Json.health(none, 10, "9.9.9")), "gc");
+                partly.throwables(), ThreadCpu.Result.UNKNOWN, List.of(), List.of(),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
+        final Map<String, Object> noGc = map(JsonParser.object(Json.health(none, 10, 4, "9.9.9")), "gc");
         assertTrue(noGc.containsKey("collections") && noGc.get("collections") == null, noGc.toString());
     }
 
@@ -225,7 +229,9 @@ class HealthReportTest {
         final HealthReport bare = new HealthReport(info(Map.of()), List.of(), new HealthReport.Gc(Map.of(), Map.of(),
                 0, 0, 0, Nulls.INT_NULL, Nulls.LONG_NULL, Nulls.LONG_NULL), List.of(), new HealthReport.Threads(
                 Nulls.LONG_NULL, Nulls.LONG_NULL), new HealthReport.Throwables(Nulls.LONG_NULL, 0, 0, null, List.of(),
-                List.of(), Map.of(), HealthReport.SITE_RULE), ThreadCpu.Result.UNKNOWN, List.of(), List.of());
+                List.of(), Map.of(), HealthReport.SITE_RULE), ThreadCpu.Result.UNKNOWN, List.of(), List.of(),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
         assertArrayEquals(new Object[] {"x", Instant.ofEpochSecond(10), "1m40s", 0, "—", "—", "—", "—", "—", "—", "—",
                 "—", "—"}, bare.comparedCells("x"));
         assertNull(bare.series(HealthReport.HEAP_AFTER_GC));

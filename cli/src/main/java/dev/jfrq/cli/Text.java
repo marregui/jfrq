@@ -172,7 +172,11 @@ final class Text {
         return sb.toString();
     }
 
-    static String health(final HealthReport r, final int top) {
+    /**
+     * {@code health}: {@code top} rows per table, and {@code sites} humongous sites and creating
+     * paths per class, the rest summed on one line.
+     */
+    static String health(final HealthReport r, final int top, final int sites) {
         final StringBuilder sb = new StringBuilder(header(r.info()));
         for (final String w : r.warnings()) {
             sb.append("WARNING    ").append(w).append('\n');
@@ -182,8 +186,18 @@ final class Text {
             sb.append("  none: ").append(HealthReport.NO_FINDINGS).append('\n');
         }
         int n = 1;
+        boolean humongousListed = false;
         for (final HealthReport.Finding f : r.findings()) {
             sb.append(String.format(Locale.ROOT, "  %2d  %s\n", n++, f.text()));
+            if (f.kind() == HealthReport.Finding.Kind.HUMONGOUS_ALLOCATION) {
+                sb.append("      Humongous sites (").append(r.humongous().basis()).append(", the most bytes first)\n");
+                sb.append(humongous(r, sites, "      "));
+                humongousListed = true;
+            }
+        }
+        if (!humongousListed) {
+            sb.append("\nHUMONGOUS ALLOCATIONS (").append(r.humongous().basis()).append(", the most bytes first)\n");
+            sb.append(humongous(r, sites, "  "));
         }
 
         final HealthReport.Gc gc = r.gc();
@@ -208,6 +222,11 @@ final class Text {
             sb.append(String.format(Locale.ROOT, "  %-12s %s\n", "Causes",
                     HealthReport.counts(gc.causes()) + gc.causesNote()));
         }
+        final String afterGc = r.heapAfterGcLine();
+        if (!afterGc.isEmpty()) {
+            sb.append(String.format(Locale.ROOT, "  %-12s %s\n", "After GC", afterGc));
+        }
+        sb.append(vmOperations(r, top));
 
         sb.append("\nTRENDS (floor: the lowest value in the first and in the last third of the window; a floor that "
                 + "rises is growth that did not come back down)\n");
@@ -237,6 +256,87 @@ final class Text {
         }
         sb.append(nativeMemory(r, top));
         sb.append(throwables(r, top));
+        sb.append(throwablePaths(r, top, sites));
+        return sb.toString();
+    }
+
+    /** The humongous sites, {@code sites} of them with a short stack each, or why there are none. */
+    private static String humongous(final HealthReport r, final int sites, final String indent) {
+        final List<HealthReport.AllocationSite> all = r.humongous().sites();
+        if (all.isEmpty()) {
+            return indent + r.humongousNote() + '\n';
+        }
+        final StringBuilder sb = new StringBuilder();
+        for (final HealthReport.AllocationSite s : shown(all, sites)) {
+            sb.append(String.format(Locale.ROOT, "%s%10s  %6d  %s\n", indent, Bytes.format(s.bytes()), s.count(),
+                    s.site()));
+            sb.append(s.stack().pretty(indent + "      ", STACK_FRAMES));
+        }
+        if (all.size() > sites) {
+            sb.append(String.format(Locale.ROOT, "%s%10s  %6d  (%s)\n", indent,
+                    Bytes.format(Listing.rest(all, sites, HealthReport.AllocationSite::bytes)),
+                    Listing.rest(all, sites, HealthReport.AllocationSite::count),
+                    Listing.more(all.size() - sites, "sites", "--sites")));
+        }
+        return sb.toString();
+    }
+
+    private static String vmOperations(final HealthReport r, final int top) {
+        final HealthReport.VmOperations v = r.vmOperations();
+        final String threshold = r.vmOperationThreshold();
+        final StringBuilder sb = new StringBuilder("\nVM OPERATIONS (").append(HealthReport.VM_OPERATION_EVENT)
+                .append(threshold.isEmpty() ? "" : ", " + threshold).append(", the most total time first)\n");
+        if (v.byOperation().isEmpty()) {
+            sb.append("  ").append(HealthReport.NO_VM_OPERATIONS).append(' ').append(RecordingSummary.scope(r.info()))
+                    .append('\n');
+        } else {
+            final TextTable table = new TextTable("Operation", "Count", "Total", "Longest", "At a safepoint")
+                    .numeric(1, 2, 3);
+            for (final HealthReport.VmOperation o : shown(v.byOperation(), top)) {
+                table.row(o.operation(), o.count(), Durations.format(o.totalNanos()),
+                        Durations.format(o.longestNanos()), o.safepoint());
+            }
+            if (v.byOperation().size() > top) {
+                table.row("(" + Listing.more(v.byOperation().size() - top, "operations", "--top") + ")",
+                        Listing.rest(v.byOperation(), top, HealthReport.VmOperation::count),
+                        Durations.format(Listing.rest(v.byOperation(), top, HealthReport.VmOperation::totalNanos)),
+                        "", "");
+            }
+            sb.append(table.render("  "));
+        }
+        sb.append("  ").append(HealthReport.NO_HANDSHAKE).append('\n');
+        return sb.toString();
+    }
+
+    /** The creating paths of the classes {@code --throwable} names, as short stacks; empty without it. */
+    private static String throwablePaths(final HealthReport r, final int top, final int sites) {
+        final HealthReport.ThrowablePaths paths = r.throwablePaths();
+        if (paths == null) {
+            return "";
+        }
+        final StringBuilder sb = new StringBuilder("\nCREATING PATHS (").append(paths.glob())
+                .append(": below the construction, as by site, the most events first)\n");
+        if (paths.classes().isEmpty()) {
+            return sb.append("  no jdk.JavaExceptionThrow event of a class ").append(paths.glob())
+                    .append(" matches\n").toString();
+        }
+        for (final HealthReport.ClassPaths c : shown(paths.classes(), top)) {
+            sb.append(String.format(Locale.ROOT, "  %6d  %s\n", c.count(), ClassNames.pretty(c.className())));
+            for (final HealthReport.PathRow row : shown(c.paths(), sites)) {
+                sb.append(String.format(Locale.ROOT, "  %10d  %s\n", row.count(), row.site()));
+                sb.append(row.stack().pretty("              ", STACK_FRAMES));
+            }
+            if (c.paths().size() > sites) {
+                sb.append(String.format(Locale.ROOT, "  %10d  (%s)\n",
+                        Listing.rest(c.paths(), sites, HealthReport.PathRow::count),
+                        Listing.more(c.paths().size() - sites, "paths", "--sites")));
+            }
+        }
+        if (paths.classes().size() > top) {
+            sb.append(String.format(Locale.ROOT, "  %6d  (%s)\n",
+                    Listing.rest(paths.classes(), top, HealthReport.ClassPaths::count),
+                    Listing.more(paths.classes().size() - top, "classes", "--top")));
+        }
         return sb.toString();
     }
 

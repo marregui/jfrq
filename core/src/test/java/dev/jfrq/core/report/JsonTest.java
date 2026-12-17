@@ -181,8 +181,9 @@ class JsonTest {
 
     @Test
     void everyFamilyGlobMatchesItsThreadsAndAThreadOfOneMatchesOnlyItself() {
-        final List<ThreadRef> threads = List.of(new ThreadRef(1, "pool-3-thread-1"), new ThreadRef(2, "pool-12-thread-7"),
-                new ThreadRef(3, "Netty-worker-1"), new ThreadRef(4, "Netty-worker-2"), new ThreadRef(5, "G1 Main Marker"),
+        final List<ThreadRef> threads = List.of(new ThreadRef(1, "pool-3-thread-1"),
+                new ThreadRef(2, "pool-12-thread-7"), new ThreadRef(3, "Netty-worker-1"),
+                new ThreadRef(4, "Netty-worker-2"), new ThreadRef(5, "G1 Main Marker"),
                 new ThreadRef(6, "odd[1]*,name"), new ThreadRef(7, "odd[2]*,name"), new ThreadRef(8, "main"),
                 new ThreadRef(9, "Netty-worker-main"), new ThreadRef(10, " idle "));
         final RecordingInfo recording = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
@@ -310,8 +311,11 @@ class JsonTest {
                 0, Nulls.LONG_NULL, Nulls.LONG_NULL), List.of(), new HealthReport.Threads(1, 1),
                 new HealthReport.Throwables(10, 1_000 * MS, 5, "100/s", List.of(), List.of(), Map.of(),
                         HealthReport.SITE_RULE),
-                ThreadCpu.Result.UNKNOWN, List.of(), List.of());
-        final Map<String, Object> throwables = map(JsonParser.object(Json.health(health, 5, "9.9.9")), "throwables");
+                ThreadCpu.Result.UNKNOWN, List.of(), List.of(),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
+        final Map<String, Object> throwables = map(JsonParser.object(Json.health(health, 5, 5, "9.9.9")),
+                "throwables");
         assertEquals("100/s", throwables.get("throttle"));
         assertEquals(List.of(Map.of("atOffsetNanos", 0L, "value", "off"),
                 Map.of("atOffsetNanos", 700 * MS, "value", "100/s")),

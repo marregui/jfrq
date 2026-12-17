@@ -776,17 +776,33 @@ public final class Html {
         return p.finish();
     }
 
-    public static String health(final HealthReport r, final int top) {
+    /**
+     * {@code health}: {@code top} rows per table, and {@code sites} humongous sites and creating
+     * paths per class, the rest summed on one row.
+     */
+    public static String health(final HealthReport r, final int top, final int sites) {
         final Page p = new Page("jfrq health", r.info());
         p.warnings(r.warnings());
         p.h2("Findings (from the JVM's own events, the most serious first)");
+        boolean humongousListed = false;
         if (r.findings().isEmpty()) {
             p.kv("None", HealthReport.NO_FINDINGS);
         } else {
             p.tableStart("Finding", "Count", "What it means");
             for (final HealthReport.Finding f : r.findings()) {
                 p.row(f.kind().name(), f.count(), f.text());
+                if (f.kind() == HealthReport.Finding.Kind.HUMONGOUS_ALLOCATION) {
+                    p.row("Humongous sites", "", r.humongous().basis());
+                    humongousRows(p, r, sites);
+                    humongousListed = true;
+                }
             }
+            p.tableEnd();
+        }
+        if (!humongousListed) {
+            p.h2("Humongous allocations (" + r.humongous().basis() + ")");
+            p.tableStart("Site", "Allocations", "Bytes");
+            humongousRows(p, r, sites);
             p.tableEnd();
         }
         final HealthReport.Gc gc = r.gc();
@@ -809,6 +825,11 @@ public final class Html {
             }
             p.kv("Causes", HealthReport.counts(gc.causes()) + gc.causesNote());
         }
+        final String afterGc = r.heapAfterGcLine();
+        if (!afterGc.isEmpty()) {
+            p.kv("Heap after GC", afterGc);
+        }
+        vmOperations(p, r, top);
         p.h2("Trends (floor: the lowest value in the first and in the last third of the window)");
         if (r.trends().isEmpty()) {
             p.kv("None", HealthReport.NO_TRENDS + " " + RecordingSummary.scope(r.info()));
@@ -871,7 +892,80 @@ public final class Html {
             }
             p.tableEnd();
         }
+        throwablePaths(p, r, top, sites);
         return p.finish();
+    }
+
+    /** Three-column rows of the humongous sites, or of the note that says why there are none. */
+    private static void humongousRows(final Page p, final HealthReport r, final int sites) {
+        final List<HealthReport.AllocationSite> all = r.humongous().sites();
+        if (all.isEmpty()) {
+            p.row("", "", r.humongousNote());
+            return;
+        }
+        for (final HealthReport.AllocationSite s : Json.top(all, sites)) {
+            p.row(s.site(), s.count(), Bytes.format(s.bytes()));
+            p.stackRow(3, s.stack());
+        }
+        if (all.size() > sites) {
+            p.row("(" + Listing.more(all.size() - sites, "sites", "--sites") + ")",
+                    Listing.rest(all, sites, HealthReport.AllocationSite::count),
+                    Bytes.format(Listing.rest(all, sites, HealthReport.AllocationSite::bytes)));
+        }
+    }
+
+    private static void vmOperations(final Page p, final HealthReport r, final int top) {
+        final HealthReport.VmOperations v = r.vmOperations();
+        final String threshold = r.vmOperationThreshold();
+        p.h2("VM operations (" + HealthReport.VM_OPERATION_EVENT + (threshold.isEmpty() ? "" : ", " + threshold)
+                + ", the most total time first)");
+        if (v.byOperation().isEmpty()) {
+            p.kv("None", HealthReport.NO_VM_OPERATIONS + " " + RecordingSummary.scope(r.info()));
+        } else {
+            p.tableStart("Operation", "Count", "Total", "Longest", "At a safepoint");
+            for (final HealthReport.VmOperation o : Json.top(v.byOperation(), top)) {
+                p.row(o.operation(), o.count(), Durations.format(o.totalNanos()), Durations.format(o.longestNanos()),
+                        o.safepoint());
+            }
+            if (v.byOperation().size() > top) {
+                p.row("(" + Listing.more(v.byOperation().size() - top, "operations", "--top") + ")",
+                        Listing.rest(v.byOperation(), top, HealthReport.VmOperation::count),
+                        Durations.format(Listing.rest(v.byOperation(), top, HealthReport.VmOperation::totalNanos)),
+                        "", "");
+            }
+            p.tableEnd();
+        }
+        p.para(HealthReport.NO_HANDSHAKE + ".");
+    }
+
+    /** The creating paths of the classes {@code --throwable} names; nothing without it. */
+    private static void throwablePaths(final Page p, final HealthReport r, final int top, final int sites) {
+        final HealthReport.ThrowablePaths paths = r.throwablePaths();
+        if (paths == null) {
+            return;
+        }
+        p.h2("Creating paths of " + paths.glob() + " (below the construction, as by site)");
+        if (paths.classes().isEmpty()) {
+            p.kv("None", "no jdk.JavaExceptionThrow event of a class " + paths.glob() + " matches");
+            return;
+        }
+        p.tableStart("Class / path", "Events");
+        for (final HealthReport.ClassPaths c : Json.top(paths.classes(), top)) {
+            p.row(ClassNames.pretty(c.className()), c.count());
+            for (final HealthReport.PathRow row : Json.top(c.paths(), sites)) {
+                p.row(row.site(), row.count());
+                p.stackRow(2, row.stack());
+            }
+            if (c.paths().size() > sites) {
+                p.row("(" + Listing.more(c.paths().size() - sites, "paths", "--sites") + ")",
+                        Listing.rest(c.paths(), sites, HealthReport.PathRow::count));
+            }
+        }
+        if (paths.classes().size() > top) {
+            p.row("(" + Listing.more(paths.classes().size() - top, "classes", "--top") + ")",
+                    Listing.rest(paths.classes(), top, HealthReport.ClassPaths::count));
+        }
+        p.tableEnd();
     }
 
     /** {@code health} over several recordings: one row each, then each one's findings. */

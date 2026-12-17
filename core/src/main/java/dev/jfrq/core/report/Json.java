@@ -56,9 +56,9 @@ public final class Json {
 
     // --------------------------------------------------------------------------- health
 
-    public static String health(final HealthReport r, final int top, final String version) {
+    public static String health(final HealthReport r, final int top, final int sites, final String version) {
         final Writer w = envelope("health", version, r.info());
-        healthFields(w, r, top);
+        healthFields(w, r, top, sites);
         return w.finish();
     }
 
@@ -67,7 +67,8 @@ public final class Json {
      * {@code reports} array of one {@code health} document each, minus the fields the envelope
      * already gives, in the order given.
      */
-    public static String healthCompared(final List<HealthReport> reports, final int top, final String version) {
+    public static String healthCompared(final List<HealthReport> reports, final int top, final int sites,
+                                        final String version) {
         final Writer w = new Writer();
         w.object();
         w.name("tool").value("jfrq");
@@ -78,7 +79,7 @@ public final class Json {
         for (final HealthReport r : reports) {
             w.object();
             recording(w, r.info());
-            healthFields(w, r, top);
+            healthFields(w, r, top, sites);
             w.end();
         }
         w.end();
@@ -101,7 +102,7 @@ public final class Json {
     }
 
     /** Every field of a {@code health} document after its envelope. */
-    private static void healthFields(final Writer w, final HealthReport r, final int top) {
+    private static void healthFields(final Writer w, final HealthReport r, final int top, final int sites) {
         w.name("warnings").strings(r.warnings());
         w.name("findings").array();
         for (final HealthReport.Finding f : r.findings()) {
@@ -206,6 +207,106 @@ public final class Json {
             w.end();
         }
         w.end();
+        w.end();
+        humongous(w, r, sites);
+        vmOperations(w, r, top);
+        throwablePaths(w, r, top, sites);
+        heapAfterGc(w, r);
+    }
+
+    /** The humongous allocation sites, {@code sites} of them, the most bytes first. */
+    private static void humongous(final Writer w, final HealthReport r, final int sites) {
+        final HealthReport.Humongous h = r.humongous();
+        w.name("humongous").object();
+        w.name("regionBytes").value(h.regionBytes());
+        w.name("thresholdBytes").value(h.thresholdBytes());
+        w.name("events").value(h.events());
+        w.name("enableWith").value(r.isOutsideTlabOff() ? HealthReport.ENABLE_HUMONGOUS : null);
+        w.name("note").value(r.humongousNote());
+        w.name("sitesFound").value(h.sites().size());
+        w.name("sites").array();
+        for (final HealthReport.AllocationSite s : top(h.sites(), sites)) {
+            w.object();
+            w.name("site").value(s.site());
+            w.name("bytes").value(s.bytes());
+            w.name("count").value(s.count());
+            stack(w, s.stack());
+            w.end();
+        }
+        w.end();
+        w.end();
+    }
+
+    /** The VM operations, {@code top} of them, the most total time first. */
+    private static void vmOperations(final Writer w, final HealthReport r, final int top) {
+        final HealthReport.VmOperations v = r.vmOperations();
+        w.name("vmOperations").object();
+        w.name("events").value(v.events());
+        w.name("operationsFound").value(v.byOperation().size());
+        final String threshold = r.vmOperationThreshold();
+        w.name("threshold").value(threshold.isEmpty() ? null : threshold);
+        w.name("note").value(HealthReport.NO_HANDSHAKE);
+        w.name("byOperation").array();
+        for (final HealthReport.VmOperation o : top(v.byOperation(), top)) {
+            w.object();
+            w.name("operation").value(o.operation());
+            w.name("count").value(o.count());
+            w.name("totalNanos").value(o.totalNanos());
+            w.name("longestNanos").value(o.longestNanos());
+            w.name("atSafepoint").value(o.atSafepoint());
+            w.end();
+        }
+        w.end();
+        w.end();
+    }
+
+    /** The creating paths of the classes {@code --throwable} names; {@code null} without it. */
+    private static void throwablePaths(final Writer w, final HealthReport r, final int top, final int sites) {
+        final HealthReport.ThrowablePaths p = r.throwablePaths();
+        w.name("throwablePaths");
+        if (p == null) {
+            w.nullValue();
+            return;
+        }
+        w.object();
+        w.name("glob").value(p.glob());
+        w.name("classesFound").value(p.classes().size());
+        w.name("classes").array();
+        for (final HealthReport.ClassPaths c : top(p.classes(), top)) {
+            w.object();
+            w.name("class").value(c.className());
+            w.name("events").value(c.count());
+            w.name("pathsFound").value(c.paths().size());
+            w.name("paths").array();
+            for (final HealthReport.PathRow row : top(c.paths(), sites)) {
+                w.object();
+                w.name("site").value(row.site());
+                w.name("events").value(row.count());
+                stack(w, row.stack());
+                w.end();
+            }
+            w.end();
+            w.end();
+        }
+        w.end();
+        w.end();
+    }
+
+    /** The heap used after each collection, by GC id; {@code null} without {@code jdk.GCHeapSummary}. */
+    private static void heapAfterGc(final Writer w, final HealthReport r) {
+        w.name("heapAfterGc");
+        if (r.heapAfterGc() == null) {
+            w.nullValue();
+            return;
+        }
+        w.array();
+        for (final HealthReport.HeapAfterGc h : r.heapAfterGc()) {
+            w.object();
+            w.name("gcId").value(h.gcId());
+            w.name("atOffsetNanos").value(h.atNanos() - r.info().originNanos());
+            w.name("usedBytes").value(h.usedBytes());
+            w.end();
+        }
         w.end();
     }
 

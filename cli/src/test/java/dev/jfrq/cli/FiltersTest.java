@@ -381,12 +381,15 @@ class FiltersTest {
                 new String[] {"procs", "--sites", "0"}, new String[] {"procs", "--sites", "x"},
                 new String[] {"hot", "--lines=yes"}, new String[] {"hot", "--class", "byte[]"},
                 new String[] {"procs", "--min", "1s"}, new String[] {"locks", "--gap", "1s"},
-                new String[] {"locks", "--sites", "0"}, new String[] {"health", "--sites", "2"},
+                new String[] {"locks", "--sites", "0"}, new String[] {"health", "--sites", "0"},
                 new String[] {"info", "--sites", "2"}, new String[] {"health", "--thread", "x"});
         for (final String[] argv : wrong) {
             final MainTest.Run r = run(argv);
             assertEquals(2, r.status(), String.join(" ", argv));
             assertTrue(r.err().contains(argv[1].split("=")[0]), String.join(" ", argv) + ": " + r.err());
         }
+        // health takes --sites: a zero is refused for its value, not as an option it does not know.
+        final MainTest.Run sites = run("health", "--sites", "0");
+        assertTrue(sites.err().contains("--sites must be positive"), sites.err());
     }
 }
