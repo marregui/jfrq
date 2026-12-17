@@ -34,6 +34,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.jfrq.core.jfr.Events;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.jfr.Transient;
@@ -910,8 +911,11 @@ class MainTest {
         assertTrue(Files.readString(stallsHtml).contains("class=\"axis\">+0.500s</text>"),
                 Files.readString(stallsHtml));
 
-        // A window inside the one chunk holds no reading of the JVM's allocation counters: said, not left out.
-        final Run alloc = run("alloc", recording.toString(), "--from", "+1ms", "--to", "-1ms");
+        // A window between the counters' readings at the chunk's two ends holds none of them: said, not
+        // left out. The edges come from the readings, which a slow runner stamps well inside the file.
+        final long[] readings = counterReadingsAroundTheMiddle();
+        final Run alloc = run("alloc", recording.toString(), "--from", "+" + readings[0] + "ms", "--to",
+                "+" + readings[1] + "ms");
         assertTrue(alloc.out().contains("Counted    none in the window"), alloc.out());
         // A recording that never wrote the counters is not told they fell outside the window.
         final Run uncounted = run("alloc", spawnRecording().toString(), "--from", "+1ms");
@@ -931,6 +935,35 @@ class MainTest {
         final Run noon = run("locks", recording.toString(), "--to", "noon");
         assertEquals(2, noon.status());
         assertTrue(noon.err().startsWith("jfrq: --to "), noon.err());
+    }
+
+    /// `{from, to}` in whole milliseconds from the recording's start: from just after the last
+    /// allocation-counter reading of the file's first half, to just before the first of its second half.
+    static long[] counterReadingsAroundTheMiddle() throws IOException {
+        final long[] stamps = {Long.MIN_VALUE, Long.MAX_VALUE};
+        final RecordingInfo file = JfrReader.read(recording);
+        final long middleNanos = file.startNanos() + file.span().duration() / 2;
+        JfrReader.read(recording, new JfrReader.Sink() {
+            @Override
+            public Set<String> eventTypes() {
+                return Set.of("jdk.ThreadAllocationStatistics");
+            }
+
+            @Override
+            public void accept(final RecordedEvent event) {
+                final long atNanos = Events.startNanos(event);
+                if (atNanos < middleNanos) {
+                    stamps[0] = Math.max(stamps[0], atNanos);
+                } else {
+                    stamps[1] = Math.min(stamps[1], atNanos);
+                }
+            }
+        });
+        assertTrue(stamps[0] != Long.MIN_VALUE && stamps[1] != Long.MAX_VALUE, "counter readings at both ends");
+        final long fromMillis = Math.floorDiv(stamps[0] - file.startNanos(), 1_000_000L) + 1;
+        final long toMillis = Math.floorDiv(stamps[1] - file.startNanos(), 1_000_000L);
+        assertTrue(fromMillis < toMillis, "readings " + Arrays.toString(stamps));
+        return new long[] {fromMillis, toMillis};
     }
 
     @Test

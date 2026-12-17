@@ -142,14 +142,19 @@ class WindowTest {
     }
 
     /// The analyses' span is the window, the file's span is kept, and the settings the chunk
-    /// carries at its start are read although the window starts after it.
+    /// carries at its start are read although the window starts after it. The window starts
+    /// after the sleeper's third sleep ends, wherever a slow machine put it, so it holds fewer
+    /// sleeps than the file.
     @Test
     void theSpanIsTheWindowAndTheSettingsAreStillRead() throws Exception {
         final RecordingInfo whole = JfrReader.read(recording);
-        final Window w = new Window(Window.bound("+100ms"), Window.bound("-100ms"));
+        final long fromMillis = Math.ceilDiv(Events.endNanos(all("jdk.ThreadSleep").get(2)) - whole.startNanos(),
+                1_000_000L) + 1;
+        final Window w = new Window(Window.bound("+" + fromMillis + "ms"), Window.bound("-100ms"));
         final RecordingInfo part = JfrReader.read(recording, w);
         assertEquals(whole.span(), part.fileSpan());
-        assertEquals(new Interval(whole.startNanos() + 100_000_000L, whole.endNanos() - 100_000_000L), part.span());
+        assertEquals(new Interval(whole.startNanos() + fromMillis * 1_000_000L, whole.endNanos() - 100_000_000L),
+                part.span());
         assertTrue(part.isWindowed());
         assertFalse(whole.isWindowed());
         assertTrue(part.hasSettings(), "jdk.ActiveSetting is read whatever the window");
