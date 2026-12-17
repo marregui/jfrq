@@ -748,14 +748,13 @@ final class Text {
     /** {@code sites}: the sites listed per family, {@code --sites}. */
     static String hot(final HotReport r, final int top, final int sites) {
         final StringBuilder sb = new StringBuilder(header(r.info()));
-        sb.append(settingsLine(r.info(), "Sampling", "jdk.ExecutionSample"));
+        sb.append(settingsLine(r.info(), "Sampling", r.event()));
         if (r.samples() == 0) {
-            sb.append("\nNo execution samples. Record with the 'profile' or 'default' settings, or enable "
-                    + "jdk.ExecutionSample; with --thread, check it against 'jfrq info'.\n");
+            sb.append('\n').append(r.noSamples()).append('\n');
             return sb.toString();
         }
-        sb.append(String.format(Locale.ROOT, "%-10s %d of threads running Java code, in %d %s\n", "Samples",
-                r.samples(), r.groups().size(), r.groups().size() == 1 ? "family" : "families"));
+        sb.append(String.format(Locale.ROOT, "%-10s %d %s, in %d %s\n", "Samples", r.samples(), r.samplesAre(),
+                r.groups().size(), r.groups().size() == 1 ? "family" : "families"));
         sb.append(wrap(Listing.sites(r.siteKey()), String.format(Locale.ROOT, "%-10s ", "Sites"), " ".repeat(11)));
 
         sb.append("\nBY THREAD FAMILY\n");
