@@ -144,6 +144,21 @@ class StallAnalysisTest {
             new Frame("java.awt.EventDispatchThread", "pumpEventsForFilter", 132, "Interpreted"),
             new Frame("java.awt.EventDispatchThread", "run", 92, "Interpreted"));
 
+    /** The AWT event thread running a handler that waits for a result: no {@code getNextEvent} on the stack. */
+    static final Stack EDT_IN_HANDLER = stack(
+            new Frame("jdk.internal.misc.Unsafe", "park", 0, "Native"),
+            new Frame("java.util.concurrent.locks.LockSupport", "park", 223, "JIT compiled"),
+            new Frame("java.util.concurrent.CompletableFuture$Signaller", "block", 1885, "JIT compiled"),
+            new Frame("java.util.concurrent.ForkJoinPool", "unmanagedBlock", 4364, "JIT compiled"),
+            new Frame("java.util.concurrent.ForkJoinPool", "managedBlock", 4310, "JIT compiled"),
+            new Frame("java.util.concurrent.CompletableFuture", "waitingGet", 1918, "JIT compiled"),
+            new Frame("java.util.concurrent.CompletableFuture", "get", 2094, "JIT compiled"),
+            new Frame("dev.app.ui.SaveAction", "actionPerformed", 41, "JIT compiled"),
+            new Frame("java.awt.EventQueue", "dispatchEventImpl", 778, "JIT compiled"),
+            new Frame("java.awt.EventQueue", "dispatchEvent", 730, "JIT compiled"),
+            new Frame("java.awt.EventDispatchThread", "pumpOneEventForFilters", 207, "JIT compiled"),
+            new Frame("java.awt.EventDispatchThread", "run", 92, "Interpreted"));
+
     /**
      * The same pool, running a task that waits for a result: the wait is real and costs a
      * caller. JDK 25 blocks a {@code CompletableFuture.get} through the same
@@ -356,6 +371,20 @@ class StallAnalysisTest {
         assertTrue(r.stalls().isEmpty(), r.stalls().toString());
         assertTrue(r.warnings().stream().anyMatch(w -> w.contains("1 wait totalling 1m10s were workers waiting")),
                 r.warnings().toString());
+    }
+
+    /// The same AWT event thread parked inside a handler, waiting for a result: `getNextEvent` is not on the
+    /// stack, because the event was taken before it was dispatched, so the wait is a stall.
+    @Test
+    void theAwtEventThreadWaitingInsideAHandlerIsStillAStall() {
+        final Block inHandler = blockWith(200, 13_000, BlockKind.PARK,
+                "on java.util.concurrent.CompletableFuture$Signaller@1", EDT_IN_HANDLER);
+        final StallReport r = analyse(info(20_000, Map.of("jdk.ExecutionSample",
+                Map.of("enabled", "true", "period", "10 ms")), "jdk.ExecutionSample"),
+                idle(0, 200, 10), List.of(inHandler), List.of());
+
+        assertEquals(1, r.stalls().size(), r.stalls().toString());
+        assertEquals(Verdict.PARKED, r.stalls().getFirst().verdict());
     }
 
     @Test
