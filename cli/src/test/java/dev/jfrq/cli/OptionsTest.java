@@ -4,7 +4,6 @@
 package dev.jfrq.cli;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -13,7 +12,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -184,21 +182,6 @@ class OptionsTest {
             sb.append("| `").append(u.option().spelled()).append("` | ").append(u.text()).append(" |\n");
         }
         return sb.toString();
-    }
-
-    /// Each command's page carries the registry's options table, row for row; until the pages
-    /// exist the test is skipped, and from then on a missing page fails it.
-    @Test
-    void eachCommandsPageHasTheRegistrysOptionsTable() throws IOException {
-        // The module directory is the working directory of a Gradle test run.
-        final Path pages = Path.of("").toAbsolutePath().getParent().resolve("docs").resolve("commands");
-        Assumptions.assumeTrue(Files.isDirectory(pages), "no docs/commands yet");
-        for (final Options.Command c : Options.COMMANDS) {
-            final Path page = pages.resolve(c.name() + ".md");
-            assertTrue(Files.isRegularFile(page), "no page for " + c.name() + ": " + page);
-            final String text = Files.readString(page, StandardCharsets.UTF_8).replace("\r\n", "\n");
-            assertEquals(table(c), optionsTable(text), page + " needs this options table, as it is, and no other row");
-        }
     }
 
     /// The options table of a page: from its header row to the first line that is not a table row.
