@@ -5,6 +5,7 @@ package dev.jfrq.core.report;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,17 +35,67 @@ class RecordingSummaryTest {
         assertEquals("RMI TCP Connection(N)-N.N.N.N", RecordingSummary.family("RMI TCP Connection(1)-192.168.1.120"));
     }
 
+    /// The name each families table prints for a family is what --thread takes to select it: as a
+    /// glob it matches every thread of the family (issue #39: 0.2.1 printed `pool-N-thread-N*`,
+    /// which matched nothing). A glob can also reach another family whose name it covers
+    /// (`worker-*` matches `worker-pool-1`, `probe-*-thread-*` matches `probe-3-thread-main`): it
+    /// does exactly for the families `alsoMatches` names, which the table's note prints.
+    @Test
+    void thePrintedFamilyNameSelectsItsThreadsAndNoOthers() {
+        final List<String> names = List.of("pool-3-thread-1", "pool-3-thread-2", "pool-12-thread-7",
+                "C1 CompilerThread0",
+                "C2 CompilerThread1", "main", "worker[1]", "a,b-1", "a,b-2", " padded-1", " padded-2", "event-loop-1",
+                "worker-1", "worker-2", "worker-pool-1", "probe-1-thread-1", "probe-2-thread-2",
+                "probe-3-thread-main", "app-1-N", "app-2-N", "app-other-1", "app-other-N", "pool-1-worker-N",
+                "pool-3-worker-2", "pool-4-worker-5");
+        final Set<ThreadRef> threads = new HashSet<>();
+        for (int i = 0; i < names.size(); i++) {
+            threads.add(new ThreadRef(i, names.get(i)));
+        }
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
+                threads, List.of());
+        final List<RecordingSummary.Family> families =
+                RecordingSummary.threadFamilies(info, ThreadCensus.Result.UNKNOWN);
+        for (final RecordingSummary.Family f : families) {
+            final String printed = (String) RecordingSummary.familyCells(f, ThreadCensus.Result.UNKNOWN, families)[0];
+            final Glob glob = Glob.of(printed);
+            final List<String> also = f.alsoMatches();
+            for (final String name : names) {
+                final boolean member = RecordingSummary.glob(name).equals(RecordingSummary.glob(f.example()));
+                final boolean disclosed = also.contains(RecordingSummary.literal(name))
+                        || also.contains(RecordingSummary.glob(name));
+                assertEquals(member || disclosed, glob.test(name), printed + " on " + name);
+            }
+        }
+    }
+
+    /// The overlaps the families table discloses under it.
+    @Test
+    void aGlobThatReachesAnotherFamilyIsNamedInANote() {
+        final Set<ThreadRef> threads = Set.of(new ThreadRef(1, "probe-1-thread-1"),
+                new ThreadRef(2, "probe-2-thread-2"),
+                new ThreadRef(3, "probe-3-thread-main"));
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
+                threads, List.of());
+        final List<RecordingSummary.Family> families =
+                RecordingSummary.threadFamilies(info, ThreadCensus.Result.UNKNOWN);
+        assertEquals(List.of("probe-3-thread-main"), families.getFirst().alsoMatches());
+        assertTrue(RecordingSummary.familyNotes(ThreadCensus.Result.UNKNOWN, families).getFirst()
+                .startsWith("probe-*-thread-* also matches probe-3-thread-main"));
+    }
+
     @Test
     void familiesCountEveryThreadAndNameTheFirstByName() {
         final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
                 Set.of(new ThreadRef(1, "worker-9"), new ThreadRef(2, "worker-10"), new ThreadRef(3, "worker-9"),
                         new ThreadRef(4, "main")), List.of());
-        // Two threads that share a name are two threads; the example does not depend on hash order.
+        // Two threads that share a name are two threads; the example does not depend on hash order;
+        // the largest family comes first, since --top cuts the table.
         final int unknown = Nulls.INT_NULL;
-        assertEquals(List.of(new RecordingSummary.Family("main", 1, 1, 0, unknown, unknown, unknown, unknown, unknown,
-                        Double.NaN, "main"),
-                new RecordingSummary.Family("worker-N", 3, 3, 0, unknown, unknown, unknown, unknown, unknown,
-                        Double.NaN, "worker-10")),
+        assertEquals(List.of(new RecordingSummary.Family("worker-N", 3, 3, 0, unknown, unknown, unknown, unknown,
+                        unknown, Double.NaN, "worker-10"),
+                new RecordingSummary.Family("main", 1, 1, 0, unknown, unknown, unknown, unknown, unknown,
+                        Double.NaN, "main")),
                 RecordingSummary.threadFamilies(info, ThreadCensus.Result.UNKNOWN));
         assertEquals(List.of("Family", "Threads", "Seen", "Example"),
                 RecordingSummary.familyHeaders(ThreadCensus.Result.UNKNOWN, List.of()));
@@ -99,7 +150,7 @@ class RecordingSummaryTest {
         }
         many.add(new ThreadRef(20, "main"));
         many.add(new ThreadRef(21, "main"));
-        assertEquals("ForkJoinPool.commonPool-worker-N* (11 threads), main (2 threads)",
+        assertEquals("ForkJoinPool.commonPool-worker-* (11 threads), main (2 threads)",
                 RecordingSummary.threadNames(many, 4));
         final List<ThreadRef> distinct = new ArrayList<>();
         for (final String n : List.of("alpha", "beta", "gamma", "delta", "epsilon", "zeta")) {

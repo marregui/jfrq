@@ -146,7 +146,7 @@ public final class ContentionReport {
     private final List<Wait> workWaits;
     /** How many waits the recording holds before the filters. */
     private final int unfilteredCount;
-    /** How many waits inside the window the filters (--thread, --min, --lock) left out. */
+    /** How many waits inside the window the filters (--thread, --min, --class) left out. */
     private final int filteredOutCount;
     /** How many reported waits were cut down to the recording's span. */
     private final int clippedCount;
@@ -442,7 +442,7 @@ public final class ContentionReport {
     }
 
     /**
-     * Whether the filters ({@code --thread}, {@code --min}, {@code --lock}) left out any wait
+     * Whether the filters ({@code --thread}, {@code --min}, {@code --class}) left out any wait
      * inside the window. Waits set apart as waiting for work are not filtered out: they are
      * reported, in their own section.
      */
@@ -465,13 +465,13 @@ public final class ContentionReport {
         }
         if (!workWaits.isEmpty()) {
             return isFiltered()
-                    ? "No contention: every wait that matches the filters (--thread, --min, --lock) was a worker "
+                    ? "No contention: every wait that matches the filters (--thread, --min, --class) was a worker "
                             + "waiting for work, not a thread held up by another; " + unfilteredCount
                             + " in the recording."
                     : "No contention: every wait was a worker waiting for work, not a thread held up by another.";
         }
         return isFiltered()
-                ? "No contended monitor enters or parks match the filters (--thread, --min, --lock); "
+                ? "No contended monitor enters or parks match the filters (--thread, --min, --class); "
                         + unfilteredCount + " in the recording."
                 : "No contended monitor enters or parks in the recording (at or above the thresholds above).";
     }
@@ -606,7 +606,7 @@ public final class ContentionReport {
      * site spread across forty instances outranks one big lock instead of being lost below it.
      *
      * <p>Fifteen queues of the same kind are fifteen rows in {@link #locks(int)} and one line
-     * of work to the reader; the addresses stay reachable through a {@code --lock} query.
+     * of work to the reader; the addresses stay reachable through a {@code --class} query.
      *
      * <p>A site is the stack as it prints to {@link #SITE_FRAMES} frames, whichever renderer
      * asks: the text and the HTML report must add up the same rows to the same totals, so

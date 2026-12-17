@@ -113,7 +113,7 @@ public final class WaitCollector implements JfrReader.Sink {
 
     /**
      * The second step: where a wait on {@code cls} by a watched thread is kept, or {@code null}
-     * when {@code --monitor} leaves the class out, decided once per class. A {@code null} class is
+     * when {@code --class} leaves the class out, decided once per class. A {@code null} class is
      * a park with no blocker object, {@link Absent#NO_BLOCKER}. {@link #accept(RecordedEvent, int)}
      * reads the class only of a watched thread's event, and the time and stack only of a wait kept here.
      */

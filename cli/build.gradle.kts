@@ -29,6 +29,8 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+    // OptionsTest reads the command pages: a change to one reruns it.
+    inputs.dir(rootProject.file("docs")).withPropertyName("docs").optional()
     maxHeapSize = "1g"
     testLogging {
         events("failed", "skipped")

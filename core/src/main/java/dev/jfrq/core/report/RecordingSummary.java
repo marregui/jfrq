@@ -53,9 +53,24 @@ public final class RecordingSummary {
      * @param cpu          the family's share of the JVM's CPUs across the window ({@link ThreadCpu}); NaN when the
      *                     recording cannot say, which it cannot for a thread outside the census either
      * @param example      the first of them in name order
+     * @param alsoMatches  the other families the printed glob of this one selects threads of, by their printed
+     *                     names: {@code probe-*-thread-*} selects {@code probe-3-thread-main}, since a glob cannot
+     *                     tell a number from a name; empty for a family of one, printed as its literal name
      */
     public record Family(String name, int count, int seen, int virtual, int aliveAtStart, int started, int ended,
-                         int aliveAtEnd, int attached, double cpu, String example) {
+                         int aliveAtEnd, int attached, double cpu, String example, List<String> alsoMatches) {
+
+        public Family {
+            alsoMatches = List.copyOf(alsoMatches);
+        }
+
+        /** A family whose glob selects no other family. */
+        public Family(final String name, final int count, final int seen, final int virtual, final int aliveAtStart,
+                final int started, final int ended, final int aliveAtEnd, final int attached, final double cpu,
+                final String example) {
+            this(name, count, seen, virtual, aliveAtStart, started, ended, aliveAtEnd, attached, cpu, example,
+                    List.of());
+        }
     }
 
     /**
@@ -132,8 +147,10 @@ public final class RecordingSummary {
 
     /**
      * The threads in the file, folded into families by the numbers a pool varies per worker,
-     * in family order. {@code stalls} and {@code locks} take a {@code --thread} glob and this
-     * is the only place that can say what to pass them. The threads are those seen in events
+     * the largest family first, then in family order: {@code --top} cuts the table, and a cut
+     * in name order kept the Attach Listener and dropped the pools. {@code stalls} and {@code locks}
+     * take a {@code --thread} glob and this is the only place that can say what to pass them.
+     * The threads are those seen in events
      * and those only the census names: a thread parked through the whole window is in no
      * event, and is alive all the same. A family with a thread the census does not cover
      * ({@link ThreadCensus.Result#covered}: a virtual thread, a GC worker) has no life counts,
@@ -146,9 +163,11 @@ public final class RecordingSummary {
         addAll(all, census.started() == null ? null : census.started().keySet());
         addAll(all, census.ended() == null ? null : census.ended().keySet());
         addAll(all, census.aliveAtEnd());
+        // Keyed by the glob, which escapes a literal '*', so 'pool-1-worker-N' and 'pool-3-worker-2' are
+        // two families; keyed by family() they were one, as both fold to 'pool-N-worker-N'.
         final Map<String, List<ThreadRef>> families = new TreeMap<>();
         for (final ThreadRef t : all) {
-            families.computeIfAbsent(family(t.name()), _ -> new ArrayList<>()).add(t);
+            families.computeIfAbsent(glob(t.name()), _ -> new ArrayList<>()).add(t);
         }
         final List<Family> out = new ArrayList<>(families.size());
         for (final Map.Entry<String, List<ThreadRef>> e : families.entrySet()) {
@@ -165,7 +184,8 @@ public final class RecordingSummary {
                 measured |= !Double.isNaN(share);
                 cpu += Double.isNaN(share) ? 0 : share;
             }
-            out.add(new Family(e.getKey(), threads.size(), count(threads, info.threads()), virtual,
+            out.add(new Family(family(threads.getFirst().name()), threads.size(), count(threads, info.threads()),
+                    virtual,
                     outside ? Nulls.INT_NULL : count(threads, census.aliveAtStart()),
                     outside ? Nulls.INT_NULL : events(threads, census.started()),
                     outside ? Nulls.INT_NULL : events(threads, census.ended()),
@@ -174,8 +194,11 @@ public final class RecordingSummary {
                     // The readings stand on their own, census or not. A Java thread with none used under a
                     // millisecond a period; a family outside the census with none (a collector's threads,
                     // virtual threads) is not measured at all.
-                    !census.cpu().isKnown() || outside && !measured ? Double.NaN : cpu, threads.getFirst().name()));
+                    !census.cpu().isKnown() || outside && !measured ? Double.NaN : cpu, threads.getFirst().name(),
+                    alsoMatches(e.getKey(), threads.size(), families)));
         }
+        // Stable: equal counts keep the TreeMap's family order.
+        out.sort(Comparator.comparingInt(Family::count).reversed());
         return out;
     }
 
@@ -243,13 +266,13 @@ public final class RecordingSummary {
     }
 
     /**
-     * One family's row under {@link #familyHeaders}. A family of one is named by its thread,
-     * since {@code event-loop-N} is not a name {@code --thread} can match; a larger one by its
-     * pattern with a {@code *}, and its first thread as the example.
+     * One family's row under {@link #familyHeaders}. Each is named by what {@code --thread}
+     * takes to select it: a family of one by its thread, a larger one by its glob
+     * ({@code event-loop-*}), with its first thread as the example.
      */
     public static Object[] familyCells(final Family f, final ThreadCensus.Result census, final List<Family> families) {
         final List<Object> cells = new ArrayList<>(11);
-        cells.add(f.count() > 1 ? f.name() + "*" : f.example());
+        cells.add(f.count() > 1 ? glob(f.example()) : literal(f.example()));
         cells.add(f.count());
         cells.add(f.seen());
         if (hasVirtual(families)) {
@@ -296,6 +319,12 @@ public final class RecordingSummary {
                     + "starts carry no stack and no parent thread. Each attach is a thread of its own, so a library "
                     + "that attaches for every callback starts one each time. The java launcher attaches main.");
         }
+        for (final Family f : families) {
+            if (!f.alsoMatches().isEmpty()) {
+                notes.add(glob(f.example()) + " also matches " + String.join(", ", f.alsoMatches())
+                        + " (a glob cannot tell a number from a name); name the threads to select one family alone.");
+            }
+        }
         if (census.cpu().isKnown()) {
             notes.add("CPU: the share of the JVM's CPUs (the machine's, unless -XX:ActiveProcessorCount, a container "
                     + "limit or a CPU affinity mask sets fewer) across the window, from jdk.ThreadCPULoad"
@@ -303,6 +332,32 @@ public final class RecordingSummary {
                     + "(the collector's threads, virtual threads).");
         }
         return notes;
+    }
+
+    /**
+     * The other families the glob {@code key} of a family of {@code count} threads selects a thread
+     * of, by their printed names; every thread of every other family is tried, not one example.
+     */
+    private static List<String> alsoMatches(final String key, final int count,
+            final Map<String, List<ThreadRef>> families) {
+        if (count == 1) {
+            return List.of();
+        }
+        final Glob glob = Glob.of(key);
+        final List<String> also = new ArrayList<>();
+        for (final Map.Entry<String, List<ThreadRef>> other : families.entrySet()) {
+            if (other.getKey().equals(key)) {
+                continue;
+            }
+            for (final ThreadRef t : other.getValue()) {
+                if (glob.test(t.name())) {
+                    also.add(other.getValue().size() > 1 ? other.getKey()
+                            : literal(other.getValue().getFirst().name()));
+                    break;
+                }
+            }
+        }
+        return also;
     }
 
     /** The windows {@link #starts} reports the busiest of: a burst, and a sustained second. */
@@ -314,7 +369,7 @@ public final class RecordingSummary {
      * which code. A pool that makes one thread per task when none is idle shows as a count of
      * starts far above its size and a burst of them in a hundred milliseconds; the code that
      * submitted the tasks is the creator. The creator is the innermost frame outside the JDK in
-     * the starting thread's stack, the same rule {@code alloc --sites} uses, since the frames
+     * the starting thread's stack, the same rule {@code alloc}'s site table uses, since the frames
      * above it ({@code Thread.start}, a pool's {@code addWorker}) are the same for every pool.
      *
      * @param top creators listed, the most starts first
@@ -547,8 +602,9 @@ public final class RecordingSummary {
     /**
      * Thread names for a table cell or a line, as every renderer prints them: all of them when
      * they are at most {@code shown}; otherwise the threads of one pool are one entry,
-     * {@code ForkJoinPool.commonPool-worker-N* (11 threads)}, named as the families table names
-     * it, and the entries past {@code shown} are counted. Four workers of one pool by name made a
+     * {@code ForkJoinPool.commonPool-worker-* (11 threads)}, named by the glob {@code --thread}
+     * selects them with, as the families table names it, and the entries past {@code shown} are
+     * counted. Four workers of one pool by name made a
      * 251-character row that still said "+7 more"; two event loops folded into a pattern lost
      * the names for nothing.
      */
@@ -566,8 +622,7 @@ public final class RecordingSummary {
             for (final Map.Entry<String, List<String>> f : families.entrySet()) {
                 final List<String> members = f.getValue();
                 entries.add(members.size() == 1 ? members.getFirst()
-                        : (f.getKey().equals(members.getFirst()) ? f.getKey() : f.getKey() + "*")
-                                + " (" + members.size() + " threads)");
+                        : glob(members.getFirst()) + " (" + members.size() + " threads)");
             }
         }
         final StringBuilder sb = new StringBuilder();

@@ -484,7 +484,7 @@ public final class Html {
         settingsKv(p, r.info(), "Thresholds", "jdk.JavaMonitorWait", "jdk.ThreadPark");
         if (r.waits() == 0) {
             p.para("No waits match. jdk.JavaMonitorWait and jdk.ThreadPark are on in the 'default' and 'profile' "
-                    + "settings, for waits above the thresholds; check --thread and --monitor against 'jfrq info'.");
+                    + "settings, for waits above the thresholds; check --thread and --class against 'jfrq info'.");
             return p.finish();
         }
         p.kv("Waited", r.summary());
@@ -519,7 +519,7 @@ public final class Html {
         return p.finish();
     }
 
-    public static String alloc(final AllocationReport report, final int top, final boolean sites, final SiteKey key) {
+    public static String alloc(final AllocationReport report, final int top, final int sites, final SiteKey key) {
         final Page p = new Page("jfrq alloc", report.info());
         p.warnings(report.warnings());
         p.kv("Source", report.source());
@@ -584,9 +584,6 @@ public final class Html {
         }
         p.tableEnd();
 
-        if (!sites) {
-            return p.finish();
-        }
         p.h2("By site: " + key.description());
         final StringBuilder packages = new StringBuilder();
         for (final AllocationReport.Row<String> root : report.packageRoots(PACKAGES_SHOWN)) {
@@ -597,11 +594,15 @@ public final class Html {
                     ? " — --app PREFIX ranks by the innermost frame in one of them instead" : ""));
         }
         p.tableStart("Site", "Bytes", "Rate", "Share", "Samples");
-        for (final AllocationReport.SiteRow r : report.sites(key, top)) {
+        final List<AllocationReport.SiteRow> siteRows = report.sites(key, Integer.MAX_VALUE);
+        for (final AllocationReport.SiteRow r : siteRows.subList(0, Math.min(sites, siteRows.size()))) {
             p.row(r.label() + (r.stacks() > 1 ? " (" + r.stacks() + " stacks, the biggest below)" : ""),
                     Bytes.format(r.bytes()), Bytes.rate(report.rate(r.bytes())), pct(r.share()),
                     AllocationReport.Support.withVirtual(r.samples(), r.bytes(), r.virtualBytes()));
             p.stackRow(5, r.stack());
+        }
+        if (siteRows.size() > sites) {
+            p.row("(" + Listing.more(siteRows.size() - sites, "sites", "--sites") + ")", "", "", "", "");
         }
         p.tableEnd();
         return p.finish();
@@ -737,12 +738,15 @@ public final class Html {
     }
 
     public static String info(final RecordingInfo info, final ThreadCensus.Result census) {
-        return info(info, census, null);
+        return info(info, census, null, Integer.MAX_VALUE);
     }
 
-    /** {@code info}, with how the threads {@code --thread} names were started when it was given ({@code starts}). */
+    /**
+     * {@code info}, its event types and thread families cut at {@code top}, with how the threads
+     * {@code --thread} names were started when it was given ({@code starts}).
+     */
     public static String info(final RecordingInfo info, final ThreadCensus.Result census,
-                              final RecordingSummary.Starts starts) {
+                              final RecordingSummary.Starts starts, final int top) {
         final Page p = new Page("jfrq info", info);
         final String lives = RecordingSummary.lives(census);
         p.kv("Threads", info.threads().size() + " seen in events" + (lives.isEmpty() ? "" : "; " + lives));
@@ -762,12 +766,15 @@ public final class Html {
         p.tableStart("Event type", "Count", "Enabled", "Threshold", "Period", "Throttle");
         final List<Map.Entry<String, Long>> byCount = new ArrayList<>(info.eventCounts().entrySet());
         byCount.sort(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
-        for (final Map.Entry<String, Long> e : byCount) {
+        for (final Map.Entry<String, Long> e : byCount.subList(0, Math.min(top, byCount.size()))) {
             final String type = e.getKey();
             p.row(type, e.getValue(), info.settings().containsKey(type) ? (info.isEnabled(type) ? "yes" : "no") : "",
                     info.threshold(type).map(Durations::format).orElse(""),
                     info.period(type).map(Durations::format).or(() -> info.setting(type, "period")).orElse(""),
                     info.throttle(type).orElse(""));
+        }
+        if (byCount.size() > top) {
+            p.row("(" + Listing.more(byCount.size() - top, "event types", "--top") + ")", "", "", "", "", "");
         }
         p.tableEnd();
 
@@ -775,10 +782,13 @@ public final class Html {
         if (!families.isEmpty()) {
             p.h2("Threads (the names --thread matches)");
             p.tableStart(RecordingSummary.familyHeaders(census, families).toArray(new String[0]));
-            for (final RecordingSummary.Family f : families) {
+            for (final RecordingSummary.Family f : families.subList(0, Math.min(top, families.size()))) {
                 p.row(RecordingSummary.familyCells(f, census, families));
             }
             p.tableEnd();
+            if (families.size() > top) {
+                p.para("(" + Listing.more(families.size() - top, "thread families", "--top") + ")");
+            }
             for (final String note : RecordingSummary.familyNotes(census, families)) {
                 p.para(note);
             }
@@ -811,7 +821,7 @@ public final class Html {
         }
     }
 
-    public static String allocDiff(final AllocationDiff diff, final int top, final boolean sites, final SiteKey key) {
+    public static String allocDiff(final AllocationDiff diff, final int top, final int sites, final SiteKey key) {
         final Page p = new Page("jfrq alloc diff", diff.current().info());
         p.kv("Baseline", diff.baseline().info().file().toString() + " (" + Bytes.rate(diff.baseline().rate()) + ")");
         final List<String> baselineWarnings = new ArrayList<>();
@@ -833,16 +843,17 @@ public final class Html {
         p.h2("By class");
         deltaTable(p, "Class", diff.classes(top), ClassNames::pretty,
                 k -> before.samplesOfClass(k) + " -> " + after.samplesOfClass(k));
-        if (!sites) {
-            return p.finish();
-        }
         p.h2("By site: " + key.description());
         p.tableStart("Site", "Before", "After", "Change", "Samples");
-        for (final AllocationDiff.Delta<AllocationDiff.Site> d : diff.sites(key, top)) {
+        final List<AllocationDiff.Delta<AllocationDiff.Site>> deltas = diff.sites(key, Integer.MAX_VALUE);
+        for (final AllocationDiff.Delta<AllocationDiff.Site> d : deltas.subList(0, Math.min(sites, deltas.size()))) {
             p.row(d.key().label(), Bytes.rate(d.beforeRate()), Bytes.rate(d.afterRate()),
                     Bytes.signedRate(d.delta()) + " (" + ratio(d.ratio()) + ")",
                     d.key().beforeSamples() + " -> " + d.key().afterSamples());
             p.stackRow(5, d.key().stack());
+        }
+        if (deltas.size() > sites) {
+            p.row("(" + Listing.more(deltas.size() - sites, "sites", "--sites") + ")", "", "", "", "");
         }
         p.tableEnd();
         return p.finish();
