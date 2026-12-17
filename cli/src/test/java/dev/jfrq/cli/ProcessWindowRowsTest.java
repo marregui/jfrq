@@ -79,7 +79,8 @@ class ProcessWindowRowsTest {
         final boolean[] completed = {false};
         final Thread starter = new Thread(() -> completed[0] = startAll(count), name);
         starter.start();
-        assertTrue(starter.join(Duration.ofSeconds(30)), "timed out waiting for " + name);
+        // Two children at most, each bounded below by 60 s, as FiltersTest bounds the same command.
+        assertTrue(starter.join(Duration.ofSeconds(150)), "timed out waiting for " + name);
         assertTrue(completed[0], "java -version failed on " + name);
     }
 
@@ -87,7 +88,7 @@ class ProcessWindowRowsTest {
         try {
             for (int i = 0; i < count; i++) {
                 final Process child = FiltersTest.javaVersion().start();
-                if (!child.waitFor(5, TimeUnit.SECONDS)) {
+                if (!child.waitFor(60, TimeUnit.SECONDS)) {
                     child.destroyForcibly();
                     return false;
                 }

@@ -38,8 +38,9 @@ public final class IdleMatcher {
 
     /**
      * Stacks that mean "this thread is parked because there is no work", as opposed to
-     * parked waiting for something a caller needs. Each names the <em>pool's own</em> idle
-     * frame, never the queue it parks on and never the worker loop: a thread running a task
+     * parked waiting for something a caller needs. Each names a worker's own wait for work (a
+     * pool's idle frame, the AWT event thread's wait for its next event), never the queue it
+     * parks on and never the worker loop: a thread running a task
      * still has {@code ThreadPoolExecutor.runWorker} beneath it, and a request thread
      * waiting for a reply on a {@code SynchronousQueue} is a real wait, so neither can be
      * used to tell the two apart. {@code ForkJoinPool.managedBlock} is not one either: on
