@@ -65,4 +65,16 @@ public record Interval(long start, long end) implements Comparable<Interval> {
         final int c = Long.compare(start, o.start);
         return c != 0 ? c : Long.compare(end, o.end);
     }
+
+    // equals and hashCode are written out: a record's generated ones bootstrap through
+    // ObjectMethods on their first call, which a reader comparing two spans paid at every start.
+    @Override
+    public boolean equals(final Object o) {
+        return o instanceof final Interval i && i.start == start && i.end == end;
+    }
+
+    @Override
+    public int hashCode() {
+        return Long.hashCode(start) * 31 + Long.hashCode(end);
+    }
 }

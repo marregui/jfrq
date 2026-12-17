@@ -116,6 +116,16 @@ public final class EventKinds {
     private EventKinds() {
     }
 
+    /**
+     * Whether events of {@code kind} describe the recording rather than happen in it: the JVM
+     * writes them at a chunk's start or end (settings, GC and heap configuration, OS and JVM),
+     * so a window that starts inside a chunk still reads them. Asked once per event type.
+     */
+    public static boolean isContext(final int kind) {
+        return kind == ACTIVE_SETTING || kind == GC_CONFIGURATION || kind == GC_HEAP_CONFIGURATION
+                || kind == OS_INFORMATION || kind == JVM_INFORMATION;
+    }
+
     /** The tag for a JFR event type name, or {@link #UNKNOWN}. */
     public static int kindOf(final String eventTypeName) {
         return (int) BY_NAME.get(eventTypeName);

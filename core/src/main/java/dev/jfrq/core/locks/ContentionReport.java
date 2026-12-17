@@ -467,13 +467,14 @@ public final class ContentionReport {
             return isFiltered()
                     ? "No contention: every wait that matches the filters (--thread, --min, --class) was a worker "
                             + "waiting for work, not a thread held up by another; " + unfilteredCount
-                            + " in the recording."
+                            + " in " + info.spanName() + "."
                     : "No contention: every wait was a worker waiting for work, not a thread held up by another.";
         }
         return isFiltered()
                 ? "No contended monitor enters or parks match the filters (--thread, --min, --class); "
-                        + unfilteredCount + " in the recording."
-                : "No contended monitor enters or parks in the recording (at or above the thresholds above).";
+                        + unfilteredCount + " in " + info.spanName() + "."
+                : "No contended monitor enters or parks in " + info.spanName()
+                        + " (at or above the thresholds above).";
     }
 
     /**

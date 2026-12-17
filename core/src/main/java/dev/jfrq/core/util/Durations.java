@@ -154,9 +154,15 @@ public final class Durations {
         return nanos == 0 ? "—" : format(nanos);
     }
 
-    /** Formats an offset from the recording start as {@code +3.412s}. */
+    /**
+     * Formats an offset from the recording start as {@code +3.412s}, cut down to the millisecond
+     * rather than rounded: an event at 17.696 ms prints {@code +0.017s}, so the printed offset
+     * pasted into {@code --from} selects a window that still holds the event.
+     */
     public static String offset(final long nanos) {
-        return String.format(Locale.ROOT, "%+.3fs", nanos / 1_000_000_000.0);
+        final long millis = Math.floorDiv(nanos, 1_000_000L);
+        final long abs = Math.abs(millis);
+        return String.format(Locale.ROOT, "%c%d.%03ds", millis < 0 ? '-' : '+', abs / 1_000, abs % 1_000);
     }
 
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss.SSS'Z'", Locale.ROOT)

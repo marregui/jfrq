@@ -197,7 +197,7 @@ class HtmlTest {
         assertTrue(html.contains("<h2>Stalls, longest first"), html);
         assertTrue(html.contains("<h2>Unexplained gaps, longest first"), html);
         assertTrue(html.indexOf("dev.app.A.b") < html.indexOf("Unexplained gaps"), html);
-        assertTrue(html.contains("0 jdk.SocketWrite events in 2.00 s"), html);
+        assertTrue(html.contains("0 jdk.SocketWrite events in the recording (2.00 s)"), html);
     }
 
     @Test

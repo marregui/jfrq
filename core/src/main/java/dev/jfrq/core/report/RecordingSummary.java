@@ -445,6 +445,22 @@ public final class RecordingSummary {
         }
     }
 
+    /**
+     * The part of the recording {@code --from}/{@code --to} chose, as both renderers print it:
+     * {@code +30.000s 15:15:08.631Z to +60.000s 15:15:38.631Z, 30.0 s of 2m22s}, in offsets
+     * that paste back into the options.
+     */
+    public static String window(final RecordingInfo info) {
+        return Durations.at(info.startNanos(), info.originNanos()) + " to " + Durations.at(info.endNanos(),
+                info.originNanos()) + ", " + Durations.format(info.span().duration()) + " of "
+                + Durations.format(info.fileSpan().duration());
+    }
+
+    /** Where an absence was looked for: {@code in the window} under {@code --from}/{@code --to}. */
+    public static String scope(final RecordingInfo info) {
+        return "in " + info.spanName();
+    }
+
     /** What a creator is, in the words both renderers print above them. */
     public static final String CREATOR_RULE = "the innermost frame outside the JDK in the stack of the thread that "
             + "started it";
@@ -453,9 +469,10 @@ public final class RecordingSummary {
      * {@code 2155 starts of 2155 threads from +5.200s 11:37:19.748Z to +1056.0s ...}, as both
      * renderers print it; says so when there were none.
      */
-    public static String startsLine(final Starts s, final long recordingStart) {
+    public static String startsLine(final Starts s, final RecordingInfo info) {
+        final long recordingStart = info.originNanos();
         if (s.starts() == 0) {
-            return "no jdk.ThreadStart of a thread matching " + s.glob() + " in the recording";
+            return "no jdk.ThreadStart of a thread matching " + s.glob() + " " + scope(info);
         }
         return s.starts() + (s.starts() == 1 ? " start" : " starts") + " of " + s.threads()
                 + (s.threads() == 1 ? " thread" : " threads") + ", from " + Durations.at(s.firstNanos(), recordingStart)

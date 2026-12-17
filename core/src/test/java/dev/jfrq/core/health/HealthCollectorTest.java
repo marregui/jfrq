@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongPredicate;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordingFile;
@@ -25,17 +27,22 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.jfrq.core.coll.LongList;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport.ClassRow;
 import dev.jfrq.core.health.HealthReport.Finding;
 import dev.jfrq.core.health.HealthReport.Series;
 import dev.jfrq.core.health.HealthReport.SiteRow;
+import dev.jfrq.core.jfr.Events;
 import dev.jfrq.core.jfr.JfrFixtures;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
+import dev.jfrq.core.jfr.Window;
+import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.report.Html;
 import dev.jfrq.core.report.Json;
 import dev.jfrq.core.report.JsonParser;
+import dev.jfrq.core.util.Durations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -323,6 +330,49 @@ class HealthCollectorTest {
         assertTrue(gc.collections().getOrDefault(HealthReport.CONCURRENT_CYCLE, 0L) > 0, gc.collections().toString());
         assertEquals(gc.count() - gc.collections().get(HealthReport.CONCURRENT_CYCLE),
                 gc.causes().values().stream().mapToLong(Long::longValue).sum());
+    }
+
+    /// A pause is over its target as a whole: a 100 µs window inside a phase pause longer than a
+    /// 1 ms target counts the collection over it and quotes that pause whole, never the part of it
+    /// inside the window.
+    @Test
+    void aPauseOverTheTargetIsComparedAndQuotedWholeInAWindow() throws Exception {
+        final Path file = dir.resolve("target.jfr");
+        final Process p = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(),
+                "-Xms48m", "-Xmx48m", "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=1",
+                "-XX:StartFlightRecording=filename=" + file + ",settings=default", "-Xlog:disable",
+                "-Xlog:all=error:stderr", "-cp", System.getProperty("java.class.path"), Squeeze.class.getName(), "1500")
+                .redirectErrorStream(true).redirectOutput(dir.resolve("target.log").toFile()).start();
+        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the JVM finished");
+        assertEquals(0, p.exitValue(), () -> read(dir.resolve("target.log")));
+
+        final long targetNanos = 1_000_000L;
+        final List<RecordedEvent> events = RecordingFile.readAllEvents(file);
+        final RecordedEvent phase = events.stream()
+                .filter(e -> e.getEventType().getName().equals("jdk.GCPhasePause")
+                        && e.getDuration().toNanos() > 2 * targetNanos)
+                .findFirst().orElseThrow(() -> new AssertionError("no phase pause over 2 ms"));
+        final long fromNanos = Events.startNanos(phase) + phase.getDuration().toNanos() / 2;
+        final long toNanos = fromNanos + 100_000L;
+        // The phase pauses that reach into the window, each whole.
+        long expectedNanos = 0;
+        for (final RecordedEvent e : events) {
+            final long startNanos = Events.startNanos(e);
+            if (e.getEventType().getName().equals("jdk.GCPhasePause") && startNanos < toNanos
+                    && startNanos + e.getDuration().toNanos() > fromNanos) {
+                expectedNanos = Math.max(expectedNanos, e.getDuration().toNanos());
+            }
+        }
+        assertTrue(expectedNanos > targetNanos, "a phase pause over the target holds the window");
+
+        final HealthCollector health = new HealthCollector();
+        JfrReader.read(file, new Window(Window.bound(Instant.ofEpochSecond(0, fromNanos).toString()),
+                Window.bound(Instant.ofEpochSecond(0, toNanos).toString())), health);
+        final HealthReport r = health.report();
+        final Finding over = r.findings().stream().filter(f -> f.kind() == Finding.Kind.PAUSE_OVER_TARGET)
+                .findFirst().orElseThrow(() -> new AssertionError(r.findings().toString()));
+        assertTrue(over.text().contains("the longest " + Durations.format(expectedNanos)), over.text());
+        assertTrue(r.gc().longestPauseNanos() <= 100_000L, r.gc().toString());
     }
 
     /**
@@ -619,4 +669,179 @@ class HealthCollectorTest {
         return report.findings().stream().filter(f -> f.kind() == kind).findFirst()
                 .orElseThrow(() -> new AssertionError(kind + " not in " + report.findings()));
     }
+
+    /// A collection's pauses come as one figure: a whole file counts its sum; a window counts the
+    /// part of the collection's own `jdk.GCPhasePause`s inside it, none inside being zero, so a
+    /// 1 ms window inside an 8.78 ms pause is not 878 % paused and one between a concurrent
+    /// cycle's pauses is not paused at all; a collection made while the phases were not recorded
+    /// counts at most its overlap with the window, whatever a later chunk's setting says.
+    @Test
+    void aWindowCountsOnlyThePausesInsideIt() {
+        final long ms = 1_000_000L;
+        // Young [1, 10) id 1; young [20, 21) id 2; concurrent cycle [30, 60) id 3, paused twice;
+        // young [45, 46) id 4 during the cycle.
+        final LongList pauses = longs(ms, 10 * ms, 8_780_000L, 8_780_000L, 1,
+                20 * ms, 21 * ms, ms / 2, ms / 2, 2,
+                30 * ms, 60 * ms, 2 * ms, ms, 3,
+                45 * ms, 46 * ms, 800_000L, 800_000L, 4);
+        final LongList phases = longs(1_100_000L, 9_880_000L, 1, 20 * ms, 20 * ms + ms / 2, 2,
+                31 * ms, 32 * ms, 3, 50 * ms, 51 * ms, 3, 45_100_000L, 45_900_000L, 4);
+        final LongPredicate always = _ -> true;
+        final LongPredicate never = _ -> false;
+        assertEquals(12_080_000L, HealthCollector.pausedIn(pauses, phases, null, always, false));
+        assertEquals(8_780_000L, HealthCollector.pausedIn(pauses, phases, null, never, true));
+        // Window edges: the part of the pause inside.
+        final Interval inside = new Interval(4 * ms, 5 * ms);
+        assertEquals(ms, HealthCollector.pausedIn(pauses, phases, inside, always, false));
+        assertEquals(ms, HealthCollector.pausedIn(pauses, phases, inside, always, true));
+        assertEquals(0L, HealthCollector.pausedIn(pauses, phases, new Interval(11 * ms, 19 * ms), always, false));
+        // Between a concurrent cycle's pauses: not paused with the phases, the overlap without.
+        final Interval between = new Interval(40 * ms, 41 * ms);
+        assertEquals(0L, HealthCollector.pausedIn(pauses, phases, between, always, false));
+        assertEquals(ms, HealthCollector.pausedIn(pauses, phases, between, never, false));
+        // A young collection inside the cycle counts its own phases, not the cycle's as well.
+        assertEquals(800_000L, HealthCollector.pausedIn(pauses, phases, new Interval(45 * ms, 46 * ms), always,
+                false));
+        // The phases were enabled from 20 ms on: the first collection has none recorded, and
+        // counts its overlap (6 ms of [4, 21)), the second its phase.
+        final LongList laterPhases = longs(20 * ms, 20 * ms + ms / 2, 2);
+        assertEquals(6 * ms + ms / 2, HealthCollector.pausedIn(pauses, laterPhases, new Interval(4 * ms, 21 * ms),
+                t -> t >= 20 * ms, false));
+        assertEquals(ms / 2, HealthCollector.pausedIn(pauses, laterPhases, new Interval(4 * ms, 21 * ms),
+                always, false));
+        // Phases in the window show themselves recorded, though the file carries no setting.
+        assertEquals(ms, HealthCollector.pausedIn(pauses, phases, inside, never, false));
+        // A file joined from two JVMs numbers both JVMs' collections from the same ids: a phase
+        // pause is its collection's only when it also starts within it.
+        final LongList joined = longs(ms, 10 * ms, 4 * ms, 4 * ms, 1, 100 * ms, 110 * ms, 4 * ms, 4 * ms, 1);
+        final LongList joinedPhases = longs(2 * ms, 6 * ms, 1);
+        assertEquals(4 * ms, HealthCollector.pausedIn(joined, joinedPhases, new Interval(0, 200 * ms), always, false));
+        assertEquals(8 * ms, HealthCollector.pausedIn(joined, joinedPhases, new Interval(0, 200 * ms), t -> t < 50 * ms,
+                false));
+        // The phase is the second collection's, though the first has its id: with the phases not
+        // recorded before 50 ms, the first counts its overlap and the second its phase.
+        final LongList laterJoinedPhases = longs(102 * ms, 106 * ms, 1);
+        assertEquals(8 * ms, HealthCollector.pausedIn(joined, laterJoinedPhases, new Interval(0, 200 * ms),
+                t -> t >= 50 * ms, false));
+        // A collection with no GC id takes no phase pause, and none without an id is anyone's.
+        final LongList noId = longs(ms, 10 * ms, 4 * ms, 4 * ms, Nulls.LONG_NULL);
+        assertEquals(4 * ms, HealthCollector.pausedIn(noId, longs(2 * ms, 6 * ms, Nulls.LONG_NULL),
+                new Interval(0, 20 * ms), always, false));
+    }
+
+    /// The pause-target finding under a window counts only pauses that reach into it, whole: a
+    /// collection's own phase pause there, nothing for a collection whose phases were recorded and
+    /// none is there, and the collection's longest for one recorded without phases.
+    @Test
+    void aPauseOverTheTargetCountsInAWindowOnlyWhenItReachesIntoIt() {
+        final long ms = 1_000_000L;
+        // A concurrent cycle [30, 60) paused at [31, 33) and [50, 53); a young collection [45, 46).
+        final LongList pauses = longs(30 * ms, 60 * ms, 5 * ms, 3 * ms, 3, 45 * ms, 46 * ms, ms / 2, ms / 2, 4);
+        final LongList phases = longs(31 * ms, 33 * ms, 3, 50 * ms, 53 * ms, 3, 45 * ms, 45 * ms + ms / 2, 4);
+        final LongPredicate always = _ -> true;
+        final Interval between = new Interval(40 * ms, 41 * ms);
+        assertEquals(0, HealthCollector.overTarget(pauses, HealthCollector.phaseShares(pauses, phases, between),
+                always, ms).size());
+        assertEquals(List.of(3 * ms, 30 * ms), toList(HealthCollector.overTarget(pauses,
+                HealthCollector.phaseShares(pauses, phases, between), _ -> false, ms)));
+        // A window inside the second pause: that pause, whole, at its own start.
+        final Interval inPause = new Interval(51 * ms, 51 * ms + 100_000L);
+        assertEquals(List.of(3 * ms, 50 * ms), toList(HealthCollector.overTarget(pauses,
+                HealthCollector.phaseShares(pauses, phases, inPause), always, ms)));
+        assertEquals(List.of(2 * ms, 31 * ms), toList(HealthCollector.overTarget(pauses,
+                HealthCollector.phaseShares(pauses, phases, new Interval(32 * ms, 34 * ms)), always, ms)));
+        // A whole file: each collection's longest.
+        assertEquals(List.of(3 * ms, 30 * ms), toList(HealthCollector.overTarget(pauses, null, always, ms)));
+    }
+
+    /// Phase pauses tell a collection's pause time only when every one was written: enabled at the
+    /// collection's start, with no threshold then to drop the short ones; both can change between chunks.
+    @Test
+    void phasesCountOnlyWhenEnabledThenWithNoThreshold() {
+        final Map<String, List<RecordingInfo.Setting>> history = Map.of("jdk.GCPhasePause", List.of(
+                new RecordingInfo.Setting(100, "enabled", "true"), new RecordingInfo.Setting(100, "threshold", "5 ms"),
+                new RecordingInfo.Setting(300, "threshold", "0 ns")));
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 400), 2, Map.of(),
+                Map.of("jdk.GCPhasePause", Map.of("enabled", "true", "threshold", "0 ns")), Set.of(), List.of(),
+                new Interval(0, 400), history);
+        final LongPredicate timed = HealthCollector.phaseTimed(info);
+        assertFalse(timed.test(50));
+        // The file's last threshold is 0, but the one in force at 150 dropped pauses under 5 ms.
+        assertFalse(timed.test(150));
+        assertTrue(timed.test(350));
+    }
+
+    /// A real recording whose first chunk was made with `jdk.GCPhasePause` off and the next with it
+    /// on: a window over the first chunk's collection counts the collection's own figure, bounded
+    /// by the window, and one over the second chunk's collection counts its phase pauses.
+    @Test
+    void aWindowReadsWhetherPhasesWereRecordedFromTheChunkItIsIn() throws Exception {
+        final Path file = dir.resolve("phases-later.jfr");
+        try (final Recording r = new Recording()) {
+            r.enable("jdk.ActiveSetting");
+            r.enable("jdk.GarbageCollection");
+            r.enable("jdk.GCConfiguration");
+            r.start();
+            System.gc();
+            r.dump(dir.resolve("phases-later-1.jfr"));
+            r.enable("jdk.GCPhasePause").withThreshold(Duration.ZERO);
+            System.gc();
+            r.dump(dir.resolve("phases-later-2.jfr"));
+            r.stop();
+            r.dump(file);
+        }
+        final List<RecordedEvent> events = RecordingFile.readAllEvents(file);
+        final List<RecordedEvent> gcs = events.stream()
+                .filter(e -> e.getEventType().getName().equals("jdk.GarbageCollection")).toList();
+        final Set<Long> phased = new HashSet<>();
+        long firstPhaseNanos = Long.MAX_VALUE;
+        for (final RecordedEvent e : events) {
+            if (e.getEventType().getName().equals("jdk.GCPhasePause")) {
+                phased.add(e.getLong("gcId"));
+                firstPhaseNanos = Math.min(firstPhaseNanos, Events.startNanos(e));
+            }
+        }
+        final long phasesFromNanos = firstPhaseNanos;
+        final RecordedEvent without = gcs.stream().filter(e -> Events.startNanos(e) < phasesFromNanos)
+                .reduce((a, b) -> b).orElseThrow(() -> new AssertionError("no collection before the phases " + gcs));
+        final RecordedEvent with = gcs.stream().filter(e -> phased.contains(e.getLong("gcId"))).findFirst()
+                .orElseThrow(() -> new AssertionError("no collection with phases " + gcs));
+        assertFalse(phased.contains(without.getLong("gcId")));
+
+        assertEquals(without.getDuration("sumOfPauses").toNanos(), pausedOver(file, without));
+        long phaseNanos = 0;
+        for (final RecordedEvent e : events) {
+            if (e.getEventType().getName().equals("jdk.GCPhasePause") && e.getLong("gcId") == with.getLong("gcId")) {
+                phaseNanos += e.getDuration().toNanos();
+            }
+        }
+        assertEquals(phaseNanos, pausedOver(file, with));
+    }
+
+    /// The pause time health reports for a window that is exactly `collection`.
+    private static long pausedOver(final Path file, final RecordedEvent collection) throws IOException {
+        final long fromNanos = Events.startNanos(collection);
+        final long toNanos = Events.endNanos(collection) + 1;
+        final HealthCollector health = new HealthCollector();
+        JfrReader.read(file, new Window(Window.bound(Instant.ofEpochSecond(0, fromNanos).toString()),
+                Window.bound(Instant.ofEpochSecond(0, toNanos).toString())), health);
+        return health.report().gc().pauseNanos();
+    }
+
+    private static List<Long> toList(final LongList values) {
+        final List<Long> out = new ArrayList<>(values.size());
+        for (int i = 0; i < values.size(); i++) {
+            out.add(values.getQuick(i));
+        }
+        return out;
+    }
+
+    private static LongList longs(final long... values) {
+        final LongList out = new LongList(values.length);
+        for (final long v : values) {
+            out.add(v);
+        }
+        return out;
+    }
+
 }

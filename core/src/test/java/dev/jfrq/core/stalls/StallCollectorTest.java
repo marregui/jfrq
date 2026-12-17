@@ -303,7 +303,7 @@ class StallCollectorTest {
         }
         for (final Stall s : report.stalls()) {
             if (s.interval().end() == report.info().span().end()
-                    && s.detail().contains("runs to the thread's last moment in the recording")
+                    && s.detail().contains("runs to the thread's last moment in the span read")
                     && s.duration() >= 400_000_000L) {
                 return true;
             }

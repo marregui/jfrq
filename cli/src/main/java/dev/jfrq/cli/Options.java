@@ -21,6 +21,11 @@ import java.util.Set;
 final class Options {
 
     static final Option TOP = new Option("top", "N", "rows per table (default 15)");
+    static final Option FROM = new Option("from", "TIME", "answer for the recording from TIME on: +D after its start, "
+            + "-D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses "
+            + "the edge counts for its part inside");
+    static final Option TO = new Option("to", "TIME", "answer for the recording up to TIME, not included; the same "
+            + "forms as --from");
     static final Option HTML = new Option("html", "FILE",
             "also write a self-contained HTML report (never over a recording read)");
     static final Option JSON = new Option("json", null, "print the answer as one JSON document instead of text: stable "
@@ -51,7 +56,7 @@ final class Options {
     /** Every command takes these, after its own. */
     static final List<Use> COMMON = List.of(
             use(TOP, "rows per table (default 15); a table cut short says how many rows it has"),
-            use(HTML), use(JSON), use(TIMING), use(HELP), use(VERSION));
+            use(FROM), use(TO), use(HTML), use(JSON), use(TIMING), use(HELP), use(VERSION));
 
     /** 0.2.1 spellings that 0.3 renamed: the usage error names the new one rather than "unknown option". */
     static final Map<String, String> MOVED = Map.of(
