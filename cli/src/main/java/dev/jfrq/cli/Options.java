@@ -147,9 +147,9 @@ final class Options {
                     use(BUCKET, BUCKET.meaning() + "; each stalled thread's stalled time per bucket"),
                     use(IDLE, "comma-separated regexes that mean \"idle\", each matching a whole 'pkg.Class.method' "
                             + "(so no commas inside one); replaces the defaults (JDK selectors, Netty transports, "
-                            + "park, Object.wait). A sleep, wait or park under a frame you name is idle too. 'none' "
-                            + "also turns off the split of workers waiting for their own queue and of timer loops "
-                            + "waiting out their own timeout"),
+                            + "park, Object.wait). A sleep, wait or park under a frame you name is idle too. Workers "
+                            + "waiting for their own queue (thread pools, the AWT event thread) and timer loops "
+                            + "waiting out their own timeout stay apart whatever you name; 'none' turns that off too"),
                     use(APP, "name a busy thread's culprit by the innermost frame under one of these "
                             + "comma-separated prefixes, as alloc's --app does, instead of the innermost frame "
                             + "outside the JDK, which on a framework-heavy program is always the framework's"),
