@@ -171,7 +171,8 @@ public final class Smoke {
                 {"procs", file, "--sites", "2"}, {"locks", file, "--app", "Workload", "--sites", "2"},
                 {"locks", file, "--lines"}, {"health", file, "--app", "Workload", "--lines"},
                 {"waits", file, "--bucket", "1s"}, {"locks", file, "--bucket", "auto"},
-                {"stalls", file, "--thread", "event-loop-*", "--bucket", "500ms"}, {"hot", file}}) {
+                {"stalls", file, "--thread", "event-loop-*", "--bucket", "500ms"}, {"hot", file},
+                {"hot", file, "--native"}}) {
             final Run text = run(JFRQ, question);
             expect(text, 0);
             final String[] withJson = new String[question.length + 1];
@@ -192,6 +193,9 @@ public final class Smoke {
         final Map<String, Object> hot = json(run(JFRQ, "hot", file, "--json"), "hot --json");
         check(!list(hot, "families").isEmpty() && map(list(hot, "families").getFirst()).containsKey("series"),
                 name + ": hot --json gives each family its series");
+        final Map<String, Object> inNative = json(run(JFRQ, "hot", file, "--native", "--json"), "hot --native --json");
+        check("jdk.NativeMethodSample".equals(inNative.get("event")),
+                name + ": hot --native counts jdk.NativeMethodSample");
     }
 
     // ---------------------------------------------------------------------------- plumbing

@@ -32,7 +32,8 @@ import dev.jfrq.core.util.Listing;
 
 /**
  * Where the CPU went: {@code jdk.ExecutionSample} by thread family, by the frame a {@link SiteKey}
- * names in each sampled stack and the frame below it, by leaf method, and over time.
+ * names in each sampled stack and the frame below it, by leaf method, and over time; or, given
+ * {@code jdk.NativeMethodSample} ({@code --native}), where threads sat in native code, by the same rows.
  *
  * <p>Each sample is counted against its stack, per family; the key and the frames below it are
  * resolved once per distinct stack in {@link #finish}, not per sample, because a recording
@@ -44,15 +45,14 @@ import dev.jfrq.core.util.Listing;
  * thread {@code --thread} leaves out is decided once, and its samples are not counted anywhere.
  *
  * <p>Only threads running Java code are in {@code jdk.ExecutionSample}; a thread in native code
- * is in {@code jdk.NativeMethodSample}, which says where it is, not that it uses CPU, so it is
- * not read ({@code docs/design/hot.md}).
+ * is in {@code jdk.NativeMethodSample}, which says where it is, not that it uses CPU. One collector
+ * reads one of the two, never both, so a count is never a sum of CPU and of time in native code;
+ * the leaf of a native sample is its native method frame ({@code docs/design/hot.md}).
  */
 public final class HotCollector implements JfrReader.Sink {
 
-    public static final String EXECUTION_SAMPLE = EventKinds.nameOf(EventKinds.EXECUTION_SAMPLE);
-
-    private static final Set<String> TYPES = Set.of(EXECUTION_SAMPLE);
-
+    private final int sampleKind;
+    private final Set<String> types;
     private final Predicate<String> threads;
     private final SiteKey key;
     private final long bucketNanos;
@@ -66,12 +66,20 @@ public final class HotCollector implements JfrReader.Sink {
      * @param threads     which threads' samples count, by name ({@code --thread})
      * @param key         which frame of a sampled stack names its site: the innermost non-JDK
      *                    frame, or the innermost under {@code --app}'s prefixes
+     * @param sampleKind  the samples read: {@link EventKinds#EXECUTION_SAMPLE}, or
+     *                    {@link EventKinds#NATIVE_METHOD_SAMPLE} for {@code --native}
      * @param bucketNanos the timeline's resolution, positive, or {@link Series#AUTO}
      */
-    public HotCollector(final Predicate<String> threads, final SiteKey key, final long bucketNanos) {
+    public HotCollector(final Predicate<String> threads, final SiteKey key, final int sampleKind,
+            final long bucketNanos) {
+        if (sampleKind != EventKinds.EXECUTION_SAMPLE && sampleKind != EventKinds.NATIVE_METHOD_SAMPLE) {
+            throw new IllegalArgumentException("not a sample kind [sampleKind=" + sampleKind + "]");
+        }
         if (bucketNanos < 0) {
             throw new IllegalArgumentException("bucket must be positive or AUTO [bucketNanos=" + bucketNanos + "]");
         }
+        this.sampleKind = sampleKind;
+        this.types = Set.of(EventKinds.nameOf(sampleKind));
         this.threads = threads;
         this.key = key;
         this.bucketNanos = bucketNanos;
@@ -84,7 +92,7 @@ public final class HotCollector implements JfrReader.Sink {
 
     @Override
     public Set<String> eventTypes() {
-        return TYPES;
+        return types;
     }
 
     @Override
@@ -94,7 +102,7 @@ public final class HotCollector implements JfrReader.Sink {
 
     @Override
     public void accept(@Transient final RecordedEvent e, final int kind) {
-        if (kind != EventKinds.EXECUTION_SAMPLE) {
+        if (kind != sampleKind) {
             return;
         }
         final ThreadRef thread = interner.thread(e);
@@ -158,7 +166,8 @@ public final class HotCollector implements JfrReader.Sink {
         }
         groups.sort(Comparator.comparingLong(HotReport.Group::samples).reversed()
                 .thenComparing(HotReport.Group::name));
-        report = new HotReport(info, total, key.description(), all.build(), List.copyOf(groups), Count.ranked(leaves));
+        report = new HotReport(info, EventKinds.nameOf(sampleKind), total, key.description(), all.build(),
+                List.copyOf(groups), Count.ranked(leaves));
     }
 
     private HotReport.Group group(final String glob, final Family family, final Map<String, List<ThreadRef>> members,

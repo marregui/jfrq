@@ -10,6 +10,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import dev.jfrq.core.jfr.EventKinds;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interval;
@@ -21,6 +22,7 @@ import dev.jfrq.core.util.Count;
 import dev.jfrq.core.util.Glob;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -29,6 +31,7 @@ class HotCollectorTest {
 
     private static final long SECOND = 1_000_000_000L;
     private static final long T0 = 1_000 * SECOND;
+    private static final int JAVA = EventKinds.EXECUTION_SAMPLE;
 
     /** Innermost first, each {@code "pkg.Class.method"}. */
     private static Stack stack(final String... frames) {
@@ -53,7 +56,7 @@ class HotCollectorTest {
     /// Pool threads fold into one family, and a container site is split by the first non-JDK code below it.
     @Test
     void poolThreadsAreOneFamilyAndAContainerIsSplitByTheCodeItDispatchedTo() {
-        final HotCollector c = new HotCollector(Glob.any(), SiteKey.inPackages(List.of("com.app")), 60 * SECOND);
+        final HotCollector c = new HotCollector(Glob.any(), SiteKey.inPackages(List.of("com.app")), JAVA, 60 * SECOND);
         final ThreadRef edt = new ThreadRef(1, "AWT-EventQueue-0");
         final ThreadRef w1 = new ThreadRef(2, "pool-1-thread-1");
         final ThreadRef w2 = new ThreadRef(3, "pool-1-thread-2");
@@ -107,7 +110,7 @@ class HotCollectorTest {
     /// Without `--app` the site is the culprit frame; a stack with no frames is a row of its own.
     @Test
     void withoutAppTheSiteIsTheInnermostFrameOutsideTheJdkAndAnEmptyStackIsNamedSo() {
-        final HotCollector c = new HotCollector(Glob.any(), SiteKey.culpritMethod(), SECOND);
+        final HotCollector c = new HotCollector(Glob.any(), SiteKey.culpritMethod(), JAVA, SECOND);
         final ThreadRef t = new ThreadRef(1, "main");
         c.sample(t, T0, stack("java.util.HashMap.get", "org.lib.Cache.get", "com.app.Main.main"));
         c.sample(t, T0, Stack.EMPTY);
@@ -124,7 +127,7 @@ class HotCollectorTest {
     /// the window's buckets; `auto` picks its width from the window.
     @Test
     void aBucketThatWouldMakeTooManyIsWidenedAndNoSamplesIsAnEmptyReport() {
-        final HotCollector c = new HotCollector(Glob.any(), SiteKey.culpritMethod(), 1);
+        final HotCollector c = new HotCollector(Glob.any(), SiteKey.culpritMethod(), JAVA, 1);
         final ThreadRef t = new ThreadRef(1, "main");
         c.sample(t, T0, stack("com.app.Main.main"));
         // Past the window's end: counted in the last bucket, so the buckets add up to the samples.
@@ -134,7 +137,7 @@ class HotCollectorTest {
         final Series main = r.groups().getFirst().timeline();
         assertEquals(List.of(1L, 1L), List.of(main.value(0), main.value(main.size() - 1)));
 
-        final HotReport none = finish(new HotCollector(Glob.any(), SiteKey.culpritMethod(), SECOND));
+        final HotReport none = finish(new HotCollector(Glob.any(), SiteKey.culpritMethod(), JAVA, SECOND));
         assertEquals(0, none.samples());
         assertEquals(600, none.buckets());
         assertEquals(0, none.timeline().sum());
@@ -142,7 +145,7 @@ class HotCollectorTest {
 
         // Widened to a multiple of the bucket asked for: 7 s over 10,000 s would be 1,429 buckets;
         // 14 s is the smallest multiple within 1,000. The buckets start at the window's start.
-        final HotCollector wide = new HotCollector(Glob.any(), SiteKey.culpritMethod(), 7 * SECOND);
+        final HotCollector wide = new HotCollector(Glob.any(), SiteKey.culpritMethod(), JAVA, 7 * SECOND);
         wide.sample(t, T0 + 3 * SECOND, stack("com.app.Main.main"));
         wide.sample(t, T0 + 9_999 * SECOND, stack("com.app.Main.main"));
         wide.finish(new RecordingInfo(Path.of("t.jfr"), new Interval(T0, T0 + 10_000 * SECOND), 1, Map.of(),
@@ -153,18 +156,21 @@ class HotCollectorTest {
         assertEquals(2, widened.samples());
         assertEquals(0, none.share(0));
 
-        final HotReport auto = finish(new HotCollector(Glob.any(), SiteKey.culpritMethod(), Series.AUTO));
+        final HotReport auto = finish(new HotCollector(Glob.any(), SiteKey.culpritMethod(), JAVA, Series.AUTO));
         // 600 s over 24 is 25 s, rounded up to 30 s: 20 buckets.
         assertEquals(30 * SECOND, auto.bucketNanos());
         assertEquals(20, auto.buckets());
-        assertThrows(IllegalArgumentException.class, () -> new HotCollector(Glob.any(), SiteKey.culpritMethod(), -1));
+        assertThrows(IllegalArgumentException.class,
+                () -> new HotCollector(Glob.any(), SiteKey.culpritMethod(), JAVA, -1));
+        assertThrows(IllegalArgumentException.class,
+                () -> new HotCollector(Glob.any(), SiteKey.culpritMethod(), EventKinds.THREAD_PARK, SECOND));
         assertThrows(IllegalStateException.class,
-                () -> new HotCollector(Glob.any(), SiteKey.culpritMethod(), SECOND).report());
+                () -> new HotCollector(Glob.any(), SiteKey.culpritMethod(), JAVA, SECOND).report());
     }
 
     /// Two probe pools and a single thread, sampled 2, 3 and 1 times.
     private static HotReport probes(final Glob threads) {
-        final HotCollector c = new HotCollector(threads, SiteKey.culpritMethod(), 60 * SECOND);
+        final HotCollector c = new HotCollector(threads, SiteKey.culpritMethod(), JAVA, 60 * SECOND);
         final ThreadRef p1 = new ThreadRef(1, "probe-1-thread-1");
         final ThreadRef p2 = new ThreadRef(2, "probe-2-thread-1");
         final ThreadRef main = new ThreadRef(3, "main");
@@ -208,7 +214,7 @@ class HotCollectorTest {
     /// A family's glob that also selects another family's thread says so, naming that family as printed.
     @Test
     void aGlobThatAlsoMatchesAnotherFamilyNamesIt() {
-        final HotCollector c = new HotCollector(Glob.any(), SiteKey.culpritMethod(), SECOND);
+        final HotCollector c = new HotCollector(Glob.any(), SiteKey.culpritMethod(), JAVA, SECOND);
         c.sample(new ThreadRef(1, "worker-1"), T0, stack("com.app.Worker.run"));
         c.sample(new ThreadRef(2, "worker-2"), T0, stack("com.app.Worker.run"));
         c.sample(new ThreadRef(3, "worker-main"), T0, stack("com.app.Worker.run"));
@@ -222,7 +228,7 @@ class HotCollectorTest {
     /// With lines, a frame that has one is named `method:line`; a native frame, which has none, keeps its name.
     @Test
     void withLinesAFrameWithALineIsNamedByItAndANativeFrameIsNot() {
-        final HotCollector c = new HotCollector(Glob.any(), SiteKey.culpritMethod().withLines(), SECOND);
+        final HotCollector c = new HotCollector(Glob.any(), SiteKey.culpritMethod().withLines(), JAVA, SECOND);
         final Stack read = new Stack(List.of(new Frame("java.io.FileInputStream", "readBytes", -1, true),
                 new Frame("com.app.Loader", "load", 42, false)), false);
         c.sample(new ThreadRef(1, "main"), T0, read);
@@ -231,5 +237,29 @@ class HotCollectorTest {
         assertEquals("com.app.Loader.load:42", site.frame());
         assertEquals(List.of(new Count("java.io.FileInputStream.readBytes", 1)), site.next());
         assertEquals(List.of(new Count("java.io.FileInputStream.readBytes", 1)), r.leaves());
+    }
+
+    /// A collector reads the one sample type it was given and says which; the native one's header
+    /// and empty message say it is not CPU and name the setting that records it.
+    @Test
+    void aCollectorReadsOneSampleTypeAndTheReportSaysWhich() {
+        final HotCollector java = new HotCollector(Glob.any(), SiteKey.culpritMethod(), JAVA, SECOND);
+        assertEquals(Set.of("jdk.ExecutionSample"), java.eventTypes());
+        final HotReport javaReport = finish(java);
+        assertEquals("jdk.ExecutionSample", javaReport.event());
+        assertFalse(javaReport.isNative());
+        assertEquals("of threads running Java code", javaReport.samplesAre());
+
+        final HotCollector inNative = new HotCollector(Glob.any(), SiteKey.culpritMethod(),
+                EventKinds.NATIVE_METHOD_SAMPLE, SECOND);
+        assertEquals(Set.of("jdk.NativeMethodSample"), inNative.eventTypes());
+        final HotReport nativeReport = finish(inNative);
+        assertEquals("jdk.NativeMethodSample", nativeReport.event());
+        assertTrue(nativeReport.isNative());
+        assertEquals("native samples (where threads sat in native code; not CPU)", nativeReport.samplesAre());
+        assertTrue(nativeReport.noSamples()
+                .contains("jdk.NativeMethodSample#enabled=true,jdk.NativeMethodSample#period=20ms"),
+                nativeReport.noSamples());
+        assertTrue(javaReport.noSamples().startsWith("No execution samples."), javaReport.noSamples());
     }
 }

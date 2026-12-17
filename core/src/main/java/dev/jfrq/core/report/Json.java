@@ -649,10 +649,12 @@ public final class Json {
 
     /**
      * {@code jfrq hot}: the families, each with its sites and the frames below them, the leaf
-     * methods and each listed family's timeline, every list cut to {@code top}.
+     * methods and each listed family's timeline, every list cut to {@code top}; {@code event} names
+     * the samples counted, {@code jdk.NativeMethodSample} under {@code --native}.
      */
     public static String hot(final HotReport r, final int top, final String version) {
         final Writer w = envelope("hot", version, r.info());
+        w.name("event").value(r.event());
         w.name("samples").value(r.samples());
         w.name("siteKey").value(r.siteKey());
         w.name("bucketNanos").value(r.bucketNanos());
