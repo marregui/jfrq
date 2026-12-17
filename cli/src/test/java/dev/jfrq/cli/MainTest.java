@@ -1003,12 +1003,36 @@ class MainTest {
             assertEquals(500_000_000L, count(map(object(t), "series"), "bucketNanos"), t.toString());
         }
 
+        final RecordedEvent monitorWait = RecordingFile.readAllEvents(recording).stream()
+                .filter(e -> e.getEventType().getName().equals("jdk.JavaMonitorWait"))
+                .filter(e -> Flusher.class.getName().equals(e.getClass("monitorClass").getName()))
+                .findFirst().orElseThrow();
+        final Duration clipped = Duration.ofMillis(8);
+        assertTrue(monitorWait.getDuration().compareTo(clipped) >= 0);
         final Path html = dir.resolve("waits-bucket.html");
-        final Run text = run("waits", file, "--bucket", "1s", "--html", html.toString());
+        final Run text = run("waits", file, "--thread", "waits-cli", "--class", "*Flusher", "--bucket", "5ms",
+                "--from", monitorWait.getStartTime().toString(),
+                "--to", monitorWait.getStartTime().plus(clipped).toString(), "--html", html.toString());
         assertEquals(0, text.status(), text.err());
-        assertTrue(text.out().contains("\nTIMELINE (wait time per 1.00 s from the window's start, UTC)"), text.out());
-        assertTrue(Files.readString(html).contains("Timeline (wait time per 1.00 s from the window"),
-                Files.readString(html));
+        final String heading = "wait time per 5.00 ms from the window's start, UTC";
+        final String textHeading = "\nTIMELINE (" + heading + ")\n";
+        final int textAt = text.out().indexOf(textHeading);
+        assertTrue(textAt >= 0, text.out());
+        final List<String> rows = text.out().substring(textAt + textHeading.length()).lines()
+                .map(String::strip).filter(s -> s.startsWith("+")).toList();
+        assertEquals(2, rows.size(), text.out());
+        assertTrue(rows.getFirst().endsWith("  5.00 ms"), rows.toString());
+        assertTrue(rows.getLast().matches(".*\\(partial\\) +3\\.00 ms"), rows.toString());
+
+        final String page = Files.readString(html);
+        final int htmlAt = page.indexOf("<h2>Timeline (" + heading + ")</h2>");
+        assertTrue(htmlAt >= 0, page);
+        final int tableEnd = page.indexOf("</table>", htmlAt);
+        assertTrue(tableEnd > htmlAt, page);
+        final Matcher cells = Pattern.compile("<td class=\"n\">([^<]+)</td>")
+                .matcher(page.substring(htmlAt, tableEnd));
+        assertEquals(List.of("5.00 ms", "3.00 ms"), cells.results().map(c -> c.group(1)).toList());
+        assertTrue(page.substring(htmlAt, tableEnd).contains("(partial)</td>"), page);
     }
 
     /// `--bucket` takes a positive duration with a unit, or `auto`, on every command that draws a timeline; the
