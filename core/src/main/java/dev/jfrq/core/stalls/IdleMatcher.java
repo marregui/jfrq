@@ -45,7 +45,8 @@ public final class IdleMatcher {
      * used to tell the two apart. {@code ForkJoinPool.managedBlock} is not one either: on
      * JDK 25 it is under every {@code CompletableFuture.get}/{@code join} and every untimed
      * {@code Condition.await}, which is a caller waiting for a result as often as a worker
-     * waiting for work.
+     * waiting for work. {@code EventQueue.getNextEvent} is the AWT event thread's own wait for
+     * its next event: a Swing or AWT program in the background parks there for minutes.
      */
     public static final List<String> WORK_WAIT_PATTERNS = List.of(
             "java\\.util\\.concurrent\\.ThreadPoolExecutor\\.getTask",
@@ -53,7 +54,8 @@ public final class IdleMatcher {
             "java\\.util\\.concurrent\\.ScheduledThreadPoolExecutor\\$DelayedWorkQueue\\.take",
             "java\\.util\\.concurrent\\.DelayScheduler\\.loop",
             "io\\.netty\\.util\\.concurrent\\.SingleThreadEventExecutor\\.takeTask",
-            "ch\\.qos\\.logback\\.core\\.AsyncAppenderBase\\$Worker\\.run");
+            "ch\\.qos\\.logback\\.core\\.AsyncAppenderBase\\$Worker\\.run",
+            "java\\.awt\\.EventQueue\\.getNextEvent");
 
     public static final List<String> DEFAULT_PATTERNS = List.of(
             "sun\\.nio\\.ch\\.(KQueue|EPoll|WEPoll|Poll|DevPoll)\\w*\\.(poll|wait|epollWait|kevent)\\w*",
