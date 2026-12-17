@@ -13,10 +13,13 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.ThreadRef;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RecordingInfoTest {
 
@@ -50,5 +53,31 @@ class RecordingInfoTest {
         assertEquals(threads, info.threads());
         assertEquals(7L, info.count("jdk.Types7"));
         assertEquals("7 ms", info.setting("jdk.Type7", "threshold").orElseThrow());
+    }
+
+    /// A setting can change between chunks: whether a type was enabled, and its threshold, are asked at
+    /// an instant and answered by the last value written at or before it, in time order whatever order
+    /// it came in.
+    @Test
+    void enabledIsAnsweredAtAnInstantFromTheSettingInForceThen() {
+        final Map<String, List<RecordingInfo.Setting>> history = Map.of("jdk.GCPhasePause",
+                List.of(new RecordingInfo.Setting(300, "enabled", "false"),
+                        new RecordingInfo.Setting(100, "enabled", "false"),
+                        new RecordingInfo.Setting(200, "threshold", "5 ms"),
+                        new RecordingInfo.Setting(200, "enabled", "true"),
+                        new RecordingInfo.Setting(350, "threshold", "0 ns")));
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 400), 3, Map.of(),
+                Map.of("jdk.GCPhasePause", Map.of("enabled", "false")), Set.of(), List.of(), new Interval(0, 400),
+                history);
+        assertFalse(info.isEnabledAt("jdk.GCPhasePause", 50));
+        assertFalse(info.isEnabledAt("jdk.GCPhasePause", 150));
+        assertTrue(info.isEnabledAt("jdk.GCPhasePause", 200));
+        assertTrue(info.isEnabledAt("jdk.GCPhasePause", 299));
+        assertFalse(info.isEnabledAt("jdk.GCPhasePause", 300));
+        assertFalse(info.isEnabledAt("jdk.ThreadStart", 250));
+        // A threshold is read the same way, and is unknown before the first one written.
+        assertEquals(Nulls.LONG_NULL, info.thresholdNanosAt("jdk.GCPhasePause", 150));
+        assertEquals(5_000_000L, info.thresholdNanosAt("jdk.GCPhasePause", 300));
+        assertEquals(0L, info.thresholdNanosAt("jdk.GCPhasePause", 350));
     }
 }

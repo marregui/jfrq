@@ -75,9 +75,7 @@ public final class Json {
         w.name("reports").array();
         for (final HealthReport r : reports) {
             w.object();
-            w.name("recording").object();
-            recordingFields(w, r.info());
-            w.end();
+            recording(w, r.info());
             healthFields(w, r, top);
             w.end();
         }
@@ -110,10 +108,10 @@ public final class Json {
             w.name("count").value(f.count());
             w.name("first").value(f.firstNanos() == Nulls.LONG_NULL ? null : iso(f.firstNanos()));
             w.name("firstOffsetNanos").value(f.firstNanos() == Nulls.LONG_NULL ? Nulls.LONG_NULL
-                    : f.firstNanos() - r.info().startNanos());
+                    : f.firstNanos() - r.info().originNanos());
             w.name("last").value(f.lastNanos() == Nulls.LONG_NULL ? null : iso(f.lastNanos()));
             w.name("lastOffsetNanos").value(f.lastNanos() == Nulls.LONG_NULL ? Nulls.LONG_NULL
-                    : f.lastNanos() - r.info().startNanos());
+                    : f.lastNanos() - r.info().originNanos());
             w.name("text").value(f.text());
             w.end();
         }
@@ -185,10 +183,10 @@ public final class Json {
             w.name("share").value(c.share());
             w.name("perSecond").value(c.share() * t.rate());
             w.name("first").value(iso(c.firstNanos()));
-            w.name("firstOffsetNanos").value(c.firstNanos() - r.info().startNanos());
-            w.name("medianOffsetNanos").value(c.medianNanos() - r.info().startNanos());
+            w.name("firstOffsetNanos").value(c.firstNanos() - r.info().originNanos());
+            w.name("medianOffsetNanos").value(c.medianNanos() - r.info().originNanos());
             w.name("last").value(iso(c.lastNanos()));
-            w.name("lastOffsetNanos").value(c.lastNanos() - r.info().startNanos());
+            w.name("lastOffsetNanos").value(c.lastNanos() - r.info().originNanos());
             w.name("message").value(c.message());
             w.end();
         }
@@ -291,16 +289,16 @@ public final class Json {
         w.name("starts").value(s.starts());
         w.name("attached").value(s.attached());
         w.name("first").value(s.starts() == 0 ? null : iso(s.firstNanos()));
-        w.name("firstOffsetNanos").value(s.starts() == 0 ? Nulls.LONG_NULL : s.firstNanos() - info.startNanos());
+        w.name("firstOffsetNanos").value(s.starts() == 0 ? Nulls.LONG_NULL : s.firstNanos() - info.originNanos());
         w.name("last").value(s.starts() == 0 ? null : iso(s.lastNanos()));
-        w.name("lastOffsetNanos").value(s.starts() == 0 ? Nulls.LONG_NULL : s.lastNanos() - info.startNanos());
+        w.name("lastOffsetNanos").value(s.starts() == 0 ? Nulls.LONG_NULL : s.lastNanos() - info.originNanos());
         w.name("peaks").array();
         for (final RecordingSummary.Peak p : List.of(s.burst(), s.second())) {
             w.object();
             w.name("windowNanos").value(p.windowNanos());
             w.name("count").value(p.count());
             w.name("start").value(p.count() == 0 ? null : iso(p.startNanos()));
-            w.name("offsetNanos").value(p.count() == 0 ? Nulls.LONG_NULL : p.startNanos() - info.startNanos());
+            w.name("offsetNanos").value(p.count() == 0 ? Nulls.LONG_NULL : p.startNanos() - info.originNanos());
             w.end();
         }
         w.end();
@@ -816,9 +814,7 @@ public final class Json {
     public static String allocDiff(final AllocationDiff d, final int top, final SiteKey key, final String version) {
         final Writer w = envelope("alloc", version, d.current().info());
         w.name("baseline").object();
-        w.name("recording").object();
-        recordingFields(w, d.baseline().info());
-        w.end();
+        recording(w, d.baseline().info());
         estimate(w, d.baseline());
         w.end();
         w.name("current").object();
@@ -886,21 +882,32 @@ public final class Json {
         w.name("version").value(version);
         w.name("schema").value(SCHEMA);
         w.name("command").value(command);
-        w.name("recording").object();
-        recordingFields(w, info);
-        w.end();
+        recording(w, info);
         return w;
     }
 
-    private static void recordingFields(final Writer w, final RecordingInfo info) {
+    /**
+     * {@code recording}, the file's span whatever the window, and {@code window}, the part the
+     * answer covers: the file's span again without {@code --from}/{@code --to}.
+     */
+    private static void recording(final Writer w, final RecordingInfo info) {
+        w.name("recording").object();
         w.name("file").value(info.file().getFileName().toString());
         // Two runs' recordings often share a name; a --baseline document tells them apart by this.
         w.name("path").value(info.file().toString());
-        w.name("start").value(iso(info.startNanos()));
-        w.name("end").value(iso(info.endNanos()));
-        w.name("durationNanos").value(info.span().duration());
+        w.name("start").value(iso(info.fileSpan().start()));
+        w.name("end").value(iso(info.fileSpan().end()));
+        w.name("durationNanos").value(info.fileSpan().duration());
         w.name("chunks").value(info.chunks());
         w.name("warnings").strings(info.warnings());
+        w.end();
+        w.name("window").object();
+        w.name("start").value(iso(info.startNanos()));
+        w.name("startOffsetNanos").value(info.startNanos() - info.originNanos());
+        w.name("end").value(iso(info.endNanos()));
+        w.name("endOffsetNanos").value(info.endNanos() - info.originNanos());
+        w.name("durationNanos").value(info.span().duration());
+        w.end();
     }
 
     private static void thread(final Writer w, final ThreadRef t) {
@@ -911,7 +918,7 @@ public final class Json {
 
     private static void instant(final Writer w, final long nanos, final RecordingInfo info) {
         w.name("start").value(iso(nanos));
-        w.name("offsetNanos").value(nanos - info.startNanos());
+        w.name("offsetNanos").value(nanos - info.originNanos());
     }
 
     private static void stack(final Writer w, final Stack stack) {

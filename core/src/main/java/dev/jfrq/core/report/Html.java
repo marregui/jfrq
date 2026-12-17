@@ -4,6 +4,7 @@
 package dev.jfrq.core.report;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -132,9 +133,9 @@ public final class Html {
             p.h2(listedGaps.size() < gaps.size()
                     ? "Unexplained gaps, longest first (" + listedGaps.size() + " of " + gaps.size() + ")"
                     : "Unexplained gaps, longest first");
-            p.kv("No evidence", "no blocking event and too few samples to say what the thread was doing. This "
-                    + "recording holds " + report.info().eventCounts().getOrDefault("jdk.SocketWrite", 0L)
-                    + " jdk.SocketWrite events in " + Durations.format(report.info().duration())
+            p.kv("No evidence", "no blocking event and too few samples to say what the thread was doing. There are "
+                    + report.info().eventCounts().getOrDefault("jdk.SocketWrite", 0L) + " jdk.SocketWrite events "
+                    + RecordingSummary.scope(report.info()) + " (" + Durations.format(report.info().duration()) + ")"
                     + ": some HTTP stacks produce none, so a response being written is invisible here.");
             stallTable(p, report, listedGaps);
         }
@@ -156,7 +157,7 @@ public final class Html {
             p.h2("JVM-wide pauses ≥ gap");
             p.tableStart("At", "Duration", "Kind", "Detail");
             for (final Pause pause : report.pauses()) {
-                p.row(Durations.at(pause.interval().start(), report.info().startNanos()),
+                p.row(Durations.at(pause.interval().start(), report.info().originNanos()),
                         Durations.format(pause.duration()), pause.kind().label(), pause.detail());
             }
             p.tableEnd();
@@ -170,7 +171,7 @@ public final class Html {
         int n = 1;
         for (final Stall s : stalls) {
             final int row = n++;
-            p.row(row, s.thread().name(), Durations.at(s.start(), report.info().startNanos()),
+            p.row(row, s.thread().name(), Durations.at(s.start(), report.info().originNanos()),
                     Durations.format(s.duration()), s.verdict(), s.detail(), s.evidence().name().toLowerCase(Locale.ROOT));
             if (!s.meanwhile().isEmpty()) {
                 final StringBuilder seen = new StringBuilder(Meanwhile.LABEL).append(':');
@@ -220,7 +221,7 @@ public final class Html {
                     .append("\"></i>").append(v.name()).append("</span> ");
         }
         legend.append("</p>");
-        return timeline(span, labels, rows) + legend;
+        return timeline(span, report.info().originNanos(), labels, rows) + legend;
     }
 
     public static String locks(final ContentionReport report, final int top, final boolean bySite) {
@@ -317,7 +318,7 @@ public final class Html {
                         chain.append(' ').append(w.heldBy());
                     }
                 }
-                p.row(Durations.at(c.head().start(), report.info().startNanos()), chain.toString());
+                p.row(Durations.at(c.head().start(), report.info().originNanos()), chain.toString());
             }
             p.tableEnd();
         }
@@ -325,7 +326,7 @@ public final class Html {
         p.h2("Longest waits");
         p.tableStart("At", "Duration", "Waiter", "Lock", "Held by");
         for (final Wait w : report.longest(top)) {
-            p.row(Durations.at(w.start(), report.info().startNanos()), Durations.format(w.duration()),
+            p.row(Durations.at(w.start(), report.info().originNanos()), Durations.format(w.duration()),
                     w.waiter().name(), w.lock().pretty(), w.heldBy());
             if (!w.stack().isEmpty()) {
                 p.stackRow(5, w.stack());
@@ -384,7 +385,7 @@ public final class Html {
         threadColours.forEach((name, colour) -> legend.append("<span class=\"key\"><i style=\"background:").append(colour)
                 .append("\"></i>").append(escape(name)).append("</span> "));
         legend.append("</p>");
-        return timeline(span, labels, rows) + legend;
+        return timeline(span, report.info().originNanos(), labels, rows) + legend;
     }
 
     /** {@code jfrq hot}: the same tables as the text, cut to the same limits; {@code sites} per family. */
@@ -535,6 +536,8 @@ public final class Html {
                     + (report.totalBytes() > 0
                     ? String.format(Locale.ROOT, ", %.1f%% of the estimate above", report.countedCoverage() * 100)
                     : ""));
+        } else if (report.isCounterOutsideWindow()) {
+            p.kv("JVM counters", AllocationReport.NO_COUNTER_IN_WINDOW);
         }
         if (report.samples() == 0) {
             if (report.events() == 0) {
@@ -624,7 +627,7 @@ public final class Html {
         final HealthReport.Gc gc = r.gc();
         p.h2("GC");
         if (gc.count() == 0) {
-            p.kv("Collections", "no jdk.GarbageCollection events in the recording");
+            p.kv("Collections", "no jdk.GarbageCollection events " + RecordingSummary.scope(r.info()));
         } else {
             p.kv("Collections", gc.count() + " (" + HealthReport.counts(gc.collections()) + "); " + gc.oldCycles()
                     + " old-generation cycles");
@@ -642,7 +645,7 @@ public final class Html {
         }
         p.h2("Trends (floor: the lowest value in the first and in the last third of the window)");
         if (r.trends().isEmpty()) {
-            p.kv("None", HealthReport.NO_TRENDS);
+            p.kv("None", HealthReport.NO_TRENDS + " " + RecordingSummary.scope(r.info()));
         } else {
             p.tableStart("Series", "Start", "End", "Min", "Max", "Mean", "Floor, first third", "Floor, last third");
             for (final HealthReport.Series s : r.trends()) {
@@ -690,7 +693,7 @@ public final class Html {
             for (final HealthReport.ClassRow c : t.byClass().subList(0, Math.min(top, t.byClass().size()))) {
                 p.row(ClassNames.pretty(c.className()), c.samples(), pct(c.share()),
                         Double.isNaN(rate) ? "" : String.format(Locale.ROOT, "~%.1f", c.share() * rate),
-                        HealthReport.when(c, r.info().startNanos()), c.message() == null ? "" : c.message());
+                        HealthReport.when(c, r.info().originNanos()), c.message() == null ? "" : c.message());
             }
             p.tableEnd();
             p.para("By site: " + HealthReport.SITE_RULE);
@@ -722,6 +725,9 @@ public final class Html {
             final HealthReport r = reports.get(i);
             p.h2(labels.get(i));
             p.kv("Recording", r.info().file().toString());
+            if (r.info().isWindowed()) {
+                p.kv("Window", RecordingSummary.window(r.info()));
+            }
             p.warnings(r.info().warnings());
             p.warnings(r.warnings());
             if (r.findings().isEmpty()) {
@@ -795,9 +801,9 @@ public final class Html {
         }
         if (starts != null) {
             p.h2("Starts of " + starts.glob());
-            p.kv("Starts", RecordingSummary.startsLine(starts, info.startNanos()));
+            p.kv("Starts", RecordingSummary.startsLine(starts, info));
             if (starts.starts() > 0) {
-                p.kv("Busiest", RecordingSummary.peaksLine(starts, info.startNanos()));
+                p.kv("Busiest", RecordingSummary.peaksLine(starts, info.originNanos()));
                 p.para("Created by: " + RecordingSummary.CREATOR_RULE);
                 p.tableStart("Site", "Starts", "Share", "Started from");
                 for (final RecordingSummary.Creator c : starts.creators()) {
@@ -821,15 +827,22 @@ public final class Html {
         }
     }
 
+    /** {@code , window +1.000s ... } under {@code --from}/{@code --to}, else nothing. */
+    private static String window(final RecordingInfo info) {
+        return info.isWindowed() ? ", window " + RecordingSummary.window(info) : "";
+    }
+
     public static String allocDiff(final AllocationDiff diff, final int top, final int sites, final SiteKey key) {
         final Page p = new Page("jfrq alloc diff", diff.current().info());
-        p.kv("Baseline", diff.baseline().info().file().toString() + " (" + Bytes.rate(diff.baseline().rate()) + ")");
+        p.kv("Baseline", diff.baseline().info().file().toString() + " (" + Bytes.rate(diff.baseline().rate()) + ")"
+                + window(diff.baseline().info()));
         final List<String> baselineWarnings = new ArrayList<>();
         for (final String w : diff.baseline().info().warnings()) {
             baselineWarnings.add("baseline: " + w);
         }
         p.warnings(baselineWarnings);
-        p.kv("Current", diff.current().info().file().toString() + " (" + Bytes.rate(diff.current().rate()) + ")");
+        p.kv("Current", diff.current().info().file().toString() + " (" + Bytes.rate(diff.current().rate()) + ")"
+                + window(diff.current().info()));
         p.warnings(diff.warnings());
         p.kv("Change", Bytes.signedRate(diff.total().delta()) + " (" + ratio(diff.total().ratio()) + ")");
         p.para("Rates are bytes/second so recordings of different length compare. The sample counts are the "
@@ -935,7 +948,9 @@ public final class Html {
     private record Box(Interval interval, String colour, String title) {
     }
 
-    private static String timeline(final Interval span, final List<String> labels, final List<List<Box>> rows) {
+    /** The axis reads in offsets from {@code originNanos}, the recording's start, as every offset jfrq prints. */
+    private static String timeline(final Interval span, final long originNanos, final List<String> labels,
+            final List<List<Box>> rows) {
         final double scale = span.duration() <= 0 ? 0 : (double) TIMELINE_WIDTH / span.duration();
         final int height = rows.size() * ROW_HEIGHT + 20;
         final StringBuilder svg = new StringBuilder();
@@ -958,7 +973,7 @@ public final class Html {
         final int axisY = rows.size() * ROW_HEIGHT + 12;
         for (int t = 0; t <= 10; t++) {
             final double x = LABEL_WIDTH + t * (TIMELINE_WIDTH / 10.0);
-            final long nanos = (long) (span.duration() * (t / 10.0));
+            final long nanos = span.start() - originNanos + (long) (span.duration() * (t / 10.0));
             svg.append("<text x=\"").append(fmt(x)).append("\" y=\"").append(axisY).append("\" class=\"axis\">")
                     .append(Durations.offset(nanos)).append("</text>\n");
         }
@@ -1006,7 +1021,11 @@ public final class Html {
         Page(final String title, final RecordingInfo info) {
             this(title, info.file().getFileName().toString());
             kv("Recording", info.file().toString());
-            kv("Span", Durations.format(info.duration()) + " from " + info.start());
+            kv("Span", Durations.format(info.fileSpan().duration()) + " from "
+                    + Instant.ofEpochSecond(0, info.originNanos()));
+            if (info.isWindowed()) {
+                kv("Window", RecordingSummary.window(info));
+            }
             warnings(info.warnings());
         }
 

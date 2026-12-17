@@ -47,8 +47,8 @@ public record WaitReport(RecordingInfo info, String siteKey, long totalNanos, lo
 
     /** What text and HTML say of the {@link #clipped} waits; only printed when there are any. */
     public String clippedNote() {
-        return clipped + (clipped == 1 ? " wait" : " waits") + " began before the recording or outlived it; only the "
-                + "part inside it is counted";
+        return clipped + (clipped == 1 ? " wait" : " waits") + " began before " + info.spanName()
+                + " or outlived it; only the part inside it is counted";
     }
 
     /** The event a wait came from; JSON names it by the constant's name. */

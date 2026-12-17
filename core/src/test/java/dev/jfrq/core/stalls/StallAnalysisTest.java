@@ -795,7 +795,7 @@ class StallAnalysisTest {
         final Stall s = r.stalls().getFirst();
         assertEquals(Verdict.UNEXPLAINED, s.verdict());
         assertEquals(new Interval(990 * MS, 10_000 * MS), s.interval());
-        assertTrue(s.detail().contains("runs to the thread's last moment in the recording"), s.detail());
+        assertTrue(s.detail().contains("runs to the thread's last moment in the span read"), s.detail());
         assertTrue(s.detail().contains("still in progress when the recording stopped"), s.detail());
 
         // The same stretch at the start of the recording.

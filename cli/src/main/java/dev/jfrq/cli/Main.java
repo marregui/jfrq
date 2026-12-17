@@ -38,6 +38,7 @@ import dev.jfrq.core.hot.HotCollector;
 import dev.jfrq.core.hot.HotReport;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
+import dev.jfrq.core.jfr.Window;
 import dev.jfrq.core.locks.ContentionCollector;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.procs.ProcessCollector;
@@ -87,6 +88,8 @@ public final class Main {
     private boolean timing;
     /** {@code --json}: the answer as one JSON document on standard output instead of text. */
     private boolean json;
+    /** {@code --from} and {@code --to}; the whole recording without them. */
+    private Window window = Window.WHOLE;
     private long phaseStart;
 
     Main(final PrintStream out, final PrintStream err) {
@@ -172,6 +175,7 @@ public final class Main {
                         + " is the file the dump is written to; the dump would replace it");
             }
         }
+        window(args, recording);
         resolve(argv[0], args, recordingPath(argv[0], args));
         // Unlike a recording given to run, this one is about to be written: over a baseline it
         // would replace the file it is compared with before either is read.
@@ -251,9 +255,11 @@ public final class Main {
             }
             timing = args.flag("timing");
             json = args.flag("json");
+            final Path recording = recordingPath(command, args);
+            window = window(args, recording);
             // Every option is resolved and checked before the recording is opened (G-9.4): a bad
             // --html target is found in a millisecond, not after the whole analysis.
-            final Question question = resolve(command, args, recordingPath(command, args));
+            final Question question = resolve(command, args, recording);
             existing(question.recording());
             phase(null);
             return switch (question) {
@@ -269,6 +275,9 @@ public final class Main {
         } catch (final Args.UsageException e) {
             line(err, "jfrq: " + e.getMessage());
             line(err, "Run 'jfrq --help' for usage.");
+            return 2;
+        } catch (final Window.Outside e) {
+            line(err, "jfrq: " + e.getMessage());
             return 2;
         } catch (final HtmlWriteException e) {
             line(err, "jfrq: cannot write HTML report " + e.target + ": " + describe(e.getCause()));
@@ -301,6 +310,34 @@ public final class Main {
                 .orElseThrow(() -> Args.unknownCommand(argv[1], Options.names(), MEANT));
         out.print(Options.usage(c, VERSION));
         return 0;
+    }
+
+    /**
+     * {@code --from} and {@code --to} as a window, before any file is read: a bound that is not one
+     * of the forms is a usage error naming its option, and so is a window that holds nothing of any
+     * file; one that misses only some files is found on reading each.
+     */
+    private static Window window(final Args args, final Path recording) {
+        final Window window = new Window(boundOrNull(args, "from"), boundOrNull(args, "to"));
+        // Found here, an empty or inverted window costs jfrq-live no dump and no cursor move.
+        if (window.missesEveryFile()) {
+            throw new Args.UsageException("--from and --to select nothing of any recording [from="
+                    + (window.fromOrNull() == null ? "(start)" : window.fromOrNull().text()) + ", to="
+                    + (window.toOrNull() == null ? "(end)" : window.toOrNull().text()) + ", file=" + recording + "]");
+        }
+        return window;
+    }
+
+    private static Window.Bound boundOrNull(final Args args, final String name) {
+        final Optional<String> text = args.option(name);
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            return Window.bound(text.orElseThrow());
+        } catch (final IllegalArgumentException e) {
+            throw new Args.UsageException("--" + name + " " + e.getMessage());
+        }
     }
 
     /** A question with every option resolved into a final value, before any file is read. */
@@ -409,7 +446,7 @@ public final class Main {
             return healthCompared(q);
         }
         final HealthCollector collector = new HealthCollector();
-        JfrReader.read(q.recording(), collector);
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         final HealthReport report = collector.report();
         out.print(json ? Json.health(report, q.top(), VERSION) : Text.health(report, q.top()));
@@ -427,7 +464,7 @@ public final class Main {
         for (int i = 0; i < files.size(); i++) {
             collectors.add(new HealthCollector());
         }
-        readAll(files, collectors);
+        readAll(files, window, collectors);
         phase("read");
         final List<HealthReport> reports = new ArrayList<>(files.size());
         for (final HealthCollector c : collectors) {
@@ -445,7 +482,7 @@ public final class Main {
 
     private int info(final Info q) throws IOException {
         final ThreadCensus census = new ThreadCensus();
-        final RecordingInfo info = JfrReader.read(q.recording(), census);
+        final RecordingInfo info = JfrReader.read(q.recording(), window, census);
         phase("read");
         final ThreadCensus.Result result = census.result();
         final RecordingSummary.Starts starts = q.threads() == null ? null
@@ -458,7 +495,7 @@ public final class Main {
 
     private int hot(final Hot q) throws IOException {
         final HotCollector collector = new HotCollector(q.key(), q.bucket());
-        JfrReader.read(q.recording(), collector);
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         final HotReport report = collector.report();
         out.print(json ? Json.hot(report, q.top(), VERSION) : Text.hot(report, q.top(), q.sites()));
@@ -469,7 +506,7 @@ public final class Main {
 
     private int procs(final Procs q) throws IOException {
         final ProcessCollector collector = new ProcessCollector(q.key());
-        JfrReader.read(q.recording(), collector);
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         final ProcessReport report = collector.report();
         out.print(json ? Json.procs(report, q.top(), VERSION) : Text.procs(report, q.top()));
@@ -480,7 +517,7 @@ public final class Main {
 
     private int waits(final Waits q) throws IOException {
         final WaitCollector collector = new WaitCollector(q.threads(), q.monitors(), q.key());
-        JfrReader.read(q.recording(), collector);
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         final WaitReport report = collector.report();
         out.print(json ? Json.waits(report, q.top(), VERSION) : Text.waits(report, q.top(), q.sites()));
@@ -493,14 +530,14 @@ public final class Main {
         final AllocationCollector current = new AllocationCollector();
         if (q.baseline() != null) {
             final AllocationCollector baseline = new AllocationCollector();
-            readBoth(q.recording(), current, q.baseline(), baseline);
+            readBoth(window, q.recording(), current, q.baseline(), baseline);
             phase("read");
             final AllocationDiff diff = new AllocationDiff(baseline.report(), current.report());
             out.print(json ? Json.allocDiff(diff, q.top(), q.key(), VERSION)
                     : Text.allocDiff(diff, q.top(), q.sites(), q.key()));
             html(q.html(), () -> Html.allocDiff(diff, q.top(), q.sites(), q.key()));
         } else {
-            JfrReader.read(q.recording(), current);
+            JfrReader.read(q.recording(), window, current);
             phase("read");
             final AllocationReport report = current.report();
             out.print(json ? Json.alloc(report, q.top(), q.key(), VERSION)
@@ -523,7 +560,7 @@ public final class Main {
         final Glob locks = q.locks();
         final ContentionCollector collector = new ContentionCollector(q.min(), q.threads(), q.workWaits(),
                 lock -> locks.test(lock.pretty()) || locks.test(lock.prettyClass()));
-        JfrReader.read(q.recording(), collector);
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         out.print(json ? Json.locks(collector.report(), q.top(), q.bySite(), VERSION)
                 : Text.locks(collector.report(), q.top(), q.bySite()));
@@ -597,7 +634,7 @@ public final class Main {
 
     private int stalls(final Stalls q) throws IOException {
         final StallCollector collector = new StallCollector(q.threads(), q.idle(), q.workWaits(), q.gap(), q.culprit());
-        JfrReader.read(q.recording(), collector);
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         out.print(json ? Json.stalls(collector.report(), q.top(), VERSION) : Text.stalls(collector.report(), q.top()));
         html(q.html(), () -> Html.stalls(collector.report(), q.top()));
@@ -610,21 +647,24 @@ public final class Main {
      * per file, so a diff otherwise costs two sequential passes. A failure names its file; when
      * both fail the second is suppressed into the first, and an {@link Error} stays an error.
      */
-    static void readBoth(final Path a, final JfrReader.Sink sinkA, final Path b, final JfrReader.Sink sinkB) throws IOException {
-        readAll(List.of(a, b), List.of(sinkA, sinkB));
+    static void readBoth(final Window window, final Path a, final JfrReader.Sink sinkA, final Path b,
+            final JfrReader.Sink sinkB) throws IOException {
+        readAll(List.of(a, b), window, List.of(sinkA, sinkB));
     }
 
     /**
-     * Reads recordings concurrently, one per virtual thread, each into its own sink. A failure
+     * Reads recordings concurrently, one per virtual thread, each into its own sink and each in
+     * {@code window} resolved against its own span ({@code +30s} is 30 s into each). A failure
      * names its file; later failures are suppressed into the first, and an {@link Error} stays an error.
      */
-    static void readAll(final List<Path> files, final List<? extends JfrReader.Sink> sinks) throws IOException {
+    static void readAll(final List<Path> files, final Window window, final List<? extends JfrReader.Sink> sinks)
+            throws IOException {
         try (final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             final List<Future<RecordingInfo>> reads = new ArrayList<>(files.size());
             for (int i = 0; i < files.size(); i++) {
                 final Path file = files.get(i);
                 final JfrReader.Sink sink = sinks.get(i);
-                reads.add(executor.submit(() -> JfrReader.read(file, sink)));
+                reads.add(executor.submit(() -> JfrReader.read(file, window, sink)));
             }
             Throwable failure = null;
             for (int i = 0; i < files.size(); i++) {
@@ -651,6 +691,8 @@ public final class Main {
         } catch (final ExecutionException e) {
             failure = switch (e.getCause()) {
                 case final Error error -> error;
+                // Its message names the file; exit 2, as for one recording.
+                case final Window.Outside outside -> outside;
                 case final IOException io -> new IOException(file + ": " + describe(io), io);
                 default -> new IllegalStateException(file + ": " + e.getCause(), e.getCause());
             };
