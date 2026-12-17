@@ -615,14 +615,23 @@ public final class RecordingSummary {
                 entries.add(t.name());
             }
         } else {
+            // Grouped by the glob itself, as the families table is: folding to N would put
+            // pool-N-worker-3 and pool-1-worker-N in one entry no glob selects whole.
             final Map<String, List<String>> families = new LinkedHashMap<>();
             for (final ThreadRef t : threads) {
-                families.computeIfAbsent(family(t.name()), _ -> new ArrayList<>()).add(t.name());
+                families.computeIfAbsent(glob(t.name()), _ -> new ArrayList<>()).add(t.name());
             }
             for (final Map.Entry<String, List<String>> f : families.entrySet()) {
                 final List<String> members = f.getValue();
-                entries.add(members.size() == 1 ? members.getFirst()
-                        : glob(members.getFirst()) + " (" + members.size() + " threads)");
+                if (members.size() == 1) {
+                    entries.add(members.getFirst());
+                } else if (reachesAnother(f.getKey(), families)) {
+                    // pool-*-worker-N also selects pool-N-worker-N: the names, then, not a glob that
+                    // selects more threads than it counts.
+                    entries.addAll(members);
+                } else {
+                    entries.add(f.getKey() + " (" + members.size() + " threads)");
+                }
             }
         }
         final StringBuilder sb = new StringBuilder();
@@ -634,6 +643,21 @@ public final class RecordingSummary {
             sb.append(i > 0 ? ", " : "").append(entries.get(i));
         }
         return sb.toString();
+    }
+
+    /** Whether the glob {@code key} selects a thread of a group other than its own. */
+    private static boolean reachesAnother(final String key, final Map<String, List<String>> groups) {
+        final Glob glob = Glob.of(key);
+        for (final Map.Entry<String, List<String>> other : groups.entrySet()) {
+            if (!other.getKey().equals(key)) {
+                for (final String name : other.getValue()) {
+                    if (glob.test(name)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /**

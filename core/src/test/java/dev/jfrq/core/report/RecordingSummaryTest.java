@@ -159,6 +159,31 @@ class RecordingSummaryTest {
         assertEquals("alpha, beta, gamma, delta (+2 more)", RecordingSummary.threadNames(distinct, 4));
     }
 
+    /// A folded entry is a glob that selects every thread it counts: names with a literal `N`
+    /// where a pool has its number are their own entry, not folded in with the numbered ones
+    /// (issue #39, on the lock waiters' cell).
+    @Test
+    void aFoldedThreadEntrySelectsTheThreadsItCounts() {
+        final List<String> names = List.of("pool-N-worker-3", "pool-N-worker-4", "pool-N-worker-5", "pool-N-worker-6",
+                "pool-1-worker-N", "pool-2-worker-N");
+        final List<ThreadRef> threads = new ArrayList<>();
+        for (final String n : names) {
+            threads.add(new ThreadRef(threads.size(), n));
+        }
+        final String cell = RecordingSummary.threadNames(threads, 4);
+        assertEquals("pool-N-worker-* (4 threads), pool-*-worker-N (2 threads)", cell);
+        for (final String entry : cell.split(", ")) {
+            final Glob glob = Glob.of(entry.substring(0, entry.indexOf(" (")));
+            final int counted = Integer.parseInt(entry.substring(entry.indexOf(" (") + 2, entry.indexOf(" threads")));
+            assertEquals(counted, names.stream().filter(glob::test).count(), entry);
+        }
+        // With pool-N-worker-N, both globs would also select it: their threads are listed by name.
+        final List<ThreadRef> overlap = new ArrayList<>(threads);
+        overlap.add(new ThreadRef(overlap.size(), "pool-N-worker-N"));
+        assertEquals("pool-N-worker-3, pool-N-worker-4, pool-N-worker-5, pool-N-worker-6 (+3 more)",
+                RecordingSummary.threadNames(overlap, 4));
+    }
+
     @Test
     void settingsNameTheThresholdThenThePeriodThenTheThrottle() {
         final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(),

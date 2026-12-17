@@ -185,7 +185,9 @@ class OptionsTest {
     }
 
     /// The options table of a page: from its header row to the first line that is not a table row.
-    /// An indented row still renders in the table, so it is kept and the comparison sees it.
+    /// A line GFM renders in the table, indented, without its outer pipes or without any pipe, is
+    /// kept, so the comparison sees it: the table ends where GFM ends it, at a blank line or a line
+    /// that starts another block (a heading, a quote, a fence, a list item).
     static String optionsTable(final String page) {
         final int start = page.indexOf("| Option | What it does |\n");
         if (start < 0) {
@@ -193,7 +195,7 @@ class OptionsTest {
         }
         final StringBuilder sb = new StringBuilder();
         for (final String line : page.substring(start).split("\n", -1)) {
-            if (!line.stripLeading().startsWith("|")) {
+            if (line.isBlank() || line.strip().matches("(#|>|```|~~~|[-*+] |\\d+[.)] ).*")) {
                 break;
             }
             sb.append(line).append('\n');
@@ -210,5 +212,8 @@ class OptionsTest {
         assertFalse(full.equals(optionsTable(full.replace(min, ""))));
         assertFalse(full.equals(optionsTable(full + "| `--invented` | nothing |\n")));
         assertFalse(full.equals(optionsTable(full + " | `--invented` | nothing |\n")));
+        assertFalse(full.equals(optionsTable(full + "`--invented` | nothing\n")));
+        assertFalse(full.equals(optionsTable(full + "--invented\n")));
+        assertEquals(full, optionsTable(full + "## Examples | more\n"));
     }
 }
