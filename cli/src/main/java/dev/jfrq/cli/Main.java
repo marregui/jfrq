@@ -384,8 +384,12 @@ public final class Main {
             IdleMatcher workWaits, SiteKey culprit, long bucket, Path html) implements Question {
     }
 
-    /** {@code others} are the recordings after the first, compared with it; empty for one. */
-    private record Health(Path recording, List<Path> others, int top, SiteKey key, Path html) implements Question {
+    /**
+     * {@code others} are the recordings after the first, compared with it; empty for one.
+     * {@code throwables} names the classes whose creating paths are listed; {@code null} lists none.
+     */
+    private record Health(Path recording, List<Path> others, int top, int sites, Glob throwables, SiteKey key,
+            Path html) implements Question {
     }
 
     private static Question resolve(final String command, final Args args, final Path recording) throws IOException {
@@ -473,19 +477,28 @@ public final class Main {
                         + " is a recording being read; the report would replace it");
             }
         }
-        return new Health(recording, List.copyOf(others), args.top(), siteKey(args), html);
+        if (!others.isEmpty()) {
+            // The comparison table has one row per recording and no place for sites or paths.
+            for (final String option : List.of("throwable", "sites")) {
+                if (args.option(option).isPresent()) {
+                    throw new Args.UsageException("--" + option + " applies to one recording, not a comparison");
+                }
+            }
+        }
+        return new Health(recording, List.copyOf(others), args.top(), args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("throwable").orElse(null), siteKey(args), html);
     }
 
     private int health(final Health q) throws IOException {
         if (!q.others().isEmpty()) {
             return healthCompared(q);
         }
-        final HealthCollector collector = new HealthCollector(q.key());
+        final HealthCollector collector = new HealthCollector(q.key(), q.throwables());
         JfrReader.read(q.recording(), window, collector);
         phase("read");
         final HealthReport report = collector.report();
-        out.print(json ? Json.health(report, q.top(), VERSION) : Text.health(report, q.top()));
-        html(q.html(), () -> Html.health(report, q.top()));
+        out.print(json ? Json.health(report, q.top(), q.sites(), VERSION) : Text.health(report, q.top(), q.sites()));
+        html(q.html(), () -> Html.health(report, q.top(), q.sites()));
         phase("render");
         return 0;
     }
@@ -497,7 +510,7 @@ public final class Main {
         files.addAll(q.others());
         final List<HealthCollector> collectors = new ArrayList<>(files.size());
         for (int i = 0; i < files.size(); i++) {
-            collectors.add(new HealthCollector(q.key()));
+            collectors.add(new HealthCollector(q.key(), q.throwables()));
         }
         readAll(files, window, collectors);
         phase("read");
@@ -505,7 +518,7 @@ public final class Main {
         for (final HealthCollector c : collectors) {
             reports.add(c.report());
         }
-        out.print(json ? Json.healthCompared(reports, q.top(), VERSION) : Text.healthCompared(reports));
+        out.print(json ? Json.healthCompared(reports, q.top(), q.sites(), VERSION) : Text.healthCompared(reports));
         html(q.html(), () -> Html.healthCompared(reports));
         phase("render");
         return 0;

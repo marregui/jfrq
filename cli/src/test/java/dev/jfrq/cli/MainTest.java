@@ -326,6 +326,34 @@ class MainTest {
                 + "nested exception is: \n\tjava.net.SocketException: Host is down")));
     }
 
+    /// `health --sites` takes a positive count and `--throwable` at least one pattern; with both valid the
+    /// creating paths get a section of their own, and without `--throwable` there is none. Each refusal is
+    /// the option's own check, not an unknown option, and a comparison refuses both options.
+    @Test
+    void healthSitesAndThrowableAreCheckedAndListThePaths() throws IOException {
+        final Run zero = run("health", recording.toString(), "--sites", "0");
+        assertEquals(2, zero.status());
+        assertTrue(zero.err().contains("--sites must be positive"), zero.err());
+        final Run word = run("health", recording.toString(), "--sites", "two");
+        assertEquals(2, word.status());
+        assertTrue(word.err().contains("--sites is not a number: two"), word.err());
+        final Run empty = run("health", recording.toString(), "--throwable", " ,");
+        assertEquals(2, empty.status());
+        assertTrue(empty.err().contains("--throwable must name at least one pattern"), empty.err());
+        final Path other = Files.copy(recording, dir.resolve("compared-copy.jfr"));
+        for (final String[] option : List.of(new String[] {"--throwable", "java.*"}, new String[] {"--sites", "2"})) {
+            final Run compared = run("health", recording.toString(), other.toString(), option[0], option[1]);
+            assertEquals(2, compared.status(), compared.err());
+            assertTrue(compared.err().contains(option[0] + " applies to one recording, not a comparison"),
+                    compared.err());
+        }
+        final Run paths = run("health", recording.toString(), "--throwable", "java.*", "--sites", "2");
+        assertEquals(0, paths.status(), paths.err());
+        assertTrue(paths.out().contains("CREATING PATHS (java.*"), paths.out());
+        assertTrue(paths.out().contains("VM OPERATIONS"), paths.out());
+        assertFalse(run("health", recording.toString()).out().contains("CREATING PATHS"));
+    }
+
     @Test
     void usageErrorsExitWithTwo() {
         final Run unknown = run("frobnicate", "x.jfr");

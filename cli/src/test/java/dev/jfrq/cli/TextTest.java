@@ -36,6 +36,7 @@ import dev.jfrq.core.stalls.Stall;
 import dev.jfrq.core.stalls.StallReport;
 import dev.jfrq.core.stalls.Timeline.Pause;
 import dev.jfrq.core.stalls.Timeline.PauseKind;
+import dev.jfrq.core.util.Bytes;
 import dev.jfrq.core.util.Durations;
 import dev.jfrq.core.util.Glob;
 import dev.jfrq.core.waits.WaitReport;
@@ -685,12 +686,14 @@ class TextTest {
                 List.of(bytes(HealthReport.HEAP_AFTER_GC, 20e6, 400e6)), new HealthReport.Threads(7, 30),
                 new HealthReport.Throwables(500, 50 * S, 0, null, List.of(), List.of(), Map.of(),
                         HealthReport.SITE_RULE),
-                new ThreadCpu.Result(Map.of(), 0.086, 100, 10), nmt, List.of("the JVM's figure is wrong"));
+                new ThreadCpu.Result(Map.of(), 0.086, 100, 10), nmt, List.of("the JVM's figure is wrong"),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
     }
 
     @Test
     void healthSaysItsWarningsFirstAndItsNativeMemoryAndThreadCpu() {
-        final String text = Text.health(health("n1.jfr", 3, true), 2);
+        final String text = Text.health(health("n1.jfr", 3, true), 2, 4);
         final int warning = text.indexOf("WARNING    the JVM's figure is wrong\n");
         assertTrue(warning > 0 && warning < text.indexOf("\nFINDINGS"), text);
         assertTrue(text.contains("  Java threads used 8.6% of the JVM's CPUs"), text);
@@ -701,8 +704,8 @@ class TextTest {
         assertTrue(text.contains("the event was off in this recording. To record the throwables created, add "
                 + HealthReport.ENABLE_THROWS), text);
         // Without NMT there is no section at all.
-        assertFalse(Text.health(health("n1.jfr", 0, false), 2).contains("... 0 more"));
-        assertFalse(Text.health(health("n1.jfr", 0, false), 2).contains(HealthReport.ENABLE_THROWS));
+        assertFalse(Text.health(health("n1.jfr", 0, false), 2, 4).contains("... 0 more"));
+        assertFalse(Text.health(health("n1.jfr", 0, false), 2, 4).contains(HealthReport.ENABLE_THROWS));
     }
 
     /// A throttle in force in the first half of the recording only: the events are a sample there, and
@@ -719,9 +722,40 @@ class TextTest {
                 Nulls.LONG_NULL, Nulls.LONG_NULL), List.of(), new HealthReport.Threads(1, 1),
                 new HealthReport.Throwables(3, 1_000 * MS, 3, "100/s", List.of(), List.of(), Map.of(),
                         HealthReport.SITE_RULE),
-                ThreadCpu.Result.UNKNOWN, List.of(), List.of());
-        final String text = Text.health(r, 2);
+                ThreadCpu.Result.UNKNOWN, List.of(), List.of(),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
+        final String text = Text.health(r, 2, 4);
         assertTrue(text.contains("(throttled at 100/s from +0.000s, off from +0.500s: every one below"), text);
+    }
+
+    /// Humongous sites are headed by what they were judged against, in text and HTML as in JSON: the
+    /// threshold, the region it is half of, and the outside-TLAB events read; without a region size,
+    /// only the rule.
+    @Test
+    void humongousSitesNameTheirThresholdRegionAndEventsRead() {
+        final HealthReport.Humongous known = new HealthReport.Humongous(1L << 20, 3, List.of(
+                new HealthReport.AllocationSite("com.example.Big.make", 3L << 20, 2,
+                        new Stack(List.of(new Frame("com.example.Big", "make", 7, false)), false))));
+        assertEquals(HealthReport.OUTSIDE_TLAB_EVENT + ", more than " + Bytes.format(1L << 19) + ", half a "
+                + Bytes.format(1L << 20) + " G1 region, of 3 events read", known.basis());
+        assertEquals(HealthReport.OUTSIDE_TLAB_EVENT + ", more than half a G1 region, of 0 events read",
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()).basis());
+        final RecordingInfo info = new RecordingInfo(Path.of("h.jfr"), new Interval(0, S), 1, Map.of(), Map.of(),
+                Set.of(), List.of());
+        // Listed on their own, and under the finding that names them.
+        for (final List<HealthReport.Finding> findings : List.of(List.<HealthReport.Finding>of(),
+                List.of(new HealthReport.Finding(HealthReport.Finding.Kind.HUMONGOUS_ALLOCATION, 2, 0, 0, "big")))) {
+            final HealthReport r = new HealthReport(info, findings, new HealthReport.Gc(Map.of(), Map.of(), 0, 0, 0,
+                    12, Nulls.LONG_NULL, Nulls.LONG_NULL), List.of(), new HealthReport.Threads(1, 1),
+                    new HealthReport.Throwables(0, S, 0, null, List.of(), List.of(), Map.of(), HealthReport.SITE_RULE),
+                    ThreadCpu.Result.UNKNOWN, List.of(), List.of(), known, new HealthReport.VmOperations(0, List.of()),
+                    null, null);
+            final String text = Text.health(r, 2, 4);
+            assertTrue(text.contains("(" + known.basis() + ", the most bytes first)"), text);
+            final String html = Html.health(r, 2, 4);
+            assertTrue(html.contains(known.basis()), html);
+        }
     }
 
     @Test

@@ -66,7 +66,8 @@ public final class Fields {
     public static final int TYPE = TLAB_SIZE + 1;
     public static final int UNTIL = TYPE + 1;
     public static final int USER = UNTIL + 1;
-    public static final int WEIGHT = USER + 1;
+    public static final int VALUE = USER + 1;
+    public static final int WEIGHT = VALUE + 1;
     public static final int WHEN = WEIGHT + 1;
     public static final int COUNT = WHEN + 1;
 
@@ -124,6 +125,7 @@ public final class Fields {
         NAMES[TYPE] = "type";
         NAMES[UNTIL] = "until";
         NAMES[USER] = "user";
+        NAMES[VALUE] = "value";
         NAMES[WEIGHT] = "weight";
         NAMES[WHEN] = "when";
         assert COUNT <= Long.SIZE : COUNT;

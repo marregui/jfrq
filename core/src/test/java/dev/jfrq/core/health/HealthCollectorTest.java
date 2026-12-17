@@ -9,9 +9,11 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +47,7 @@ import dev.jfrq.core.report.Html;
 import dev.jfrq.core.report.Json;
 import dev.jfrq.core.report.JsonParser;
 import dev.jfrq.core.util.Durations;
+import dev.jfrq.core.util.Glob;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -142,6 +145,7 @@ class HealthCollectorTest {
         r.enable("jdk.ExceptionStatistics").with("period", "everyChunk");
         r.enable("jdk.JavaThreadStatistics").with("period", "everyChunk");
         r.enable("jdk.JavaExceptionThrow").withStackTrace().with("throttle", "off");
+        r.enable("jdk.ExecuteVMOperation").withThreshold(Duration.ZERO);
     }
 
     @Test
@@ -302,6 +306,294 @@ class HealthCollectorTest {
         assertTrue(app.endsWith("with its line number"), app);
     }
 
+    /// `--throwable` lists the paths that created the classes it names, by JVM name or as printed: every
+    /// `LeafException` was made in `makeTrouble`, so one path holds them all, named below the construction as
+    /// the site is, with its caller. Without the option no path is kept.
+    @Test
+    void theCreatingPathsOfTheNamedThrowablesAreListedBelowTheirConstruction() throws Exception {
+        final String test = HealthCollectorTest.class.getName();
+        final SiteKey app = SiteKey.inPackages(List.of(test));
+        for (final String glob : List.of("*$LeafException", LeafException.class.getName())) {
+            final HealthCollector health = new HealthCollector(app, Glob.of(glob));
+            JfrReader.read(file, health);
+            final HealthReport.ThrowablePaths paths = health.report().throwablePaths();
+            assertEquals(glob, paths.glob());
+            assertEquals(1, paths.classes().size(), paths.toString());
+            final HealthReport.ClassPaths leaf = paths.classes().getFirst();
+            assertEquals(LeafException.class.getName(), leaf.className());
+            assertEquals(THROWN, leaf.count());
+            assertEquals(1, leaf.paths().size(), leaf.toString());
+            final HealthReport.PathRow path = leaf.paths().getFirst();
+            assertTrue(path.site().startsWith(test + ".makeTrouble <- "), path.site());
+            assertEquals(THROWN, path.count());
+            assertEquals("makeTrouble", path.stack().frames().getFirst().method());
+        }
+        final HealthCollector none = new HealthCollector(app, Glob.of("*NoSuchException"));
+        JfrReader.read(file, none);
+        assertTrue(none.report().throwablePaths().classes().isEmpty());
+        assertNull(report.throwablePaths(), "no --throwable, no paths");
+    }
+
+    /// Two paths through the same site and caller that part further down are two rows, each named by the
+    /// first frame where it leaves the other.
+    @Test
+    void pathsThatShareTheirFirstFramesAreNamedWhereTheyPart() throws Exception {
+        final Path parted = JfrFixtures.record(dir, "parted",
+                r -> r.enable("jdk.JavaExceptionThrow").withStackTrace().with("throttle", "off"), () -> {
+                    assertNotNull(Parted.viaFirst());
+                    assertNotNull(Parted.viaSecond());
+                    assertNotNull(Parted.viaSecond());
+                });
+        final String test = HealthCollectorTest.class.getName();
+        final HealthCollector health = new HealthCollector(SiteKey.inPackages(List.of(test)),
+                Glob.of("*$PartedException"));
+        JfrReader.read(parted, health);
+        final List<HealthReport.PathRow> paths = health.report().throwablePaths().classes().getFirst().paths();
+        final String shared = Parted.class.getName() + ".make <- " + Parted.class.getName() + ".relay … <- "
+                + Parted.class.getName();
+        assertEquals(List.of(shared + ".viaSecond", shared + ".viaFirst"),
+                paths.stream().map(HealthReport.PathRow::site).toList());
+        assertEquals(List.of(2L, 1L), paths.stream().map(HealthReport.PathRow::count).toList());
+    }
+
+    /// The VM-operation rows count every `jdk.ExecuteVMOperation` event of the recording once; `--top`
+    /// cuts the rows the document lists, never the totals it gives beside them.
+    @Test
+    void theVmOperationRowsSumToTheRecordedOperationsAndTopCutsOnlyTheRows() throws Exception {
+        long recorded = 0;
+        for (final RecordedEvent e : RecordingFile.readAllEvents(file)) {
+            if (e.getEventType().getName().equals("jdk.ExecuteVMOperation")) {
+                recorded++;
+            }
+        }
+        assertTrue(recorded > 0, "System.gc() runs a VM operation");
+        final HealthReport.VmOperations ops = report.vmOperations();
+        assertEquals(recorded, ops.events());
+        assertEquals(recorded, ops.byOperation().stream().mapToLong(HealthReport.VmOperation::count).sum());
+        for (int i = 1; i < ops.byOperation().size(); i++) {
+            assertTrue(ops.byOperation().get(i - 1).totalNanos() >= ops.byOperation().get(i).totalNanos(),
+                    ops.toString());
+        }
+        final Map<String, Object> vm = map(JsonParser.object(Json.health(report, 1, 4, "test")), "vmOperations");
+        assertEquals(1, list(vm, "byOperation").size(), "--top 1");
+        assertEquals(recorded, vm.get("events"));
+        assertEquals((long) ops.byOperation().size(), vm.get("operationsFound"));
+        assertEquals(HealthReport.NO_HANDSHAKE, vm.get("note"));
+    }
+
+    /// One heap reading after each collection, matched by its id; a recording without `jdk.GCHeapSummary`
+    /// has none, and says so with `null` rather than an empty list.
+    @Test
+    void theHeapAfterEachCollectionIsReadAndNullWithoutTheSummaries() throws Exception {
+        final List<HealthReport.HeapAfterGc> after = report.heapAfterGc();
+        assertEquals(report.gc().count(), after.size());
+        for (final HealthReport.HeapAfterGc h : after) {
+            assertTrue(h.usedBytes() > 0, h.toString());
+        }
+        final List<Object> doc = list(JsonParser.object(Json.health(report, 1, 4, "test")), "heapAfterGc");
+        assertEquals(after.size(), doc.size());
+        assertEquals(after.getFirst().atNanos() - report.info().startNanos(),
+                object(doc.getFirst()).get("atOffsetNanos"));
+
+        final Path off = JfrFixtures.record(dir, "no-summary", r -> r.enable("jdk.GarbageCollection"), System::gc);
+        final HealthCollector health = new HealthCollector();
+        JfrReader.read(off, health);
+        final HealthReport r = health.report();
+        assertTrue(r.gc().count() > 0, r.gc().toString());
+        assertNull(r.heapAfterGc());
+        assertTrue(JsonParser.object(Json.health(r, 1, 4, "test")).containsKey("heapAfterGc"));
+        assertNull(JsonParser.object(Json.health(r, 1, 4, "test")).get("heapAfterGc"));
+    }
+
+    /// The fixture leaves `jdk.ObjectAllocationOutsideTLAB` off: no site is listed and the note names the
+    /// setting that records it.
+    @Test
+    void humongousSitesNameTheSettingWhenTheEventWasOff() {
+        assertTrue(report.isOutsideTlabOff());
+        assertTrue(report.humongous().sites().isEmpty());
+        assertTrue(report.humongousNote().contains(HealthReport.ENABLE_HUMONGOUS), report.humongousNote());
+    }
+
+    /// A G1 JVM with 1 MiB regions that allocates 2 MiB arrays in one known method, in a process of its own
+    /// with the outside-TLAB event on: health names that method among the humongous sites, and the text
+    /// says nothing is missing.
+    @Test
+    void humongousAllocationsAreListedByTheMethodThatMadeThem() throws Exception {
+        final Path file = dir.resolve("humongous.jfr");
+        final Process p = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(),
+                "-Xmx128m", "-XX:+UseG1GC", "-XX:G1HeapRegionSize=1m", "-XX:StartFlightRecording=filename=" + file
+                + ",settings=default," + HealthReport.ENABLE_HUMONGOUS, "-Xlog:disable", "-Xlog:all=error:stderr",
+                "-cp", System.getProperty("java.class.path"), Humongous.class.getName())
+                .redirectErrorStream(true).redirectOutput(dir.resolve("humongous.log").toFile()).start();
+        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the JVM finished");
+        assertEquals(0, p.exitValue(), () -> read(dir.resolve("humongous.log")));
+
+        final HealthCollector health = new HealthCollector();
+        JfrReader.read(file, health);
+        final HealthReport r = health.report();
+        final HealthReport.Humongous h = r.humongous();
+        assertEquals(1L << 20, h.regionBytes());
+        assertEquals(1L << 19, h.thresholdBytes());
+        assertFalse(r.isOutsideTlabOff());
+        assertNull(r.humongousNote());
+        final HealthReport.AllocationSite site = h.sites().stream()
+                .filter(s -> s.site().endsWith(Humongous.class.getSimpleName() + ".allocateHumongous"))
+                .findFirst().orElseThrow(() -> new AssertionError(h.sites().toString()));
+        assertTrue(site.count() >= Humongous.ARRAYS, site.toString());
+        assertTrue(site.bytes() >= Humongous.ARRAYS * (long) Humongous.BYTES, site.toString());
+        final Map<String, Object> doc = map(JsonParser.object(Json.health(r, 3, 1, "test")), "humongous");
+        assertEquals(1, list(doc, "sites").size(), "--sites 1");
+        assertEquals((long) h.sites().size(), doc.get("sitesFound"));
+        assertTrue(Html.health(r, 3, 4).contains("allocateHumongous"), "the page lists the site");
+    }
+
+    /// G1 makes an object humongous only when it is larger than half a region: with 1 MiB regions and
+    /// every allocation outside a TLAB, an array of exactly 512 KiB is not listed and one 8 bytes larger
+    /// is. A window that starts after the region-size flag, written once at the chunk's start, still
+    /// knows the region and lists the site.
+    @Test
+    void anObjectOfExactlyHalfARegionIsNotHumongousAndAWindowKnowsTheRegion() throws Exception {
+        final Path file = dir.resolve("half-region.jfr");
+        final Process p = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(),
+                "-Xmx128m", "-XX:+UseG1GC", "-XX:G1HeapRegionSize=1m", "-XX:-UseTLAB",
+                "-XX:StartFlightRecording=filename=" + file + ",settings=default," + HealthReport.ENABLE_HUMONGOUS,
+                "-Xlog:disable", "-Xlog:all=error:stderr", "-cp", System.getProperty("java.class.path"),
+                HalfRegion.class.getName())
+                .redirectErrorStream(true).redirectOutput(dir.resolve("half-region.log").toFile()).start();
+        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the JVM finished");
+        assertEquals(0, p.exitValue(), () -> read(dir.resolve("half-region.log")));
+        // The recorded sizes: exactly half a region, and over it.
+        long halfBytes = 0;
+        long overBytes = 0;
+        long overFromNanos = Long.MAX_VALUE;
+        for (final RecordedEvent e : RecordingFile.readAllEvents(file)) {
+            if (e.getEventType().getName().equals("jdk.ObjectAllocationOutsideTLAB") && e.getStackTrace() != null) {
+                final String method = e.getStackTrace().getFrames().getFirst().getMethod().getName();
+                if (method.equals("allocateHalf")) {
+                    halfBytes = e.getLong("allocationSize");
+                } else if (method.equals("allocateOver")) {
+                    overBytes = e.getLong("allocationSize");
+                    overFromNanos = Math.min(overFromNanos, Events.startNanos(e));
+                }
+            }
+        }
+        assertEquals(1L << 19, halfBytes, "an array of exactly half a region");
+        assertTrue(overBytes > 1L << 19, String.valueOf(overBytes));
+
+        final HealthCollector health = new HealthCollector();
+        final RecordingInfo info = JfrReader.read(file, health);
+        assertEquals(List.of("allocateOver"), humongousMethods(health.report()));
+        final HealthCollector windowed = new HealthCollector();
+        JfrReader.read(file, new Window(Window.bound(Instant.ofEpochSecond(0, overFromNanos).toString()),
+                Window.bound(Instant.ofEpochSecond(0, info.span().end()).toString())), windowed);
+        assertEquals(1L << 20, windowed.report().humongous().regionBytes());
+        assertEquals(List.of("allocateOver"), humongousMethods(windowed.report()));
+    }
+
+    /// The methods of the humongous sites of {@link HalfRegion}.
+    private static List<String> humongousMethods(final HealthReport r) {
+        return r.humongous().sites().stream().map(HealthReport.AllocationSite::site)
+                .filter(s -> s.contains(HalfRegion.class.getSimpleName() + "."))
+                .map(s -> s.substring(s.lastIndexOf('.') + 1)).toList();
+    }
+
+    /// A window that cuts a VM operation counts only its part inside: the operation's row in a window
+    /// over the middle half of the longest operation is the recorded operations' overlap with it.
+    @Test
+    void aVmOperationCountsOnlyItsPartInsideTheWindow() throws Exception {
+        RecordedEvent longest = null;
+        final List<RecordedEvent> ops = new ArrayList<>();
+        for (final RecordedEvent e : RecordingFile.readAllEvents(file)) {
+            if (e.getEventType().getName().equals("jdk.ExecuteVMOperation")) {
+                ops.add(e);
+                if (longest == null || e.getDuration().compareTo(longest.getDuration()) > 0) {
+                    longest = e;
+                }
+            }
+        }
+        assertNotNull(longest, "System.gc() runs a VM operation");
+        final long durationNanos = longest.getDuration().toNanos();
+        assertTrue(durationNanos >= 4, longest.toString());
+        final long fromNanos = Events.startNanos(longest) + durationNanos / 4;
+        final long toNanos = Events.startNanos(longest) + durationNanos * 3 / 4;
+        final String name = longest.getString("operation");
+        long insideNanos = 0;
+        for (final RecordedEvent e : ops) {
+            if (e.getString("operation").equals(name)) {
+                insideNanos += overlapNanos(Events.startNanos(e), Events.endNanos(e), fromNanos, toNanos);
+            }
+        }
+        final HealthCollector health = new HealthCollector();
+        JfrReader.read(file, new Window(Window.bound(Instant.ofEpochSecond(0, fromNanos).toString()),
+                Window.bound(Instant.ofEpochSecond(0, toNanos).toString())), health);
+        final HealthReport.VmOperation row = health.report().vmOperations().byOperation().stream()
+                .filter(o -> o.operation().equals(name)).findFirst()
+                .orElseThrow(() -> new AssertionError(health.report().vmOperations().toString()));
+        assertEquals(insideNanos, row.totalNanos(), row.toString());
+        assertTrue(row.longestNanos() <= toNanos - fromNanos, row.toString());
+    }
+
+    /// With the summaries on and `jdk.GarbageCollection` off, the collections are unknown, and so
+    /// is the heap after each: `null`, not an empty list.
+    @Test
+    void theHeapAfterEachCollectionIsNullWhenTheCollectionsWereNotRecorded() throws Exception {
+        final Path off = JfrFixtures.record(dir, "summaries-only", r -> r.enable("jdk.GCHeapSummary"), System::gc);
+        final HealthCollector health = new HealthCollector();
+        JfrReader.read(off, health);
+        assertTrue(RecordingFile.readAllEvents(off).stream()
+                .anyMatch(e -> e.getEventType().getName().equals("jdk.GCHeapSummary")), "the summaries were taken");
+        assertNull(health.report().heapAfterGc());
+    }
+
+    /// A window that ends inside a collection, before the summary taken after it: the collection is
+    /// counted, and its row says the heap is unknown, at the collection's end.
+    @Test
+    void aCollectionWhoseSummaryTheWindowCutsHasARowWithoutAFigure() throws Exception {
+        final List<RecordedEvent> events = RecordingFile.readAllEvents(file);
+        final RecordedEvent first = events.stream()
+                .filter(e -> e.getEventType().getName().equals("jdk.GarbageCollection"))
+                .min(Comparator.comparingLong(Events::startNanos)).orElseThrow();
+        final long id = first.getLong("gcId");
+        final long summaryNanos = events.stream().filter(e -> e.getEventType().getName().equals("jdk.GCHeapSummary")
+                && e.getLong("gcId") == id && e.getString("when").equals("After GC"))
+                .mapToLong(Events::startNanos).findFirst().orElseThrow();
+        assertTrue(summaryNanos > Events.startNanos(first), "the summary comes after the collection started");
+        final HealthCollector health = new HealthCollector();
+        JfrReader.read(file, new Window(Window.bound(Instant.ofEpochSecond(0, Events.startNanos(first)).toString()),
+                Window.bound(Instant.ofEpochSecond(0, summaryNanos).toString())), health);
+        final HealthReport r = health.report();
+        assertNotNull(r.heapAfterGc(), "the summaries were recorded");
+        final HealthReport.HeapAfterGc row = r.heapAfterGc().stream().filter(h -> h.gcId() == id).findFirst()
+                .orElseThrow(() -> new AssertionError(r.heapAfterGc().toString()));
+        assertEquals(Nulls.LONG_NULL, row.usedBytes());
+        assertEquals(Events.endNanos(first), row.atNanos());
+    }
+
+    /// Two JVM runs joined in one file number their collections from the same ids: each collection
+    /// takes the summary taken inside it, so the joined file's rows are each run's own.
+    @Test
+    void aJoinedFileMatchesEachCollectionToItsOwnRunsSummary() throws Exception {
+        final Path joined = dir.resolve("collected-twice.jfr");
+        final List<HealthReport.HeapAfterGc> expected = new ArrayList<>();
+        for (final String run : List.of("collected-1", "collected-2")) {
+            final Path part = dir.resolve(run + ".jfr");
+            final Process p = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(),
+                    "-XX:StartFlightRecording=filename=" + part + ",settings=default", "-Xlog:disable",
+                    "-Xlog:all=error:stderr", "-cp", System.getProperty("java.class.path"), Collect.class.getName())
+                    .redirectErrorStream(true).redirectOutput(dir.resolve(run + ".log").toFile()).start();
+            assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the JVM finished");
+            assertEquals(0, p.exitValue(), () -> read(dir.resolve(run + ".log")));
+            final HealthCollector alone = new HealthCollector();
+            JfrReader.read(part, alone);
+            assertFalse(alone.report().heapAfterGc().isEmpty(), run);
+            expected.addAll(alone.report().heapAfterGc());
+            Files.write(joined, Files.readAllBytes(part), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        }
+        final HealthCollector health = new HealthCollector();
+        JfrReader.read(joined, health);
+        assertEquals(expected, health.report().heapAfterGc());
+    }
+
     /// The site row of `cls` in the fixture recording read under `key`.
     static SiteRow leafSite(final SiteKey key, final String cls) throws Exception {
         final HealthCollector health = new HealthCollector(key);
@@ -333,7 +625,8 @@ class HealthCollectorTest {
         for (final RecordedEvent e : events) {
             final long t = e.getStartTime().getEpochSecond() * 1_000_000_000L + e.getStartTime().getNano();
             if (e.getEventType().getName().equals("jdk.JavaExceptionThrow") && t > first && t <= last
-                    && !e.getStackTrace().getFrames().getFirst().getMethod().getType().getName().equals("java.lang.Error")) {
+                    && !e.getStackTrace().getFrames().getFirst().getMethod().getType().getName()
+                            .equals("java.lang.Error")) {
                 inside++;
             }
         }
@@ -352,7 +645,8 @@ class HealthCollectorTest {
         final Process p = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(),
                 "-Xms48m", "-Xmx48m", "-XX:+UseG1GC", "-XX:StartFlightRecording=filename=" + file + ",settings=default",
                 "-Xlog:disable", "-Xlog:all=error:stderr", "-cp", System.getProperty("java.class.path"),
-                Squeeze.class.getName(), "1500").redirectErrorStream(true).redirectOutput(dir.resolve("squeeze.log").toFile())
+                Squeeze.class.getName(), "1500").redirectErrorStream(true)
+                .redirectOutput(dir.resolve("squeeze.log").toFile())
                 .start();
         assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the squeezed JVM finished");
         assertEquals(0, p.exitValue(), () -> read(dir.resolve("squeeze.log")));
@@ -460,11 +754,11 @@ class HealthCollectorTest {
         assertTrue(burner > 0 && burner <= 1, String.valueOf(burner));
         assertTrue(cpu.share() >= burner && cpu.share() <= 1, cpu.toString());
         assertTrue(r.threadCpuLine().startsWith("Java threads used "), r.threadCpuLine());
-        final Map<String, Object> doc = JsonParser.object(Json.health(r, 3, "test"));
+        final Map<String, Object> doc = JsonParser.object(Json.health(r, 3, 4, "test"));
         assertEquals(4, list(doc, "nativeMemory").size(), "the total and --top categories");
         assertEquals((long) nmt.size() - 1, doc.get("nativeMemoryCategories"));
         assertEquals(cpu.share(), (double) map(doc, "threadCpu").get("share"), 1e-9);
-        assertTrue(Html.health(r, 3).contains("Native memory ("), "the page has the section");
+        assertTrue(Html.health(r, 3, 4).contains("Native memory ("), "the page has the section");
     }
 
     /// A JVM stopped (SIGSTOP) for 1.5 s while a thread sleeps 50 ms at a time: that sleep wakes
@@ -601,6 +895,74 @@ class HealthCollectorTest {
         }
     }
 
+    /** Makes one exception class at one site, through one caller, from two methods further out. */
+    static final class Parted {
+        static final class PartedException extends RuntimeException {
+            private static final long serialVersionUID = 1L;
+        }
+
+        static RuntimeException viaFirst() {
+            return relay();
+        }
+
+        static RuntimeException viaSecond() {
+            return relay();
+        }
+
+        static RuntimeException relay() {
+            return make();
+        }
+
+        static RuntimeException make() {
+            return new PartedException();
+        }
+    }
+
+    /** Allocates {@link #ARRAYS} arrays of {@link #BYTES}, each two G1 regions of 1 MiB, in one method. */
+    static final class Humongous {
+        static final int ARRAYS = 20;
+        static final int BYTES = 2 << 20;
+        static volatile byte[] kept;
+
+        public static void main(final String[] args) {
+            for (int i = 0; i < ARRAYS; i++) {
+                allocateHumongous();
+            }
+        }
+
+        static void allocateHumongous() {
+            kept = new byte[BYTES];
+        }
+    }
+
+    /// Allocates arrays of exactly half a 1 MiB region (with a 16-byte array header) and 8 bytes more.
+    static final class HalfRegion {
+        static volatile byte[] kept;
+
+        public static void main(final String[] args) {
+            for (int i = 0; i < 4; i++) {
+                allocateHalf();
+                allocateOver();
+            }
+        }
+
+        static void allocateHalf() {
+            kept = new byte[(1 << 19) - 16];
+        }
+
+        static void allocateOver() {
+            kept = new byte[(1 << 19) - 8];
+        }
+    }
+
+    /// Collects twice, each with a summary of the heap after it.
+    static final class Collect {
+        public static void main(final String[] args) {
+            System.gc();
+            System.gc();
+        }
+    }
+
     static String read(final Path file) {
         try {
             return Files.readString(file);
@@ -611,7 +973,7 @@ class HealthCollectorTest {
 
     @Test
     void theJsonDocumentCarriesTheReportInUnitsAProgramCanUse() {
-        final Map<String, Object> doc = JsonParser.object(Json.health(report, 1, "test"));
+        final Map<String, Object> doc = JsonParser.object(Json.health(report, 1, 4, "test"));
         assertEquals("health", doc.get("command"));
         final List<Object> findings = list(doc, "findings");
         assertEquals(report.findings().size(), findings.size());
@@ -647,7 +1009,7 @@ class HealthCollectorTest {
         assertTrue(((String) firstClass.get("last")).endsWith("Z"), firstClass.toString());
         assertEquals(1, list(t, "bySite").size(), "--top 1");
         assertEquals((long) ERRORS, map(t, "errors").get("java.lang.AssertionError"));
-        assertTrue(Html.health(report, 3).contains("caused by System.gc()"));
+        assertTrue(Html.health(report, 3, 4).contains("caused by System.gc()"));
     }
 
     /** A recording without one of the events health reads: every number is unknown, not zero. */
@@ -661,7 +1023,7 @@ class HealthCollectorTest {
         assertTrue(empty.findings().isEmpty());
         assertTrue(empty.trends().isEmpty());
         assertEquals("", empty.gc().causesNote());
-        final Map<String, Object> doc = JsonParser.object(Json.health(empty, 5, "test"));
+        final Map<String, Object> doc = JsonParser.object(Json.health(empty, 5, 4, "test"));
         final Map<String, Object> gc = map(doc, "gc");
         assertNull(gc.get("collections"));
         assertNull(gc.get("pauseNanos"));
@@ -675,7 +1037,7 @@ class HealthCollectorTest {
         assertNull(t.get("perSecond"));
         assertNull(t.get("events"));
         assertNull(t.get("classesFound"));
-        final String html = Html.health(empty, 5);
+        final String html = Html.health(empty, 5, 4);
         assertTrue(html.contains(HealthReport.NO_TRENDS), html);
         assertTrue(html.contains("jdk.ExceptionStatistics was not recorded twice"), html);
     }
@@ -855,14 +1217,74 @@ class HealthCollectorTest {
                 .orElseThrow(() -> new AssertionError("no collection with phases " + gcs));
         assertFalse(phased.contains(without.getLong("gcId")));
 
-        assertEquals(without.getDuration("sumOfPauses").toNanos(), pausedOver(file, without));
-        long phaseNanos = 0;
-        for (final RecordedEvent e : events) {
-            if (e.getEventType().getName().equals("jdk.GCPhasePause") && e.getLong("gcId") == with.getLong("gcId")) {
-                phaseNanos += e.getDuration().toNanos();
+        // Another collection can reach into either window (a full collection inside a concurrent
+        // cycle): each window holds every collection's part inside it.
+        assertEquals(insideWindowOf(without, gcs, events, phased), pausedOver(file, without));
+        assertEquals(insideWindowOf(with, gcs, events, phased), pausedOver(file, with));
+    }
+
+    /// The pauses inside `[collection.start, collection.end + 1)` from the recorded events, summed
+    /// over every collection: a collection with phase pauses counts their parts inside, one without
+    /// counts its `sumOfPauses` up to its overlap with the window.
+    private static long insideWindowOf(final RecordedEvent collection, final List<RecordedEvent> gcs,
+            final List<RecordedEvent> events, final Set<Long> phased) {
+        final long fromNanos = Events.startNanos(collection);
+        final long toNanos = Events.endNanos(collection) + 1;
+        long totalNanos = 0;
+        for (final RecordedEvent gc : gcs) {
+            final long id = gc.getLong("gcId");
+            if (phased.contains(id)) {
+                for (final RecordedEvent e : events) {
+                    if (e.getEventType().getName().equals("jdk.GCPhasePause") && e.getLong("gcId") == id) {
+                        totalNanos += overlapNanos(Events.startNanos(e), Events.endNanos(e), fromNanos, toNanos);
+                    }
+                }
+            } else {
+                totalNanos += Math.min(gc.getDuration("sumOfPauses").toNanos(),
+                        overlapNanos(Events.startNanos(gc), Events.endNanos(gc), fromNanos, toNanos));
             }
         }
-        assertEquals(phaseNanos, pausedOver(file, with));
+        return totalNanos;
+    }
+
+    private static long overlapNanos(final long startNanos, final long endNanos, final long fromNanos,
+            final long toNanos) {
+        return Math.max(0, Math.min(endNanos, toNanos) - Math.max(startNanos, fromNanos));
+    }
+
+    /// A full collection inside the concurrent cycle that encloses it, no phases recorded: the
+    /// cycle's window counts its own 10,135,042 ns and the full collection's 1,467,375 ns, and the
+    /// full collection's window holds no more than its own length, since two pauses never overlap.
+    @Test
+    void aFullCollectionInsideAnEnclosingCycleAddsToTheCyclesWindow() {
+        final long startNanos = 20_000_000L;
+        final long endNanos = 32_000_000L;
+        // Full collection [29, 30.467375) ms, id 10, then the enclosing cycle [20, 32) ms, id 11, in file order.
+        final LongList pauses = longs(29_000_000L, 30_467_375L, 1_467_375L, 1_467_375L, 10,
+                startNanos, endNanos, 10_135_042L, 10_135_042L, 11);
+        final LongPredicate never = _ -> false;
+        assertEquals(11_602_417L, HealthCollector.pausedIn(pauses, new LongList(1),
+                new Interval(startNanos, endNanos + 1), never, false));
+        // The window ends 1 ns after the full collection, inside the cycle. Each estimate alone fits the
+        // window, their sum does not; pauses never overlap, so the window holds at most its own length.
+        assertEquals(1_467_376L, HealthCollector.pausedIn(pauses, new LongList(1),
+                new Interval(29_000_000L, 30_467_376L), never, false));
+    }
+
+    /// The same layout with each collection's phase pauses recorded: the cycle's window counts its
+    /// own phases and the full collection's, a phase starting at the window's exclusive end adds
+    /// nothing.
+    @Test
+    void aPhasedCollectionSharesItsWindowWithAnotherCollectionsPhase() {
+        final long startNanos = 20_000_000L;
+        final long endNanos = 32_000_000L;
+        final LongList pauses = longs(10_000_000L, 40_000_000L, 1_467_375L, 1_467_375L, 10,
+                startNanos, endNanos, 10_135_042L, 10_135_042L, 11);
+        final LongList phases = longs(startNanos, startNanos + 1_467_375L, 10,
+                endNanos - 10_135_042L, endNanos, 11, endNanos + 1, endNanos + 2_000_000L, 10);
+        final LongPredicate always = _ -> true;
+        assertEquals(11_602_417L, HealthCollector.pausedIn(pauses, phases, new Interval(startNanos, endNanos + 1),
+                always, false));
     }
 
     /// A real recording whose first chunk sampled `jdk.JavaExceptionThrow` and the second did not: the
@@ -890,7 +1312,7 @@ class HealthCollectorTest {
         assertTrue(r.throttleInWords().startsWith("100/s from +0"), r.throttleInWords());
         assertTrue(r.throttleInWords().contains(", off from +"), r.throttleInWords());
         assertTrue(r.throwables().samples() > 0, "the first part threw");
-        final String html = Html.health(r, 2);
+        final String html = Html.health(r, 2, 4);
         assertTrue(html.contains("(throttled at " + r.throttleInWords()), html);
     }
 
