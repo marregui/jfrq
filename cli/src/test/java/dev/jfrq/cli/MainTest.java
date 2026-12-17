@@ -1015,6 +1015,17 @@ class MainTest {
         }
     }
 
+    /// The `--bucket` every command shares: absent and `auto` are `Series.AUTO`, a duration is its width.
+    @Test
+    void anAbsentBucketIsAuto() {
+        final Set<String> valued = Set.of("bucket");
+        assertEquals(Series.AUTO, Main.bucket(Args.parse(new String[] {"r.jfr"}, valued, Set.of())));
+        assertEquals(Series.AUTO, Main.bucket(Args.parse(new String[] {"r.jfr", "--bucket", "auto"}, valued,
+                Set.of())));
+        assertEquals(2_000_000_000L, Main.bucket(Args.parse(new String[] {"r.jfr", "--bucket", "2s"}, valued,
+                Set.of())));
+    }
+
     /// `--from` moves the buckets with it: the first starts at the window's start, not the file's.
     @Test
     void fromMovesTheBucketsToTheWindowsStart() {

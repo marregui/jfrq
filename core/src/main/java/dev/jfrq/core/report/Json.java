@@ -17,6 +17,7 @@ import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.health.ThreadCpu;
 import dev.jfrq.core.hot.HotReport;
+import dev.jfrq.core.io.IoReport;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.locks.Wait;
@@ -820,6 +821,104 @@ public final class Json {
         }
         w.end();
         return w.finish();
+    }
+
+    /**
+     * {@code jfrq io}: the operations by kind and target, each target split by thread family, by site
+     * and by {@code --bucket}, then by thread family and by site over every kind; every list cut to {@code top}, each
+     * target whole.
+     */
+    public static String io(final IoReport r, final int top, final String version) {
+        final Writer w = envelope("io", version, r.info());
+        final RecordingInfo info = r.info();
+        final String[] types = IoReport.TYPES.toArray(String[]::new);
+        w.name("thresholdNanos").object();
+        for (final String type : types) {
+            w.name(type).value(info.thresholdNanos(type));
+        }
+        w.end();
+        settingChanges(w, info, "thresholdChanges", "threshold", types);
+        w.name("throttles").object();
+        for (final String type : types) {
+            w.name(type);
+            final String throttle = info.throttle(type).orElse("");
+            if (throttle.isEmpty()) {
+                w.nullValue();
+            } else {
+                w.value(throttle);
+            }
+        }
+        w.end();
+        settingChanges(w, info, "throttleChanges", "throttle", types);
+        w.name("siteKey").value(r.siteKey());
+        w.name("minNanos").value(r.minNanos());
+        w.name("eventsRead").value(r.eventsRead());
+        w.name("operations").value(r.operations());
+        w.name("clippedOperations").value(r.clipped());
+        w.name("kinds").array();
+        for (final IoReport.Total t : r.totals()) {
+            final List<IoReport.Target> targets = r.targets(t.kind());
+            w.object();
+            w.name("kind").value(t.kind().name());
+            w.name("eventType").value(t.kind().eventType());
+            // Throttled anywhere in the span: the figures of this kind are of a sample.
+            w.name("sampled").value(info.isThrottledAnywhere(t.kind().eventType()));
+            w.name("totalNanos").value(t.totalNanos());
+            w.name("operations").value(t.operations());
+            w.name("bytes").value(t.bytes());
+            w.name("targetsFound").value(targets.size());
+            w.name("targets").array();
+            for (final IoReport.Target target : top(targets, top)) {
+                w.object();
+                w.name("target").value(target.target());
+                w.name("totalNanos").value(target.totalNanos());
+                w.name("operations").value(target.operations());
+                w.name("bytes").value(target.bytes());
+                w.name("maxNanos").value(target.maxNanos());
+                series(w, target.timeline(), info);
+                w.name("familiesFound").value(target.threads().size());
+                w.name("families").array();
+                counts(w, top(target.threads(), top), "family", "operations");
+                w.end();
+                w.name("sitesFound").value(target.sites().size());
+                w.name("sites").array();
+                ioSites(w, top(target.sites(), top));
+                w.end();
+                w.end();
+            }
+            w.end();
+            w.end();
+        }
+        w.end();
+        w.name("familiesFound").value(r.families().size());
+        w.name("families").array();
+        for (final IoReport.Family f : top(r.families(), top)) {
+            w.object();
+            w.name("family").value(f.name());
+            w.name("threads").value(f.threads());
+            w.name("totalNanos").value(f.totalNanos());
+            w.name("operations").value(f.operations());
+            w.name("bytes").value(f.bytes());
+            w.name("alsoMatches").strings(f.alsoMatches());
+            w.end();
+        }
+        w.end();
+        w.name("sitesFound").value(r.sites().size());
+        w.name("sites").array();
+        ioSites(w, top(r.sites(), top));
+        w.end();
+        return w.finish();
+    }
+
+    private static void ioSites(final Writer w, final List<IoReport.Site> sites) {
+        for (final IoReport.Site s : sites) {
+            w.object();
+            w.name("frame").value(s.frame());
+            w.name("totalNanos").value(s.totalNanos());
+            w.name("operations").value(s.operations());
+            w.name("bytes").value(s.bytes());
+            w.end();
+        }
     }
 
     public static String alloc(final AllocationReport r, final int top, final SiteKey key, final String version) {
