@@ -117,8 +117,8 @@ public final class Json {
         }
         w.end();
         final HealthReport.Gc gc = r.gc();
-        // A count of 0 is a count only when the event was recorded: otherwise the file cannot say.
-        final boolean collected = gc.count() > 0 || r.info().isEnabled("jdk.GarbageCollection");
+        // A count of 0 is a count only when the event was recorded, all of the span: otherwise the file cannot say.
+        final boolean collected = gc.count() > 0 || r.info().isEnabledThroughout("jdk.GarbageCollection");
         w.name("gc").object();
         w.name("collections").value(collected ? gc.count() : Nulls.LONG_NULL);
         w.name("byCollector").object();
@@ -131,7 +131,7 @@ public final class Json {
             w.name(e.getKey()).value(e.getValue());
         }
         w.end();
-        w.name("oldCycles").value(gc.oldCycles() > 0 || r.info().isEnabled("jdk.OldGarbageCollection")
+        w.name("oldCycles").value(gc.oldCycles() > 0 || r.info().isEnabledThroughout("jdk.OldGarbageCollection")
                 ? gc.oldCycles() : Nulls.LONG_NULL);
         w.name("pauseNanos").value(collected ? gc.pauseNanos() : Nulls.LONG_NULL);
         w.name("pauseShare").value(collected && r.info().span().duration() > 0
@@ -165,9 +165,10 @@ public final class Json {
         w.name("created").value(t.created());
         w.name("createdNanos").value(t.created() == Nulls.LONG_NULL ? Nulls.LONG_NULL : t.createdNanos());
         w.name("perSecond").value(t.rate());
-        final boolean thrown = t.samples() > 0 || r.info().isEnabled("jdk.JavaExceptionThrow");
+        final boolean thrown = t.samples() > 0 || r.info().isEnabledThroughout("jdk.JavaExceptionThrow");
         w.name("events").value(thrown ? t.samples() : Nulls.LONG_NULL);
         w.name("throttle").value(t.throttle());
+        settingChanges(w, r.info(), "throttleChanges", "throttle", "jdk.JavaExceptionThrow");
         w.name("enableWith").value(r.isThrowEventOff() ? HealthReport.ENABLE_THROWS : null);
         w.name("errors").object();
         for (final Map.Entry<String, Long> e : t.errors().entrySet()) {
@@ -243,6 +244,7 @@ public final class Json {
             w.name("period").value(info.setting(type, "period").orElse(null));
             w.name("periodNanos").value(info.periodNanos(type));
             w.name("throttle").value(info.throttle(type).orElse(null));
+            changes(w, info, type);
             w.end();
         }
         w.end();
@@ -280,6 +282,67 @@ public final class Json {
             starts(w, starts, info);
         }
         return w.finish();
+    }
+
+    /**
+     * {@code changes}, only for an event type a setting of which changed in the span: each value of
+     * each such setting with where it starts to apply ({@link RecordingInfo#settingOver}), in setting
+     * name order. The fields beside it hold the value in force at the span's end, as they did before
+     * a setting could change.
+     */
+    private static void changes(final Writer w, final RecordingInfo info, final String type) {
+        boolean open = false;
+        for (final String name : info.settings().getOrDefault(type, Map.of()).keySet()) {
+            final List<RecordingInfo.Setting> over = info.settingOver(type, name);
+            if (over.size() < 2) {
+                continue;
+            }
+            if (!open) {
+                w.name("changes").array();
+                open = true;
+            }
+            for (final RecordingInfo.Setting s : over) {
+                w.object();
+                w.name("setting").value(name);
+                w.name("atOffsetNanos").value(s.atNanos() - info.originNanos());
+                w.name("value").value(s.value());
+                w.end();
+            }
+        }
+        if (open) {
+            w.end();
+        }
+    }
+
+    /**
+     * {@code field}, only when {@code setting} changed in the span for one of {@code types}: per such type,
+     * each value with where it starts to apply ({@link RecordingInfo#settingOver}). The value printed beside it stays
+     * the one in force at the span's end.
+     */
+    private static void settingChanges(final Writer w, final RecordingInfo info, final String field,
+            final String setting, final String... types) {
+        boolean open = false;
+        for (final String type : types) {
+            final List<RecordingInfo.Setting> over = info.settingOver(type, setting);
+            if (over.size() < 2) {
+                continue;
+            }
+            if (!open) {
+                w.name(field).object();
+                open = true;
+            }
+            w.name(type).array();
+            for (final RecordingInfo.Setting s : over) {
+                w.object();
+                w.name("atOffsetNanos").value(s.atNanos() - info.originNanos());
+                w.name("value").value(s.value());
+                w.end();
+            }
+            w.end();
+        }
+        if (open) {
+            w.end();
+        }
     }
 
     private static void starts(final Writer w, final RecordingSummary.Starts s, final RecordingInfo info) {
@@ -333,6 +396,10 @@ public final class Json {
             w.name(type).value(info.thresholdNanos(type));
         }
         w.end();
+        settingChanges(w, info, "samplingPeriodChanges", "period", "jdk.ExecutionSample", "jdk.NativeMethodSample");
+        settingChanges(w, info, "thresholdChanges", "threshold", "jdk.JavaMonitorEnter", "jdk.ThreadPark",
+                "jdk.JavaMonitorWait", "jdk.ThreadSleep", "jdk.SocketRead", "jdk.SocketWrite", "jdk.FileRead",
+                "jdk.FileWrite");
         w.name("threadsMatched").value(r.threads().size());
         w.name("unseenHeadline").value(r.unseenHeadline());
         w.name("unseen").strings(r.unseen());
@@ -430,6 +497,8 @@ public final class Json {
         w.name("jdk.JavaMonitorEnter").value(info.thresholdNanos("jdk.JavaMonitorEnter"));
         w.name("jdk.ThreadPark").value(info.thresholdNanos("jdk.ThreadPark"));
         w.end();
+        settingChanges(w, info, "thresholdChanges", "threshold", "jdk.JavaMonitorEnter", "jdk.ThreadPark");
+        w.name("siteKey").value(r.siteKey());
         w.name("noContention").value(r.noContention());
         w.name("blockedNanos").value(r.totalNanos());
         w.name("waits").value(r.waits().size());
@@ -480,7 +549,20 @@ public final class Json {
             w.name("locksFound").value(locks.size());
             w.name("locks").array();
             for (final ContentionReport.LockStats l : top(locks, top)) {
+                w.object();
                 lockStats(w, l);
+                final List<ContentionReport.WaitSite> sites = r.waitSites(l.lock());
+                w.name("sitesFound").value(sites.size());
+                w.name("sites").array();
+                for (final ContentionReport.WaitSite s : top(sites, top)) {
+                    w.object();
+                    w.name("site").value(s.site());
+                    w.name("totalNanos").value(s.totalNanos());
+                    w.name("waits").value(s.count());
+                    w.end();
+                }
+                w.end();
+                w.end();
             }
             w.end();
         }
@@ -516,7 +598,9 @@ public final class Json {
         w.name("queuesFound").value(queues.size());
         w.name("queues").array();
         for (final ContentionReport.LockStats l : top(queues, top)) {
+            w.object();
             lockStats(w, l);
+            w.end();
         }
         w.end();
         w.end();
@@ -528,8 +612,8 @@ public final class Json {
         return w.finish();
     }
 
+    /** A lock's fields, inside an object the caller opens and closes. */
     private static void lockStats(final Writer w, final ContentionReport.LockStats l) {
-        w.object();
         w.name("lock").value(l.lock().pretty());
         w.name("class").value(l.lock().className());
         w.name("kind").value(l.lock().kind().name());
@@ -539,7 +623,6 @@ public final class Json {
         w.name("waiters").strings(names(l.waiters()));
         w.name("heldBy").strings(names(l.owners()));
         stack(w, l.longest().stack());
-        w.end();
     }
 
     private static void wait(final Writer w, final Wait wait, final RecordingInfo info, final boolean withStack) {
@@ -603,6 +686,7 @@ public final class Json {
                 w.value(n);
             }
             w.end();
+            w.name("alsoMatches").strings(g.alsoMatches());
             w.end();
         }
         w.end();
@@ -657,6 +741,7 @@ public final class Json {
             w.name("commands").array();
             counts(w, top(f.commands(), top), "command", "starts");
             w.end();
+            w.name("alsoMatches").strings(f.alsoMatches());
             w.end();
         }
         w.end();
@@ -685,7 +770,9 @@ public final class Json {
         w.name("jdk.JavaMonitorWait").value(info.thresholdNanos("jdk.JavaMonitorWait"));
         w.name("jdk.ThreadPark").value(info.thresholdNanos("jdk.ThreadPark"));
         w.end();
+        settingChanges(w, info, "thresholdChanges", "threshold", "jdk.JavaMonitorWait", "jdk.ThreadPark");
         w.name("siteKey").value(r.siteKey());
+        w.name("minNanos").value(r.minNanos());
         w.name("totalNanos").value(r.totalNanos());
         w.name("waits").value(r.waits());
         w.name("clippedWaits").value(r.clipped());
@@ -808,6 +895,8 @@ public final class Json {
             w.name("countedThreads").value(r.countedByThread().size());
             w.name("estimatedOnCountedThreads").value(r.estimatedOnCountedThreads());
             w.name("estimateError").value(r.estimateError());
+        } else if (r.classFiltered()) {
+            w.name("countedNote").value(AllocationReport.NOT_BY_CLASS);
         }
     }
 

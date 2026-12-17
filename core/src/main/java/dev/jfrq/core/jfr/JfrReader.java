@@ -154,7 +154,7 @@ public final class JfrReader {
         final Interval span = window.isWhole() ? fileSpan : window.resolve(fileSpan, file.toString());
 
         // A window that covers the whole file reads as the whole file: no time test per event.
-        final Pass pass = new Pass(sinks, span, !span.equals(fileSpan));
+        final Pass pass = new Pass(sinks, span, !span.equals(fileSpan), startsInTimeOrder(chunks));
         for (final Sink s : sinks) {
             s.begin(pass.interner);
         }
@@ -278,6 +278,22 @@ public final class JfrReader {
         }
     }
 
+    /**
+     * The chunk headers' start times when each starts at or after the one before it, as one
+     * recording's chunks do; {@code null} for a file joined out of time order.
+     */
+    private static long[] startsInTimeOrder(final Chunks chunks) {
+        final List<Chunks.Header> headers = chunks.headers();
+        final long[] starts = new long[headers.size()];
+        for (int i = 0, n = headers.size(); i < n; i++) {
+            starts[i] = headers.get(i).startNanos();
+            if (i > 0 && starts[i] < starts[i - 1]) {
+                return null;
+            }
+        }
+        return starts;
+    }
+
     private static boolean damagedBetween(final Chunks chunks, final Chunks.Header before, final Chunks.Header after) {
         for (final Chunks.Damage d : chunks.damaged()) {
             if (d.hasHeader() && d.offset() > before.offset() && d.offset() < after.offset()) {
@@ -333,7 +349,10 @@ public final class JfrReader {
         /** Bounded like the interner's identity caches: event types are per chunk. */
         private final IdentityObjObjHashMap<EventType, Dispatch> byType = new IdentityObjObjHashMap<>(256);
         private final ObjObjHashMap<String, ObjObjHashMap<String, String>> settings = new ObjObjHashMap<>(256);
-        /** Every {@code enabled} and {@code threshold} setting by event type, with when it was written. */
+        /**
+         * Every setting by event type, with when it was written; cut to its changes as chunks pass
+         * ({@link #setting}).
+         */
         private final ObjObjHashMap<String, ObjList<RecordingInfo.Setting>> settingHistory = new ObjObjHashMap<>(64);
         private final ObjHashSet<ThreadRef> threads = new ObjHashSet<>(256);
         /**
@@ -341,6 +360,13 @@ public final class JfrReader {
          * read, with no time test.
          */
         private final boolean windowed;
+        /**
+         * The chunks' start times when every chunk starts at or after the one before it, else
+         * {@code null}: where {@link #setting} may cut the history behind it.
+         */
+        private final long[] chunkStartsOrNull;
+        /** The first chunk in {@link #chunkStartsOrNull} no setting has been read from yet. */
+        private int nextChunk = 1;
         private final long fromNanos;
         private final long toNanos;
         /** Events a sink failed on (a damaged constant pool can hand a sink nulls), and the first failure. */
@@ -353,8 +379,9 @@ public final class JfrReader {
             }
         }
 
-        Pass(final Sink[] sinks, final Interval span, final boolean windowed) {
+        Pass(final Sink[] sinks, final Interval span, final boolean windowed, final long[] chunkStartsOrNull) {
             this.windowed = windowed;
+            this.chunkStartsOrNull = chunkStartsOrNull;
             fromNanos = span.start();
             toNanos = span.end();
             final ObjList<Sink> everything = new ObjList<>();
@@ -423,8 +450,13 @@ public final class JfrReader {
         }
 
         /**
-         * Settings can change between chunks; the last chunk's values are the ones reported, and
-         * every {@code enabled} and {@code threshold} value is also kept with its time.
+         * Settings can change between chunks; the last chunk's values are kept by name, and every
+         * value is also kept with its time. Every chunk writes every setting again (752 per chunk in
+         * a JDK 25 recording), so when a chunk's first setting arrives, the history before that
+         * chunk's start is cut to its changes ({@link RecordingInfo#changesOnly}): in a file whose
+         * chunks start in time order nothing later can fall before it. Inside a chunk the settings
+         * arrive out of time order, and a file joined out of order has no such point, so there
+         * nothing is cut.
          */
         private void setting(@Transient final RecordedEvent e) {
             final String owner = typeNames.get(e.getLong("id"));
@@ -437,10 +469,39 @@ public final class JfrReader {
             final String name = e.getString("name");
             final String value = e.getString("value");
             values.put(name, value);
-            if ("enabled".equals(name) || "threshold".equals(name)) {
-                final int at = settingHistory.keyIndex(owner);
-                (at < 0 ? settingHistory.valueAtQuick(at) : settingHistory.putAt(at, owner, new ObjList<>(4)))
-                        .add(new RecordingInfo.Setting(Events.startNanos(e), name, value));
+            final long atNanos = Events.startNanos(e);
+            if (chunkStartsOrNull != null && nextChunk < chunkStartsOrNull.length
+                    && atNanos >= chunkStartsOrNull[nextChunk]) {
+                while (nextChunk < chunkStartsOrNull.length && atNanos >= chunkStartsOrNull[nextChunk]) {
+                    nextChunk++;
+                }
+                compactBefore(chunkStartsOrNull[nextChunk - 1]);
+            }
+            final int at = settingHistory.keyIndex(owner);
+            (at < 0 ? settingHistory.valueAtQuick(at) : settingHistory.putAt(at, owner, new ObjList<>(8)))
+                    .add(new RecordingInfo.Setting(atNanos, name, value));
+        }
+
+        /** Cuts every type's history before {@code boundaryNanos} to its changes; the rest is kept as read. */
+        private void compactBefore(final long boundaryNanos) {
+            for (int slot = 0, n = settingHistory.slots(); slot < n; slot++) {
+                if (!settingHistory.hasKeyAtSlot(slot)) {
+                    continue;
+                }
+                final ObjList<RecordingInfo.Setting> history = settingHistory.valueAtSlot(slot);
+                final List<RecordingInfo.Setting> before = new ArrayList<>();
+                final List<RecordingInfo.Setting> after = new ArrayList<>();
+                for (int i = 0, m = history.size(); i < m; i++) {
+                    final RecordingInfo.Setting s = history.getQuick(i);
+                    (s.atNanos() < boundaryNanos ? before : after).add(s);
+                }
+                history.clear();
+                for (final RecordingInfo.Setting s : RecordingInfo.changesOnly(before)) {
+                    history.add(s);
+                }
+                for (final RecordingInfo.Setting s : after) {
+                    history.add(s);
+                }
             }
         }
 

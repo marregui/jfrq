@@ -57,6 +57,11 @@ public final class Glob implements Predicate<String> {
         return of("*");
     }
 
+    /** Whether this glob matches every name: {@link #any()}, so a filter built from it can skip the test. */
+    public boolean isAny() {
+        return source.equals("*");
+    }
+
     static String toRegex(final String glob) {
         final StringBuilder sb = new StringBuilder("^");
         for (int i = 0; i < glob.length(); i++) {

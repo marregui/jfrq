@@ -22,11 +22,14 @@ import dev.jfrq.core.coll.ObjObjHashMap;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.jfr.ThreadFilter;
 import dev.jfrq.core.model.Interval;
+import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.stalls.Holders;
 import dev.jfrq.core.stalls.IdleMatcher;
 import dev.jfrq.core.stalls.Perch;
+import dev.jfrq.core.util.Durations;
+import dev.jfrq.core.util.Listing;
 import dev.jfrq.core.util.Sorts;
 
 /**
@@ -99,6 +102,16 @@ public final class ContentionReport {
     }
 
     /**
+     * The waits for one lock from one place, summed: see {@link #waitSites(Wait.LockKey)}.
+     *
+     * @param site       the site key's name for the stacks of those waits
+     * @param totalNanos their wait, in the window
+     * @param count      how many waits that was
+     */
+    public record WaitSite(String site, long totalNanos, int count) {
+    }
+
+    /**
      * A wait whose owner was itself waiting: {@code links.get(0)} is the outermost wait,
      * {@code links.get(1)} is the owner's own overlapping wait, and so on.
      */
@@ -166,6 +179,10 @@ public final class ContentionReport {
      */
     private List<LockStats> ranked;
     private List<Wait> byDuration;
+    /** What the place a thread waited from is called in {@link #waitSites(Wait.LockKey)}. */
+    private final SiteKey siteKey;
+    /** Every lock's waiting sites, computed once, when first asked for. */
+    private Map<Wait.LockKey, List<WaitSite>> sitesByLock;
     /** Every thread's waits, filters or not, so that a convoy can be followed into any thread. */
     private final ObjObjHashMap<ThreadRef, Waits> byWaiter = new ObjObjHashMap<>(256);
 
@@ -219,7 +236,16 @@ public final class ContentionReport {
     public ContentionReport(final RecordingInfo info, final List<Wait> waits, final long minNanos,
                             final Predicate<String> waiterFilter, final IdleMatcher workWaits,
                             final Predicate<Wait.LockKey> lockFilter, final LongList gcPauses) {
+        this(info, waits, minNanos, waiterFilter, workWaits, lockFilter, gcPauses, SiteKey.culpritMethod());
+    }
+
+    /** @param siteKey what the place a thread waited from is called: see {@link #waitSites(Wait.LockKey)} */
+    public ContentionReport(final RecordingInfo info, final List<Wait> waits, final long minNanos,
+                            final Predicate<String> waiterFilter, final IdleMatcher workWaits,
+                            final Predicate<Wait.LockKey> lockFilter, final LongList gcPauses,
+                            final SiteKey siteKey) {
         this.info = info;
+        this.siteKey = siteKey;
         final ObjList<Wait> sorted = new ObjList<>(waits.size());
         for (int i = 0, n = waits.size(); i < n; i++) {
             sorted.add(waits.get(i));
@@ -640,6 +666,77 @@ public final class ContentionReport {
         });
         sites.sort(Comparator.comparingLong(SiteStats::totalNanos).reversed());
         return limit(sites, top);
+    }
+
+    /**
+     * Where the threads that waited for {@code lock} waited from, most waited first: each of
+     * its reported waits under the site key's name for its stack, so the sites of a lock add
+     * up to its total in {@link #locks(int)}. Empty for a lock with no reported wait. Where
+     * the holder held it from is not known: JFR records the waiter's stack only.
+     */
+    public List<WaitSite> waitSites(final Wait.LockKey lock) {
+        if (sitesByLock == null) {
+            sitesByLock = sitesByLock(waits, siteKey);
+        }
+        return sitesByLock.getOrDefault(lock, List.of());
+    }
+
+    /** What a lock's waiting sites are named by, in the words the report prints: {@link SiteKey#description()}. */
+    public String siteKey() {
+        return siteKey.description();
+    }
+
+    /**
+     * {@link #waitSites(Wait.LockKey)} of several locks summed by site, most waited first: what a
+     * renderer prints for locks it folds into one line, so their waits are still placed.
+     */
+    public List<WaitSite> waitSites(final List<Wait.LockKey> locks) {
+        final Map<String, long[]> sums = new HashMap<>();
+        for (final Wait.LockKey lock : locks) {
+            for (final WaitSite site : waitSites(lock)) {
+                final long[] sum = sums.computeIfAbsent(site.site(), _ -> new long[2]);
+                sum[0] += site.totalNanos();
+                sum[1] += site.count();
+            }
+        }
+        final List<WaitSite> sites = new ArrayList<>(sums.size());
+        sums.forEach((site, sum) -> sites.add(new WaitSite(site, sum[0], (int) sum[1])));
+        sites.sort(Comparator.comparingLong(WaitSite::totalNanos).reversed().thenComparing(WaitSite::site));
+        return sites;
+    }
+
+    /**
+     * The line both renderers print under a lock: its first {@code shown} sites, then the rest
+     * summed, {@code sites: com.x.A.run 2.0s (3 waits), com.x.B.go 400ms (1 wait), 2 more 50ms (2 waits)}.
+     */
+    public static String sitesLine(final List<WaitSite> sites, final int shown) {
+        return "sites: " + Listing.listed(sites, shown, WaitSite::site, rows -> {
+            final long waits = Listing.sum(rows, WaitSite::count);
+            return Durations.format(Listing.sum(rows, WaitSite::totalNanos)) + " (" + waits
+                    + (waits == 1 ? " wait)" : " waits)");
+        });
+    }
+
+    private static Map<Wait.LockKey, List<WaitSite>> sitesByLock(final List<Wait> waits, final SiteKey key) {
+        // Stacks are interned: each is named once, not once per wait.
+        final Map<Stack, String> names = new IdentityHashMap<>();
+        final Map<Wait.LockKey, Map<String, long[]>> sums = new HashMap<>();
+        for (final Wait w : waits) {
+            final String site = names.computeIfAbsent(w.stack(), key::of);
+            final long[] sum = sums.computeIfAbsent(w.lock(), _ -> new HashMap<>())
+                    .computeIfAbsent(site, _ -> new long[2]);
+            sum[0] += w.duration();
+            sum[1]++;
+        }
+        final Map<Wait.LockKey, List<WaitSite>> out = new HashMap<>(sums.size());
+        sums.forEach((lock, bySite) -> {
+            final List<WaitSite> sites = new ArrayList<>(bySite.size());
+            bySite.forEach((site, sum) -> sites.add(new WaitSite(site, sum[0], (int) sum[1])));
+            // Ties by name, so the same recording lists the same sites on every run.
+            sites.sort(Comparator.comparingLong(WaitSite::totalNanos).reversed().thenComparing(WaitSite::site));
+            out.put(lock, List.copyOf(sites));
+        });
+        return out;
     }
 
     /**

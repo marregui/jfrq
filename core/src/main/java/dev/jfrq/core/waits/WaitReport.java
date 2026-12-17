@@ -21,12 +21,13 @@ import dev.jfrq.core.util.Durations;
  *
  * @param info       the recording
  * @param siteKey    what a site is, in the words the report prints ({@code SiteKey.description})
+ * @param minNanos   the shortest wait reported, by its time inside the span ({@code --min}); 0 reports all
  * @param totalNanos the time of every wait reported
  * @param waits      how many waits are reported
  * @param clipped    how many of them began before the span or ended after it, and count only the part inside
  * @param classes    the waits by event type and class waited on
  */
-public record WaitReport(RecordingInfo info, String siteKey, long totalNanos, long waits, long clipped,
+public record WaitReport(RecordingInfo info, String siteKey, long minNanos, long totalNanos, long waits, long clipped,
         List<Monitor> classes) {
 
     /** How many classes were waited on: a class waited on and parked on is one, though it is two rows. */
@@ -38,11 +39,15 @@ public record WaitReport(RecordingInfo info, String siteKey, long totalNanos, lo
         return names.size();
     }
 
-    /** What text and HTML say was waited: {@code 25.3 s across 1137 waits on 2 classes}. */
+    /**
+     * What text and HTML say was waited: {@code 25.3 s across 1137 waits on 2 classes}, with
+     * {@code , each at least 10 ms} under {@code --min}.
+     */
     public String summary() {
         final int n = distinctClasses();
         return Durations.format(totalNanos) + " across " + waits + (waits == 1 ? " wait" : " waits") + " on " + n
-                + (n == 1 ? " class" : " classes");
+                + (n == 1 ? " class" : " classes")
+                + (minNanos > 0 ? ", each at least " + Durations.format(minNanos) : "");
     }
 
     /** What text and HTML say of the {@link #clipped} waits; only printed when there are any. */

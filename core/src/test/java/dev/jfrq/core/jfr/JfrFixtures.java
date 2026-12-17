@@ -50,6 +50,34 @@ public final class JfrFixtures {
         return file;
     }
 
+    /**
+     * Records {@code first}, then applies {@code change} to the running recording and records
+     * {@code second}: a file of at least two chunks whose settings differ between them. A dump of
+     * a running recording ends its chunk, so the change lands in the next one.
+     */
+    public static Path recordTwoChunks(
+            final Path dir,
+            final String name,
+            final Consumer<Recording> settings,
+            final Body first,
+            final Consumer<Recording> change,
+            final Body second
+    ) throws Exception {
+        final Path file = Files.createTempFile(dir, name, ".jfr");
+        try (final Recording r = new Recording()) {
+            r.enable("jdk.ActiveSetting");
+            settings.accept(r);
+            r.start();
+            first.run();
+            r.dump(Files.createTempFile(dir, name + "-first", ".jfr"));
+            change.accept(r);
+            second.run();
+            r.stop();
+            r.dump(file);
+        }
+        return file;
+    }
+
     /** Runs {@code body} on a thread with the given name and waits for it. */
     public static void onThread(final String name, final Body body) throws Exception {
         final Throwable[] failure = new Throwable[1];

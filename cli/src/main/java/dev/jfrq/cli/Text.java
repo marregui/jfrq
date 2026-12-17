@@ -101,9 +101,9 @@ final class Text {
         byCount.sort(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
         for (final Map.Entry<String, Long> e : byCount.subList(0, Math.min(top, byCount.size()))) {
             final String type = e.getKey();
-            t.row(type, e.getValue(), info.settings().containsKey(type) ? (info.isEnabled(type) ? "yes" : "no") : "",
-                    info.threshold(type).map(Durations::format).orElse(""),
-                    info.period(type).map(Durations::format).or(() -> info.setting(type, "period")).orElse(""));
+            t.row(type, e.getValue(), RecordingSummary.settingCell(info, type, "enabled"),
+                    RecordingSummary.settingCell(info, type, "threshold"),
+                    RecordingSummary.settingCell(info, type, "period"));
         }
         sb.append(t.render());
         if (byCount.size() > top) {
@@ -306,7 +306,7 @@ final class Text {
             sb.append("  ").append(r.noThrows()).append('\n');
         } else {
             sb.append(String.format(Locale.ROOT, "  %-8s %d jdk.JavaExceptionThrow%s\n", "Events", t.samples(),
-                    t.throttle() == null ? ", every one" : " (throttled at " + t.throttle()
+                    t.throttle() == null ? ", every one" : " (throttled at " + r.throttleInWords()
                             + ": every one below that rate, a sample above it; the shares below are of the events)"));
         }
         if (!t.errors().isEmpty()) {
@@ -325,7 +325,7 @@ final class Text {
                     c.message() == null ? "" : c.message().replace('\n', ' '));
         }
         sb.append(classes.render("    "));
-        sb.append("\n  BY SITE (").append(HealthReport.SITE_RULE).append(")\n");
+        sb.append("\n  BY SITE (").append(t.siteRule()).append(")\n");
         int n = 1;
         for (final HealthReport.SiteRow s : t.bySite().subList(0, Math.min(top, t.bySite().size()))) {
             sb.append(String.format(Locale.ROOT, "  %2d  %6d  %6s  %s  %s\n", n++, s.samples(), pct(s.share()), s.site(),
@@ -350,12 +350,14 @@ final class Text {
                     + "estimate for those, over the same stretches, is %s%s%s\n", "Counted", Bytes.format(r.countedBytes()),
                     r.countedByThread().size(), r.countedByThread().size() == 1 ? "thread that has" : "threads that have",
                     Bytes.format(r.estimatedOnCountedThreads()), errorNote(r), coverageNote(r)));
+        } else if (r.classFiltered()) {
+            sb.append(String.format(Locale.ROOT, "%-10s %s\n", "Counted", AllocationReport.NOT_BY_CLASS));
         } else if (r.isCounterOutsideWindow()) {
             sb.append(String.format(Locale.ROOT, "%-10s %s\n", "Counted", AllocationReport.NO_COUNTER_IN_WINDOW));
         }
         if (r.samples() == 0) {
             if (r.events() == 0) {
-                sb.append("\nNo allocation events. Record with the 'profile' settings, or enable jdk.ObjectAllocationSample.\n");
+                sb.append('\n').append(r.noEvents()).append('\n');
             } else {
                 sb.append("""
 
@@ -440,7 +442,7 @@ final class Text {
             }
             sb.append(root.key()).append(' ').append(pct(root.share()));
         }
-        final String hint = key == SiteKey.culpritMethod()
+        final String hint = !key.fromApp()
                 ? "  (--app PREFIX ranks by the innermost frame in one of them instead)" : "";
         return "  Packages " + sb + hint + "\n";
     }
@@ -514,7 +516,8 @@ final class Text {
         return sb.toString();
     }
 
-    static String locks(final ContentionReport r, final int top, final boolean bySite) {
+    /** {@code sites} is how many of the places a lock was waited for from are listed under it. */
+    static String locks(final ContentionReport r, final int top, final int sites, final boolean bySite) {
         final StringBuilder sb = new StringBuilder(header(r.info()));
         sb.append(settingsLine(r.info(), "Thresholds", "jdk.JavaMonitorEnter", "jdk.ThreadPark"));
         final String none = r.noContention();
@@ -562,14 +565,21 @@ final class Text {
                     if (g.locks().size() == 1) {
                         sb.append(String.format(Locale.ROOT, "  %s  %s\n", g.locks().getFirst().pretty(),
                                 Durations.format(g.longest().duration())));
+                        sb.append("    ").append(ContentionReport.sitesLine(r.waitSites(g.locks().getFirst()), sites))
+                                .append('\n');
                     } else {
                         sb.append(String.format(Locale.ROOT, "  %d locks with this stack, longest %s\n",
                                 g.locks().size(), Durations.format(g.longest().duration())));
                         for (final Wait.LockKey lock : shown(g.locks())) {
                             sb.append("    ").append(lock.pretty()).append('\n');
+                            sb.append("      ").append(ContentionReport.sitesLine(r.waitSites(lock), sites))
+                                    .append('\n');
                         }
                         if (g.locks().size() > NAMES_SHOWN) {
+                            // The folded locks' waits are placed too, summed by site, as HTML and JSON list them.
                             sb.append("    (+").append(g.locks().size() - NAMES_SHOWN).append(" more)\n");
+                            sb.append("      ").append(ContentionReport.sitesLine(r.waitSites(
+                                    g.locks().subList(NAMES_SHOWN, g.locks().size())), sites)).append('\n');
                         }
                     }
                     sb.append(g.longest().stack().pretty("        ", STACK_FRAMES));
@@ -707,7 +717,7 @@ final class Text {
         sb.append(settingsLine(r.info(), "Sampling", "jdk.ExecutionSample"));
         if (r.samples() == 0) {
             sb.append("\nNo execution samples. Record with the 'profile' or 'default' settings, or enable "
-                    + "jdk.ExecutionSample.\n");
+                    + "jdk.ExecutionSample; with --thread, check it against 'jfrq info'.\n");
             return sb.toString();
         }
         sb.append(String.format(Locale.ROOT, "%-10s %d of threads running Java code, in %d %s\n", "Samples",
@@ -740,6 +750,11 @@ final class Text {
         }
         if (r.groups().size() > top) {
             sb.append("  ").append(Listing.more(r.groups().size() - top, "families", "--top")).append('\n');
+        }
+        for (final HotReport.Group g : shown(r.groups(), top)) {
+            if (!g.alsoMatches().isEmpty()) {
+                sb.append("  ").append(RecordingSummary.alsoMatchesNote(g.name(), g.alsoMatches())).append('\n');
+            }
         }
 
         sb.append("\nLEAF METHODS\n");
@@ -776,11 +791,13 @@ final class Text {
     /** Example command lines are cut to this many characters; JSON has them whole. */
     private static final int EXAMPLE_CHARS = 100;
 
-    static String procs(final ProcessReport r, final int top) {
+    /** {@code sites}: the sites listed per command, {@code --sites}. */
+    static String procs(final ProcessReport r, final int top, final int sites) {
         final StringBuilder sb = new StringBuilder(header(r.info()));
         if (r.starts() == 0) {
             sb.append("\nNo process starts. jdk.ProcessStart is on in the 'default' and 'profile' settings; a "
-                    + "recording made with either started no process in its span.\n");
+                    + "recording made with either started no process in its span (with --thread, none by the "
+                    + "threads it matches).\n");
             return sb.toString();
         }
         sb.append(String.format(Locale.ROOT, "%-10s %d started, %s per minute, %d command%s\n", "Processes",
@@ -794,8 +811,7 @@ final class Text {
                     c.command()));
             sb.append("                    threads  ").append(Listing.listed(c.threads(), ProcessReport.SHOWN))
                     .append('\n');
-            sb.append("                    sites    ").append(Listing.listed(c.sites(), ProcessReport.SHOWN))
-                    .append('\n');
+            sb.append("                    sites    ").append(Listing.listed(c.sites(), sites)).append('\n');
             final String example = c.example().length() > EXAMPLE_CHARS
                     ? c.example().substring(0, EXAMPLE_CHARS - 1) + "…" : c.example();
             sb.append("                    e.g.     ").append(example).append('\n');
@@ -814,6 +830,11 @@ final class Text {
         sb.append(families.render("  "));
         if (r.families().size() > top) {
             sb.append("  ").append(Listing.more(r.families().size() - top, "families", "--top")).append('\n');
+        }
+        for (final ProcessReport.Family f : shown(r.families(), top)) {
+            if (!f.alsoMatches().isEmpty()) {
+                sb.append("  ").append(RecordingSummary.alsoMatchesNote(f.name(), f.alsoMatches())).append('\n');
+            }
         }
         return sb.toString();
     }

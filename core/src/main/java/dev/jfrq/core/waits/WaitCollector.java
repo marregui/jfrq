@@ -53,20 +53,24 @@ public final class WaitCollector implements JfrReader.Sink {
     private final ThreadFilter threads;
     private final Predicate<String> classes;
     private final SiteKey key;
+    private final long minNanos;
     private final ObjObjHashMap<String, Waits> waits = new ObjObjHashMap<>(64);
     private final ObjObjHashMap<String, Waits> parks = new ObjObjHashMap<>(64);
     private Interner interner = new Interner();
     private WaitReport report;
 
     /**
-     * @param threads which waiting threads are read, by name
-     * @param classes which classes waited on are read, by JVM name or as printed ({@code byte[]})
-     * @param key     which frame of a waiting stack names its site
+     * @param threads  which waiting threads are read, by name
+     * @param classes  which classes waited on are read, by JVM name or as printed ({@code byte[]})
+     * @param key      which frame of a waiting stack names its site
+     * @param minNanos the shortest wait counted, by its time inside the recording ({@code --min}); 0 counts all
      */
-    public WaitCollector(final Predicate<String> threads, final Predicate<String> classes, final SiteKey key) {
+    public WaitCollector(final Predicate<String> threads, final Predicate<String> classes, final SiteKey key,
+            final long minNanos) {
         this.threads = new ThreadFilter(threads);
         this.classes = classes;
         this.key = key;
+        this.minNanos = minNanos;
     }
 
     @Override
@@ -137,7 +141,8 @@ public final class WaitCollector implements JfrReader.Sink {
         monitors(WaitReport.Kind.PARK, parks, window, rows, totals);
         rows.sort(Comparator.comparingLong(WaitReport.Monitor::totalNanos).reversed()
                 .thenComparing(WaitReport.Monitor::className).thenComparing(WaitReport.Monitor::kind));
-        report = new WaitReport(info, key.description(), totals[0], totals[1], totals[2], List.copyOf(rows));
+        report = new WaitReport(info, key.description(), minNanos, totals[0], totals[1], totals[2],
+                List.copyOf(rows));
     }
 
     /** A row per class of {@code byClass} with time inside {@code window}; {@code totals}: time, waits, clipped. */
@@ -161,7 +166,7 @@ public final class WaitCollector implements JfrReader.Sink {
         for (int i = 0, n = w.stacks.size(); i < n; i++) {
             final Interval whole = new Interval(w.startsNanos.getQuick(i), w.endsNanos.getQuick(i));
             final long insideNanos = whole.clampTo(window).duration();
-            if (insideNanos <= 0) {
+            if (insideNanos <= 0 || insideNanos < minNanos) {
                 continue;
             }
             if (insideNanos < whole.duration()) {
@@ -182,7 +187,7 @@ public final class WaitCollector implements JfrReader.Sink {
             final String site = key.of(stack);
             sites.computeIfAbsent(site, _ -> new Acc()).merge(a);
             belowSites.computeIfAbsent(site, _ -> new HashMap<>())
-                    .computeIfAbsent(SiteKey.below(stack, at), _ -> new Acc()).merge(a);
+                    .computeIfAbsent(key.below(stack, at), _ -> new Acc()).merge(a);
             all.merge(a);
         }
         final List<WaitReport.Site> siteRows = new ArrayList<>(sites.size());

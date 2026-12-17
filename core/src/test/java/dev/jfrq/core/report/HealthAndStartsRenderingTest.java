@@ -55,7 +55,8 @@ class HealthAndStartsRenderingTest {
         return new HealthReport(info(file), List.of(), new HealthReport.Gc(Map.of("G1New", 4L),
                 Map.of("G1 Evacuation Pause", 4L), 0, S / 50, 30 * MB, 12, Nulls.LONG_NULL, Nulls.LONG_NULL),
                 List.of(bytes(HealthReport.HEAP_AFTER_GC, 20 * MB, 400 * MB)), new HealthReport.Threads(7, 30),
-                new HealthReport.Throwables(500, 50 * S, 0, null, List.of(), List.of(), Map.of()),
+                new HealthReport.Throwables(500, 50 * S, 0, null, List.of(), List.of(), Map.of(),
+                        HealthReport.SITE_RULE),
                 new ThreadCpu.Result(Map.of(), 0.086, 100, 10), nmt, List.of("the JVM's figure is wrong"));
     }
 
