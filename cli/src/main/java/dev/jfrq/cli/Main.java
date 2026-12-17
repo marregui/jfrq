@@ -46,6 +46,7 @@ import dev.jfrq.core.procs.ProcessReport;
 import dev.jfrq.core.report.Html;
 import dev.jfrq.core.report.Json;
 import dev.jfrq.core.report.RecordingSummary;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.report.ThreadCensus;
 import dev.jfrq.core.stalls.IdleMatcher;
 import dev.jfrq.core.stalls.StallCollector;
@@ -358,7 +359,7 @@ public final class Main {
     }
 
     private record Waits(Path recording, int top, int sites, Glob threads, Glob monitors, long min, SiteKey key,
-            Path html) implements Question {
+            long bucket, Path html) implements Question {
     }
 
     /** {@code classes} is empty without {@code --class}. */
@@ -367,11 +368,11 @@ public final class Main {
     }
 
     private record Locks(Path recording, int top, int sites, long min, Glob threads, Glob locks,
-            IdleMatcher workWaits, boolean bySite, SiteKey key, Path html) implements Question {
+            IdleMatcher workWaits, boolean bySite, SiteKey key, long bucket, Path html) implements Question {
     }
 
     private record Stalls(Path recording, int top, Glob threads, long gap, IdleMatcher idle,
-            IdleMatcher workWaits, SiteKey culprit, Path html) implements Question {
+            IdleMatcher workWaits, SiteKey culprit, long bucket, Path html) implements Question {
     }
 
     /** {@code others} are the recordings after the first, compared with it; empty for one. */
@@ -393,12 +394,22 @@ public final class Main {
     }
 
     private static Hot hot(final Args args, final Path recording) {
-        final long bucket = args.durationOption("bucket", "5m", false);
+        return new Hot(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("thread").orElse(Glob.any()), siteKey(args), bucket(args),
+                htmlTarget(args, recording, null));
+    }
+
+    /** {@code --bucket}: a positive finite duration, or {@link Series#AUTO} for {@code auto} and when absent. */
+    private static long bucket(final Args args) {
+        final Optional<String> value = args.option("bucket");
+        if (value.isEmpty() || value.orElseThrow().equals("auto")) {
+            return Series.AUTO;
+        }
+        final long bucket = args.durationOption("bucket", "auto", false);
         if (bucket == Durations.INFINITE) {
             throw new Args.UsageException("--bucket must be finite");
         }
-        return new Hot(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
-                args.globs("thread").orElse(Glob.any()), siteKey(args), bucket, htmlTarget(args, recording, null));
+        return bucket;
     }
 
     private static Procs procs(final Args args, final Path recording) {
@@ -409,7 +420,8 @@ public final class Main {
     private static Waits waits(final Args args, final Path recording) {
         return new Waits(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
                 args.globs("thread").orElse(Glob.any()), args.globs("class").orElse(Glob.any()),
-                args.durationOption("min", "0", true), siteKey(args), htmlTarget(args, recording, null));
+                args.durationOption("min", "0", true), siteKey(args), bucket(args),
+                htmlTarget(args, recording, null));
     }
 
     private static Alloc alloc(final Args args, final Path recording) throws IOException {
@@ -440,7 +452,8 @@ public final class Main {
         final Path html = htmlTarget(args, recording, null);
         for (final Path other : others) {
             if (html != null && sameFile(html, other)) {
-                throw new Args.UsageException("--html " + html + " is a recording being read; the report would replace it");
+                throw new Args.UsageException("--html " + html
+                        + " is a recording being read; the report would replace it");
             }
         }
         return new Health(recording, List.copyOf(others), args.top(), siteKey(args), html);
@@ -521,7 +534,8 @@ public final class Main {
     }
 
     private int waits(final Waits q) throws IOException {
-        final WaitCollector collector = new WaitCollector(q.threads(), q.monitors(), q.key(), q.min());
+        final WaitCollector collector = new WaitCollector(q.threads(), q.monitors(), q.key(), q.min(),
+                q.bucket());
         JfrReader.read(q.recording(), window, collector);
         phase("read");
         final WaitReport report = collector.report();
@@ -558,13 +572,13 @@ public final class Main {
         final long min = args.durationOption("min", "0", true);
         return new Locks(recording, top, args.positive("sites", Listing.SITES_SHOWN), min,
                 args.globs("thread").orElse(Glob.any()), args.globs("class").orElse(Glob.any()), workWaits(args),
-                args.flag("by-site"), siteKey(args), htmlTarget(args, recording, null));
+                args.flag("by-site"), siteKey(args), bucket(args), htmlTarget(args, recording, null));
     }
 
     private int locks(final Locks q) throws IOException {
         final Glob locks = q.locks();
         final ContentionCollector collector = new ContentionCollector(q.min(), q.threads(), q.workWaits(),
-                lock -> locks.test(lock.pretty()) || locks.test(lock.prettyClass()), q.key());
+                lock -> locks.test(lock.pretty()) || locks.test(lock.prettyClass()), q.key(), q.bucket());
         JfrReader.read(q.recording(), window, collector);
         phase("read");
         out.print(json ? Json.locks(collector.report(), q.top(), q.bySite(), VERSION)
@@ -638,15 +652,18 @@ public final class Main {
         } catch (final IllegalArgumentException e) {
             throw new Args.UsageException("--idle: " + e.getMessage());
         }
-        return new Stalls(recording, top, threads, gap, idle, none ? IdleMatcher.none() : IdleMatcher.forWorkWaits(idle),
-                siteKey(args), htmlTarget(args, recording, null));
+        return new Stalls(recording, top, threads, gap, idle,
+                none ? IdleMatcher.none() : IdleMatcher.forWorkWaits(idle), siteKey(args), bucket(args),
+                htmlTarget(args, recording, null));
     }
 
     private int stalls(final Stalls q) throws IOException {
-        final StallCollector collector = new StallCollector(q.threads(), q.idle(), q.workWaits(), q.gap(), q.culprit());
+        final StallCollector collector = new StallCollector(q.threads(), q.idle(), q.workWaits(), q.gap(), q.culprit(),
+                q.bucket());
         JfrReader.read(q.recording(), window, collector);
         phase("read");
-        out.print(json ? Json.stalls(collector.report(), q.top(), VERSION) : Text.stalls(collector.report(), q.top()));
+        out.print(json ? Json.stalls(collector.report(), q.top(), VERSION)
+                : Text.stalls(collector.report(), q.top()));
         html(q.html(), () -> Html.stalls(collector.report(), q.top()));
         phase("render");
         return 0;
@@ -786,7 +803,8 @@ public final class Main {
             }
             jvms.sort(null);
             jvm = jvms.getLast();
-            more = jvms.size() == 1 ? "" : " (it holds " + jvms.size() + " JVMs' directories; that is the last by name)";
+            more = jvms.size() == 1 ? ""
+                    : " (it holds " + jvms.size() + " JVMs' directories; that is the last by name)";
         }
         // The newest chunk is the one the JVM was writing when it stopped: unfinished, and no reader,
         // the JDK's included, can read it; the ones before it are complete.
@@ -833,7 +851,8 @@ public final class Main {
             throw new Args.UsageException("--html " + target + ": cannot write in " + parent);
         }
         if (sameFile(target, recording) || (baseline != null && sameFile(target, baseline))) {
-            throw new Args.UsageException("--html " + target + " is a recording being read; the report would replace it");
+            throw new Args.UsageException("--html " + target
+                    + " is a recording being read; the report would replace it");
         }
         return target;
     }

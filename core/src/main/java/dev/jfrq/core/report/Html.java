@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.LongFunction;
 import java.util.regex.Pattern;
 
 import dev.jfrq.core.alloc.AllocationDiff;
@@ -95,7 +96,8 @@ public final class Html {
         p.h2("Threads, most stalled first");
         final List<StallReport.ThreadSummary> stalled = report.stalledThreads();
         final List<StallReport.ThreadSummary> shown = stalled.size() > top ? stalled.subList(0, top) : stalled;
-        final String rest = StallReport.notListed(stalled.size() - shown.size(), report.threads().size() - stalled.size());
+        final String rest = StallReport.notListed(stalled.size() - shown.size(),
+                report.threads().size() - stalled.size());
         if (!rest.isEmpty()) {
             p.kv("Not listed", rest);
         }
@@ -103,7 +105,8 @@ public final class Html {
                 "Worst");
         for (final StallReport.ThreadSummary t : shown) {
             p.row(t.thread().name(), t.samples(), Durations.formatOrDash(t.javaCadenceNanos()),
-                    Durations.formatOrDash(t.nativeCadenceNanos()), t.unseenBelow(report.info().span().duration()), t.stalls(),
+                    Durations.formatOrDash(t.nativeCadenceNanos()),
+                    t.unseenBelow(report.info().span().duration()), t.stalls(),
                     Durations.format(t.stalledNanos()), Durations.format(t.worstNanos()));
         }
         p.tableEnd();
@@ -117,6 +120,15 @@ public final class Html {
 
         p.h2("Timeline");
         p.raw(stallTimeline(report));
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        final int columns = Math.min(stalled.size(), Math.min(top, TIMELINE_ROWS));
+        final Function<ThreadRef, Series> timelines = report.timelines();
+        for (final StallReport.ThreadSummary t : stalled.subList(0, columns)) {
+            names.add(t.thread().name());
+            series.add(timelines.apply(t.thread()));
+        }
+        timelineTable(p, report.info(), "stalled time", names, series, Html::duration);
 
         final List<Stall> explained = report.explained();
         final List<Stall> listed = StallReport.top(explained, Math.max(top, MIN_LISTED));
@@ -172,7 +184,8 @@ public final class Html {
         for (final Stall s : stalls) {
             final int row = n++;
             p.row(row, s.thread().name(), Durations.at(s.start(), report.info().originNanos()),
-                    Durations.format(s.duration()), s.verdict(), s.detail(), s.evidence().name().toLowerCase(Locale.ROOT));
+                    Durations.format(s.duration()), s.verdict(), s.detail(),
+                    s.evidence().name().toLowerCase(Locale.ROOT));
             if (!s.meanwhile().isEmpty()) {
                 final StringBuilder seen = new StringBuilder(Meanwhile.LABEL).append(':');
                 for (final Meanwhile m : s.meanwhile()) {
@@ -303,6 +316,7 @@ public final class Html {
 
         p.h2("Timeline");
         p.raw(lockTimeline(report, top));
+        lockBuckets(p, report, top, bySite);
 
         final List<ContentionReport.Convoy> convoys = report.convoys(5, top);
         if (!convoys.isEmpty()) {
@@ -364,6 +378,26 @@ public final class Html {
         p.tableEnd();
     }
 
+    /** The contended wait of the first ranked locks, or of the first sites under {@code --by-site}, per bucket. */
+    private static void lockBuckets(final Page p, final ContentionReport report, final int top, final boolean bySite) {
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        final int shown = Math.min(top, TIMELINE_ROWS);
+        if (bySite) {
+            int n = 1;
+            for (final ContentionReport.SiteStats s : report.lockSites(shown)) {
+                names.add("Site " + n++);
+                series.add(report.timeline(s.locks()));
+            }
+        } else {
+            for (final ContentionReport.LockStats l : report.locks(shown)) {
+                names.add(l.lock().pretty());
+                series.add(report.timeline(List.of(l.lock())));
+            }
+        }
+        timelineTable(p, report.info(), "contended wait", names, series, Html::duration);
+    }
+
     private static String lockTimeline(final ContentionReport report, final int top) {
         final Interval span = report.info().span();
         final List<String> labels = new ArrayList<>();
@@ -384,8 +418,8 @@ public final class Html {
             rows.add(longest(boxes));
         }
         final StringBuilder legend = new StringBuilder("<p class=\"legend\">");
-        threadColours.forEach((name, colour) -> legend.append("<span class=\"key\"><i style=\"background:").append(colour)
-                .append("\"></i>").append(escape(name)).append("</span> "));
+        threadColours.forEach((name, colour) -> legend.append("<span class=\"key\"><i style=\"background:")
+                .append(colour).append("\"></i>").append(escape(name)).append("</span> "));
         legend.append("</p>");
         return timeline(span, report.info().originNanos(), labels, rows) + legend;
     }
@@ -432,24 +466,51 @@ public final class Html {
             p.row(c.count(), pct(r.share(c.count())), c.name());
         }
         p.tableEnd();
-        p.h2("Timeline (samples per " + Durations.format(r.bucketNanos()) + ", UTC)");
-        final List<HotReport.Group> heads = Json.top(r.groups(), HotReport.TIMELINE_GROUPS);
-        final List<String> headers = new ArrayList<>(List.of("From", "All"));
-        for (final HotReport.Group g : heads) {
-            headers.add(g.name());
+        final List<String> names = new ArrayList<>(List.of("All"));
+        final List<Series> series = new ArrayList<>(List.of(r.timeline()));
+        for (final HotReport.Group g : Json.top(r.groups(), HotReport.TIMELINE_GROUPS)) {
+            names.add(g.name());
+            series.add(g.timeline());
         }
+        timelineTable(p, r.info(), "samples", names, series, n -> n);
+        return p.finish();
+    }
+
+    /**
+     * A timeline table: one row per bucket, the bucket's start as an offset from the file's start
+     * and the time of day, then one column per series, each value through {@code cell}. The series
+     * share one cut; the last row says when the window's end cuts it short. Nothing without a series.
+     */
+    private static void timelineTable(final Page p, final RecordingInfo info, final String quantity,
+                                      final List<String> names, final List<Series> series,
+                                      final LongFunction<Object> cell) {
+        if (series.isEmpty()) {
+            return;
+        }
+        final Series cut = series.getFirst();
+        p.h2("Timeline (" + quantity + " per " + Durations.format(cut.bucketNanos())
+                + " from the window's start, UTC)");
+        final List<String> headers = new ArrayList<>(List.of("From"));
+        headers.addAll(names);
         p.tableStart(headers.toArray(String[]::new));
-        for (int b = 0; b < r.buckets(); b++) {
+        for (int b = 0; b < cut.size(); b++) {
             final List<Object> cells = new ArrayList<>(headers.size());
-            cells.add(Durations.clock(r.bucketStartNanos(b)));
-            cells.add(r.bucketTotal(b));
-            for (final HotReport.Group g : heads) {
-                cells.add(g.timeline().get(b));
+            final String from = Durations.at(cut.bucketStartNanos(b), info.originNanos());
+            cells.add(b == cut.size() - 1 && cut.isLastPartial() ? from + " (partial)" : from);
+            for (final Series s : series) {
+                cells.add(cell.apply(s.value(b)));
             }
             p.row(cells.toArray());
         }
         p.tableEnd();
-        return p.finish();
+    }
+
+    /** Ranked rows given a column of their own in a waits, locks or stalls timeline, as hot's families. */
+    private static final int TIMELINE_ROWS = HotReport.TIMELINE_GROUPS;
+
+    /** The cell of a timeline of nanoseconds. */
+    private static Object duration(final long nanos) {
+        return Durations.format(nanos);
     }
 
     /** {@code jfrq procs}: the same tables as the text, cut to the same limits; {@code sites} per command. */
@@ -530,6 +591,13 @@ public final class Html {
                     "");
         }
         p.tableEnd();
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        for (final WaitReport.Monitor m : Json.top(r.classes(), Math.min(top, TIMELINE_ROWS))) {
+            names.add(ClassNames.pretty(m.className()));
+            series.add(m.timeline());
+        }
+        timelineTable(p, r.info(), "wait time", names, series, Html::duration);
         return p.finish();
     }
 
@@ -650,7 +718,8 @@ public final class Html {
                     + String.format(Locale.ROOT, ", %.2f%% of the time", 100.0 * gc.pauseNanos()
                     / Math.max(1, r.info().span().duration()))
                     + (gc.gcTimeRatio() == Nulls.INT_NULL ? "" : String.format(Locale.ROOT,
-                    " (the JVM's goal: at most %.1f%%, GCTimeRatio %d)", 100.0 / (1 + gc.gcTimeRatio()), gc.gcTimeRatio())));
+                    " (the JVM's goal: at most %.1f%%, GCTimeRatio %d)", 100.0 / (1 + gc.gcTimeRatio()),
+                    gc.gcTimeRatio())));
             p.kv("Longest", Durations.format(gc.longestPauseNanos()) + (gc.pauseTargetNanos() == Nulls.LONG_NULL
                     ? " (no pause target set)" : " (target " + Durations.format(gc.pauseTargetNanos()) + ")"));
             if (gc.maxHeapBytes() != Nulls.LONG_NULL) {
@@ -684,7 +753,8 @@ public final class Html {
         if (!r.nativeMemory().isEmpty()) {
             p.h2("Native memory (" + HealthReport.NATIVE_MEMORY_RULE + ")");
             p.tableStart("Category", "Start", "End", "Min", "Max", "Floor, first third", "Floor, last third");
-            for (final HealthReport.Series s : r.nativeMemory().subList(0, (int) Math.min(top + 1L, r.nativeMemory().size()))) {
+            for (final HealthReport.Series s
+                    : r.nativeMemory().subList(0, (int) Math.min(top + 1L, r.nativeMemory().size()))) {
                 p.row(s.name(), s.format(s.start()), s.format(s.end()), s.format(s.min()), s.format(s.max()),
                         s.format(s.floorFirst()), s.format(s.floorLast()));
             }
@@ -694,8 +764,8 @@ public final class Html {
         p.h2("Throwables created (counted in the constructor: a rethrow does not count again)");
         final double rate = t.rate();
         p.kv("Created", Double.isNaN(rate) ? "unknown: jdk.ExceptionStatistics was not recorded twice"
-                : String.format(Locale.ROOT, "%d in %s = %.1f/s, exactly", t.created(), Durations.format(t.createdNanos()),
-                rate));
+                : String.format(Locale.ROOT, "%d in %s = %.1f/s, exactly", t.created(),
+                Durations.format(t.createdNanos()), rate));
         p.kv("Events", t.samples() == 0 ? r.noThrows() : t.samples() + " jdk.JavaExceptionThrow"
                 + (t.throttle() == null ? ", every one"
                 : " (throttled at " + r.throttleInWords()
@@ -861,7 +931,8 @@ public final class Html {
         p.warnings(diff.warnings());
         p.kv("Change", Bytes.signedRate(diff.total().delta()) + " (" + ratio(diff.total().ratio()) + ")");
         p.para("Rates are bytes/second so recordings of different length compare. The sample counts are the "
-                + "evidence behind each change: a few hundred percent on a handful of samples is noise, not a finding.");
+                + "evidence behind each change: a few hundred percent on a handful of samples "
+                + "is noise, not a finding.");
 
         final AllocationReport.Support before = diff.baseline().support();
         final AllocationReport.Support after = diff.current().support();
@@ -976,15 +1047,17 @@ public final class Html {
                 .append(height).append("\" xmlns=\"http://www.w3.org/2000/svg\">\n");
         for (int r = 0; r < rows.size(); r++) {
             final int y = r * ROW_HEIGHT;
-            svg.append("<text x=\"0\" y=\"").append(y + 15).append("\" class=\"lbl\">").append(escape(trunc(labels.get(r))))
-                    .append("</text>\n");
+            svg.append("<text x=\"0\" y=\"").append(y + 15).append("\" class=\"lbl\">")
+                    .append(escape(trunc(labels.get(r)))).append("</text>\n");
             svg.append("<rect x=\"").append(LABEL_WIDTH).append("\" y=\"").append(y + 3).append("\" width=\"")
-                    .append(TIMELINE_WIDTH).append("\" height=\"").append(ROW_HEIGHT - 6).append("\" class=\"track\"/>\n");
+                    .append(TIMELINE_WIDTH).append("\" height=\"").append(ROW_HEIGHT - 6)
+                    .append("\" class=\"track\"/>\n");
             for (final Box b : rows.get(r)) {
                 final double x = LABEL_WIDTH + (b.interval.start() - span.start()) * scale;
                 final double w = Math.max(1.5, b.interval.duration() * scale);
-                svg.append("<rect x=\"").append(fmt(x)).append("\" y=\"").append(y + 3).append("\" width=\"").append(fmt(w))
-                        .append("\" height=\"").append(ROW_HEIGHT - 6).append("\" fill=\"").append(b.colour)
+                svg.append("<rect x=\"").append(fmt(x)).append("\" y=\"").append(y + 3)
+                        .append("\" width=\"").append(fmt(w)).append("\" height=\"").append(ROW_HEIGHT - 6)
+                        .append("\" fill=\"").append(b.colour)
                         .append("\"><title>").append(escape(b.title)).append("</title></rect>\n");
             }
         }
@@ -1150,15 +1223,20 @@ public final class Html {
             dl:empty { display: none; }
             dt { font-weight: 600; } dd { margin: 0; }
             table { border-collapse: collapse; width: 100%; margin: 0.5em 0; }
-            th, td { text-align: left; padding: 0.3em 0.6em; border-bottom: 1px solid var(--cell); vertical-align: top; }
-            th { background: var(--head); } td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+            th, td { text-align: left; padding: 0.3em 0.6em; border-bottom: 1px solid var(--cell);
+                     vertical-align: top; }
+            th { background: var(--head); }
+            td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
             tr.stack td { padding: 0 0.6em 0.6em 2em; border-bottom: 1px solid var(--cell); }
             pre { margin: 0; font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
-            ul.warn { background: var(--warn-bg); border-left: 4px solid var(--warn-edge); padding: 0.6em 1em 0.6em 2em; }
+            ul.warn { background: var(--warn-bg); border-left: 4px solid var(--warn-edge);
+                      padding: 0.6em 1em 0.6em 2em; }
             svg.timeline { width: 100%; height: auto; font: 11px sans-serif; }
-            svg .track { fill: var(--track); } svg .lbl { fill: var(--fg); } svg .axis { fill: var(--faint); text-anchor: middle; }
+            svg .track { fill: var(--track); } svg .lbl { fill: var(--fg); }
+            svg .axis { fill: var(--faint); text-anchor: middle; }
             p.legend .key { white-space: nowrap; }
-            p.legend i { display: inline-block; width: 12px; height: 12px; margin: 0 4px 0 10px; vertical-align: middle; }
+            p.legend i { display: inline-block; width: 12px; height: 12px; margin: 0 4px 0 10px;
+                         vertical-align: middle; }
             p.foot { color: var(--faint); margin-top: 3em; }
             """;
 }

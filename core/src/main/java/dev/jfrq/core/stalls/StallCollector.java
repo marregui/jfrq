@@ -28,6 +28,7 @@ import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.stalls.Timeline.Block;
 import dev.jfrq.core.stalls.Timeline.BlockKind;
 import dev.jfrq.core.stalls.Timeline.Pause;
@@ -130,6 +131,7 @@ public final class StallCollector implements JfrReader.Sink {
     /** Under {@code --app}, what names the site of a thread seen during a stall; {@code null} without it. */
     private final SiteKey siteKey;
     private final StallAnalysis analysis;
+    private final long bucketNanos;
     /** Every thread seen in a thread event, watched or not, with the filter's verdict. */
     private final ObjObjHashMap<ThreadRef, ThreadEvents> threads = new ObjObjHashMap<>(256);
     private final LongList gcPauses = new LongList(64 * GC_SLOT);
@@ -163,7 +165,14 @@ public final class StallCollector implements JfrReader.Sink {
     /** @param culpritKey what names a busy run's culprit ({@code --app}); see {@link StallAnalysis} */
     public StallCollector(final Predicate<String> threadFilter, final IdleMatcher idle, final IdleMatcher workWaits,
                           final long gapNanos, final SiteKey culpritKey) {
+        this(threadFilter, idle, workWaits, gapNanos, culpritKey, Series.AUTO);
+    }
+
+    /** @param bucketNanos the resolution of {@link StallReport#timelines}, positive, or {@link Series#AUTO} */
+    public StallCollector(final Predicate<String> threadFilter, final IdleMatcher idle, final IdleMatcher workWaits,
+                          final long gapNanos, final SiteKey culpritKey, final long bucketNanos) {
         this.threadFilter = threadFilter;
+        this.bucketNanos = bucketNanos;
         this.idle = idle;
         this.bystanderIdle = IdleMatcher.forBystanders(idle);
         this.siteKey = culpritKey.fromApp() ? culpritKey : null;
@@ -299,17 +308,23 @@ public final class StallCollector implements JfrReader.Sink {
                     Events.longOr(e, Fields.BYTES_READ, 0, interner));
             case EventKinds.SOCKET_WRITE -> block(t, e, BlockKind.SOCKET_WRITE, peerNames.to(peer(e)),
                     Events.longOr(e, Fields.BYTES_WRITTEN, 0, interner));
-            case EventKinds.FILE_READ -> block(t, e, BlockKind.FILE_READ, Events.stringOr(e, Fields.PATH, "?", interner),
+            case EventKinds.FILE_READ -> block(t, e, BlockKind.FILE_READ,
+                    Events.stringOr(e, Fields.PATH, "?", interner),
                     Events.longOr(e, Fields.BYTES_READ, 0, interner));
-            case EventKinds.FILE_WRITE -> block(t, e, BlockKind.FILE_WRITE, Events.stringOr(e, Fields.PATH, "?", interner),
+            case EventKinds.FILE_WRITE -> block(t, e, BlockKind.FILE_WRITE,
+                    Events.stringOr(e, Fields.PATH, "?", interner),
                     Events.longOr(e, Fields.BYTES_WRITTEN, 0, interner));
-            case EventKinds.FILE_FORCE -> block(t, e, BlockKind.FILE_FORCE, Events.stringOr(e, Fields.PATH, "?", interner), 0);
+            case EventKinds.FILE_FORCE -> block(t, e, BlockKind.FILE_FORCE,
+                    Events.stringOr(e, Fields.PATH, "?", interner), 0);
             default -> {
             }
         }
     }
 
-    private void block(final ThreadEvents t, @Transient final RecordedEvent e, final BlockKind kind, final String detail,
+    private void block(final ThreadEvents t,
+                       @Transient final RecordedEvent e,
+                       final BlockKind kind,
+                       final String detail,
                        final long bytes) {
         t.blocks.add(new Block(Events.interval(e), kind, detail, Events.stack(e, interner), bytes));
     }
@@ -395,7 +410,10 @@ public final class StallCollector implements JfrReader.Sink {
             }
             timelines.add(new ThreadTimeline(thread, samples, blocks.toList(), lifeStart, lifeEnd));
         }
-        report = analysis.analyse(info, timelines.toList(), pauses(), parks, silentThreads(info), shares, bystanders);
+        final StallReport r = analysis.analyse(info, timelines.toList(), pauses(), parks, silentThreads(info), shares,
+                bystanders);
+        report = new StallReport(r.info(), r.gapNanos(), r.threads(), r.stalls(), r.pauses(), r.warnings(),
+                bucketNanos);
     }
 
     /** A thread's life inside the window, from its start and end events where it has them. */
@@ -442,7 +460,8 @@ public final class StallCollector implements JfrReader.Sink {
             final int slot = i * GC_SLOT;
             final long gcId = gcPauses.getQuick(slot + GC_ID);
             gcs.add(new Pause(new Interval(gcPauses.getQuick(slot + GC_START), gcPauses.getQuick(slot + GC_END)),
-                    PauseKind.GC, gcId == Nulls.LONG_NULL ? gcNames.getQuick(i) : gcNames.getQuick(i) + " (gcId " + gcId + ")"));
+                    PauseKind.GC,
+                    gcId == Nulls.LONG_NULL ? gcNames.getQuick(i) : gcNames.getQuick(i) + " (gcId " + gcId + ")"));
         }
         gcs.sort(PAUSE_BY_INTERVAL);
         final long longestGc = Sorts.maxDuration(gcs, PAUSE_DURATION);

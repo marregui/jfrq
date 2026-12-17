@@ -9,6 +9,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 
 import dev.jfrq.core.alloc.AllocationDiff;
 import dev.jfrq.core.alloc.AllocationReport;
@@ -254,7 +255,8 @@ public final class Json {
         for (final RecordingSummary.Family f : top(families, top)) {
             w.object();
             w.name("family").value(f.name());
-            w.name("glob").value(f.count() > 1 ? RecordingSummary.glob(f.example()) : RecordingSummary.literal(f.example()));
+            w.name("glob").value(f.count() > 1 ? RecordingSummary.glob(f.example())
+                    : RecordingSummary.literal(f.example()));
             w.name("threads").value(f.count());
             w.name("seen").value(f.seen());
             w.name("virtual").value(f.virtual());
@@ -419,6 +421,7 @@ public final class Json {
         w.name("threadsWithStalls").value(stalled.size());
         w.name("threadsWithoutStalls").value(r.threads().size() - stalled.size());
         w.name("threads").array();
+        final Function<ThreadRef, Series> timelines = r.timelines();
         for (final StallReport.ThreadSummary t : shown) {
             w.object();
             thread(w, t.thread());
@@ -431,6 +434,7 @@ public final class Json {
             w.name("stalls").value(t.stalls());
             w.name("stalledNanos").value(t.stalledNanos());
             w.name("worstNanos").value(t.worstNanos());
+            series(w, timelines.apply(t.thread()), info);
             w.end();
         }
         w.end();
@@ -539,6 +543,7 @@ public final class Json {
                 w.name("locks").strings(locks);
                 w.name("waiters").strings(names(s.waiters()));
                 w.name("heldBy").strings(names(s.owners()));
+                series(w, r.timeline(s.locks()), info);
                 w.name("stack");
                 stackValue(w, s.longest().stack(), ContentionReport.SITE_FRAMES);
                 w.end();
@@ -551,6 +556,7 @@ public final class Json {
             for (final ContentionReport.LockStats l : top(locks, top)) {
                 w.object();
                 lockStats(w, l);
+                series(w, r.timeline(List.of(l.lock())), info);
                 final List<ContentionReport.WaitSite> sites = r.waitSites(l.lock());
                 w.name("sitesFound").value(sites.size());
                 w.name("sites").array();
@@ -682,10 +688,11 @@ public final class Json {
             }
             w.end();
             w.name("timeline").array();
-            for (final long n : g.timeline()) {
-                w.value(n);
+            for (int b = 0; b < g.timeline().size(); b++) {
+                w.value(g.timeline().value(b));
             }
             w.end();
+            series(w, g.timeline(), r.info());
             w.name("alsoMatches").strings(g.alsoMatches());
             w.end();
         }
@@ -785,6 +792,7 @@ public final class Json {
             w.name("totalNanos").value(m.totalNanos());
             w.name("waits").value(m.waits());
             w.name("maxNanos").value(m.maxNanos());
+            series(w, m.timeline(), info);
             w.name("sitesFound").value(m.sites().size());
             w.name("sites").array();
             for (final WaitReport.Site site : top(m.sites(), top)) {
@@ -1003,6 +1011,23 @@ public final class Json {
         w.name("thread").value(t.name());
         w.name("threadId").value(t.id());
         w.name("virtual").value(t.isVirtual());
+    }
+
+    /**
+     * {@code "series": {"bucketNanos", "startOffsetNanos", "values", "lastPartial"}}: a ranked row's
+     * quantity per {@code --bucket}, the first bucket's start as an offset from the file's start.
+     */
+    private static void series(final Writer w, final Series s, final RecordingInfo info) {
+        w.name("series").object();
+        w.name("bucketNanos").value(s.bucketNanos());
+        w.name("startOffsetNanos").value(s.startNanos() - info.originNanos());
+        w.name("values").array();
+        for (int b = 0; b < s.size(); b++) {
+            w.value(s.value(b));
+        }
+        w.end();
+        w.name("lastPartial").value(s.isLastPartial());
+        w.end();
     }
 
     private static void instant(final Writer w, final long nanos, final RecordingInfo info) {
