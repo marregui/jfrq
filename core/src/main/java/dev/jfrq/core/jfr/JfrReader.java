@@ -51,7 +51,9 @@ import dev.jfrq.core.util.Durations;
  * recording's data span independently of which events are subscribed, and they reveal a
  * truncated, damaged or still-being-written file, which the JDK parser would otherwise
  * turn into a silently empty answer. Complete chunks behind a damaged one are read from a
- * temporary copy without it, because the parser reads nothing after the damage. Consequences for {@link RecordingInfo}: event counts and
+ * temporary copy without it, because the parser reads nothing after the damage, and a file
+ * that joins recordings is read one recording at a time from such a copy, so each is read
+ * with its own event type ids. Consequences for {@link RecordingInfo}: event counts and
  * threads cover the event types that were read; the span is the file's own, taken from
  * the headers alone, so every command reports the same span for the same file (an event
  * that sticks out of it, such as a safepoint the final chunk rotation ends, is clipped by
@@ -159,17 +161,24 @@ public final class JfrReader {
             s.begin(pass.interner);
         }
         // The parser reads nothing after the first damage, so complete chunks behind one are
-        // handed to it in a copy without the damage.
-        final Path source = chunks.readableInPlace() ? file : Files.createTempFile("jfrq-", ".jfr");
+        // handed to it in a copy without the damage; a file that joins runs is read one run at a time.
+        final List<Chunks> runs = runs(chunks);
+        final Path source = runs.size() == 1 && chunks.readableInPlace() ? file : Files.createTempFile("jfrq-", ".jfr");
         if (source != file) {
             // A copy can be as large as the recording: gone even if the process is stopped mid-read.
             source.toFile().deleteOnExit();
         }
         try {
-            if (source != file) {
-                chunks.copyComplete(file, source);
+            if (source == file) {
+                stream(source, pass);
+            } else {
+                for (final Chunks run : runs) {
+                    run.copyComplete(file, source);
+                    // Type ids are the run's own: the next run's metadata is read afresh.
+                    pass.typeNames.clear();
+                    stream(source, pass);
+                }
             }
-            stream(source, pass);
             if (pass.failures > 0) {
                 warnings.add(pass.failures + " event(s) could not be handled and are missing from every figure;"
                         + " the first failure: " + pass.firstFailure);
@@ -279,6 +288,28 @@ public final class JfrReader {
     }
 
     /**
+     * The complete chunks cut into runs: a run ends where the next chunk does not start where it
+     * ends ({@link #joins}), so a file that joins recordings is read one recording at a time. The
+     * parser reads the type ids of a chunk's metadata only when its metadata id changes, and two
+     * JVMs can write the same metadata id over different type ids: read in one stream, the second
+     * run's {@code jdk.ActiveSetting} would name its types by the first run's ids. Two runs whose
+     * chunks abut within {@link #JOIN_TOLERANCE_NANOS} stay one run.
+     */
+    private static List<Chunks> runs(final Chunks chunks) {
+        final List<Chunks> runs = new ArrayList<>(1);
+        final List<Chunks.Header> headers = chunks.headers();
+        int from = 0;
+        for (int i = 1, n = headers.size(); i <= n; i++) {
+            if (i == n
+                    || Math.abs(headers.get(i).startNanos() - headers.get(i - 1).endNanos()) > JOIN_TOLERANCE_NANOS) {
+                runs.add(new Chunks(headers.subList(from, i), List.of()));
+                from = i;
+            }
+        }
+        return runs;
+    }
+
+    /**
      * The chunk headers' start times when each starts at or after the one before it, as one
      * recording's chunks do; {@code null} for a file joined out of time order.
      */
@@ -341,7 +372,7 @@ public final class JfrReader {
         final Sink[] all;
         /** Event type names at least one sink asked for, in subscription order. */
         final ObjList<String> subscribed = new ObjList<>();
-        /** Event type id (per the metadata event) to name, for {@code jdk.ActiveSetting}. */
+        /** Event type id (per the metadata event) to name, for {@code jdk.ActiveSetting}; one run's at a time. */
         final LongObjHashMap<String> typeNames = new LongObjHashMap<>(512);
 
         private final ObjObjHashMap<String, ObjList<Sink>> sinksByName = new ObjObjHashMap<>(64);

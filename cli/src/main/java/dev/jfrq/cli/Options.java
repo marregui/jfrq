@@ -57,6 +57,8 @@ final class Options {
             + "idle rule");
     static final Option BY_SITE = new Option("by-site", null, "rank one row per stack rather than per lock instance: "
             + "fifteen queues of the same kind are one site with fifteen instances");
+    static final Option THROWABLE = new Option("throwable", "GLOB", "list the code paths that created throwables of "
+            + "these classes, by JVM name or as printed (e.g. 'java.io.*', '*TimeoutException')");
     static final Option BASELINE = new Option("baseline", "F", "compare against recording F (rates, so lengths may "
             + "differ)");
     static final Option NATIVE = new Option("native", null, "count native samples instead of Java samples: where "
@@ -180,9 +182,14 @@ final class Options {
             use(APP, "name a throwable's site by the innermost frame under one of these comma-separated class or "
                     + "package prefixes below the throwable's own construction, instead of the first frame there "
                     + "outside the JDK; a constructor of the application's own exception class is construction, "
-                    + "never the site"),
+                    + "never the site; a humongous allocation's site and a creating path's first frame too"),
+            use(THROWABLE, THROWABLE.meaning() + ", below their construction as by site, the most frequent first, "
+                    + "each as a short stack; one recording only"),
+            use(SITES, "humongous allocation sites, and creating paths per --throwable class, listed (default 4); "
+                    + "the rest are summed on one line. --top still cuts every table, the classes with creating paths "
+                    + "included; one recording only"),
             use(LINES, "name a throwable's site with its line number, e.g. 'com.example.Handler.run:123'; a frame "
-                    + "with no line number keeps its plain name")));
+                    + "with no line number keeps its plain name; in humongous sites and creating paths too")));
 
     /** In the order {@code --help} lists them. */
     static final List<Command> COMMANDS = List.of(INFO, HOT, PROCS, WAITS, IO, ALLOC, LOCKS, STALLS, HEALTH);

@@ -57,13 +57,15 @@ class HealthAndStartsRenderingTest {
                 List.of(bytes(HealthReport.HEAP_AFTER_GC, 20 * MB, 400 * MB)), new HealthReport.Threads(7, 30),
                 new HealthReport.Throwables(500, 50 * S, 0, null, List.of(), List.of(), Map.of(),
                         HealthReport.SITE_RULE),
-                new ThreadCpu.Result(Map.of(), 0.086, 100, 10), nmt, List.of("the JVM's figure is wrong"));
+                new ThreadCpu.Result(Map.of(), 0.086, 100, 10), nmt, List.of("the JVM's figure is wrong"),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
     }
 
     @Test
     void healthCarriesNativeMemoryThreadCpuAndItsWarnings() {
         final HealthReport r = report("n1.jfr", 3);
-        final String html = Html.health(r, 2);
+        final String html = Html.health(r, 2, 4);
         assertTrue(html.contains("<li>the JVM's figure is wrong</li>"), html);
         assertTrue(html.contains("Native memory ("), html);
         assertTrue(html.contains("Category 1") && !html.contains("Category 2"), "the total and --top categories");
@@ -71,7 +73,7 @@ class HealthAndStartsRenderingTest {
         assertTrue(html.contains("The floor of heap after GC rose by"), html);
         assertTrue(html.contains(HealthReport.ENABLE_THROWS), html);
 
-        final Map<String, Object> doc = JsonParser.object(Json.health(r, 2, "test"));
+        final Map<String, Object> doc = JsonParser.object(Json.health(r, 2, 4, "test"));
         assertEquals(List.of("the JVM's figure is wrong"), doc.get("warnings"));
         assertEquals(3, JsonTest.list(doc, "nativeMemory").size());
         assertEquals("Total", JsonTest.list(doc, "nativeMemory").getFirst().get("series"));
@@ -95,7 +97,7 @@ class HealthAndStartsRenderingTest {
         assertTrue(!html.contains("<dt>Recording</dt><dd>runs/n1.jfr</dd>\n<dt>Span"), html);
         assertTrue(html.contains("<title>jfrq health of 2 recordings · n1.jfr, edge.jfr</title>"), html);
 
-        final Map<String, Object> doc = JsonParser.object(Json.healthCompared(reports, 5, "test"));
+        final Map<String, Object> doc = JsonParser.object(Json.healthCompared(reports, 5, 4, "test"));
         assertEquals("health", doc.get("command"));
         assertNull(doc.get("recording"));
         final List<Map<String, Object>> each = JsonTest.list(doc, "reports");

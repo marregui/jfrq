@@ -6,6 +6,7 @@ package dev.jfrq.core.health;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -20,13 +21,21 @@ import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.coll.ObjList;
 import dev.jfrq.core.coll.ObjLongHashMap;
 import dev.jfrq.core.coll.ObjObjHashMap;
+import dev.jfrq.core.health.HealthReport.AllocationSite;
+import dev.jfrq.core.health.HealthReport.ClassPaths;
 import dev.jfrq.core.health.HealthReport.ClassRow;
 import dev.jfrq.core.health.HealthReport.Finding;
 import dev.jfrq.core.health.HealthReport.Gc;
+import dev.jfrq.core.health.HealthReport.HeapAfterGc;
+import dev.jfrq.core.health.HealthReport.Humongous;
+import dev.jfrq.core.health.HealthReport.PathRow;
 import dev.jfrq.core.health.HealthReport.Series;
 import dev.jfrq.core.health.HealthReport.SiteRow;
 import dev.jfrq.core.health.HealthReport.Threads;
+import dev.jfrq.core.health.HealthReport.ThrowablePaths;
 import dev.jfrq.core.health.HealthReport.Throwables;
+import dev.jfrq.core.health.HealthReport.VmOperation;
+import dev.jfrq.core.health.HealthReport.VmOperations;
 import dev.jfrq.core.jfr.Absent;
 import dev.jfrq.core.jfr.EventKinds;
 import dev.jfrq.core.jfr.Events;
@@ -40,7 +49,9 @@ import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.util.ClassNames;
 import dev.jfrq.core.util.Durations;
+import dev.jfrq.core.util.Glob;
 import dev.jfrq.core.util.Sorts;
 
 /**
@@ -55,6 +66,11 @@ import dev.jfrq.core.util.Sorts;
  */
 public final class HealthCollector implements JfrReader.Sink {
 
+    /** The one {@code jdk.UnsignedLongFlag} read: G1's region size. */
+    private static final String REGION_FLAG = "G1HeapRegionSize";
+    /** G1's smallest region: until the flag is read, half of it is the least a humongous object can be. */
+    private static final long MIN_REGION_BYTES = 1L << 20;
+
     private static final Set<String> TYPES = EventKinds.names(EventKinds.GARBAGE_COLLECTION,
             EventKinds.OLD_GARBAGE_COLLECTION, EventKinds.GC_HEAP_SUMMARY,
             EventKinds.GC_CONFIGURATION, EventKinds.GC_HEAP_CONFIGURATION, EventKinds.CPU_LOAD,
@@ -62,7 +78,9 @@ public final class HealthCollector implements JfrReader.Sink {
             EventKinds.JAVA_EXCEPTION_THROW, EventKinds.JAVA_ERROR_THROW, EventKinds.EVACUATION_FAILED,
             EventKinds.THREAD_CPU_LOAD, EventKinds.THREAD_START, EventKinds.NATIVE_MEMORY_USAGE,
             EventKinds.NATIVE_MEMORY_USAGE_TOTAL, EventKinds.OS_INFORMATION, EventKinds.JVM_INFORMATION,
-            EventKinds.THREAD_SLEEP, EventKinds.THREAD_PARK, EventKinds.GC_PHASE_PAUSE);
+            EventKinds.THREAD_SLEEP, EventKinds.THREAD_PARK, EventKinds.GC_PHASE_PAUSE,
+            EventKinds.OBJECT_ALLOCATION_OUTSIDE_TLAB, EventKinds.EXECUTE_VM_OPERATION,
+            EventKinds.UNSIGNED_LONG_FLAG);
 
     /**
      * How far past its timeout a timed sleep or park must wake to be a finding. On 2026-12-06 three
@@ -131,6 +149,26 @@ public final class HealthCollector implements JfrReader.Sink {
     private long worstLateAskedNanos;
     private ThreadRef worstLateThread;
 
+    /** G1's region size, from its flag; {@code Nulls.LONG_NULL} until read. */
+    private long regionBytes = Nulls.LONG_NULL;
+    /** An outside-TLAB allocation below this cannot be humongous: half the region once it is known. */
+    private long keepFromBytes = MIN_REGION_BYTES / 2;
+    private long outsideTlab;
+    /** The outside-TLAB allocations of at least {@link #keepFromBytes}: their sizes and stacks, by index. */
+    private final LongList bigSizes = new LongList(16);
+    private final ObjList<Stack> bigStacks = new ObjList<>(16);
+    private final ObjObjHashMap<String, Operation> vmOperations = new ObjObjHashMap<>(32);
+    private long vmOperationEvents;
+    /** Each {@code jdk.GCHeapSummary} after a collection: time, GC id and heap used, three slots per summary. */
+    private final LongList afterGc = new LongList(256);
+
+    /** The throwable classes whose paths are listed ({@code --throwable}); {@code null} lists none. */
+    private final Glob pathClasses;
+    /** A stack's path row, resolved once per distinct stack, for the classes {@link #pathClasses} names. */
+    private final ObjObjHashMap<Stack, Path> pathsByStack = new ObjObjHashMap<>(64);
+    /** Path rows by class and the path's frames as the site key names them. */
+    private final ObjObjHashMap<String, Path> byPath = new ObjObjHashMap<>(64);
+
     /** What a throwable's site is called, below its own construction. */
     private final SiteKey key;
     private Interner interner = new Interner();
@@ -142,7 +180,17 @@ public final class HealthCollector implements JfrReader.Sink {
 
     /** @param key what a throwable's site is called, below its own construction ({@code --app}, {@code --lines}) */
     public HealthCollector(final SiteKey key) {
+        this(key, null);
+    }
+
+    /**
+     * @param key         what a site is called ({@code --app}, {@code --lines})
+     * @param pathClasses the throwable classes whose creating paths are listed, matched by JVM or printed
+     *                    name ({@code --throwable}); {@code null} lists none
+     */
+    public HealthCollector(final SiteKey key, final Glob pathClasses) {
         this.key = key;
+        this.pathClasses = pathClasses;
         Arrays.fill(first, Nulls.LONG_NULL);
         Arrays.fill(last, Nulls.LONG_NULL);
     }
@@ -178,7 +226,12 @@ public final class HealthCollector implements JfrReader.Sink {
             }
             case EventKinds.GC_HEAP_SUMMARY -> {
                 if ("After GC".equals(Events.stringOr(e, Fields.WHEN, "", interner))) {
-                    heapAfterGc.add(Events.startNanos(e), Events.longOr(e, Fields.HEAP_USED, 0, interner));
+                    final long t = Events.startNanos(e);
+                    final long used = Events.longOr(e, Fields.HEAP_USED, 0, interner);
+                    heapAfterGc.add(t, used);
+                    afterGc.add(t);
+                    afterGc.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
+                    afterGc.add(used);
                 }
             }
             case EventKinds.GC_CONFIGURATION -> {
@@ -186,10 +239,12 @@ public final class HealthCollector implements JfrReader.Sink {
                 final long millis = Events.longOr(e, Fields.PAUSE_TARGET, Nulls.LONG_NULL, interner);
                 pauseTargetNanos = millis == Nulls.LONG_NULL || millis <= 0 ? Nulls.LONG_NULL : millis * 1_000_000L;
             }
-            case EventKinds.GC_HEAP_CONFIGURATION -> maxHeapBytes = Events.longOr(e, Fields.MAX_SIZE, Nulls.LONG_NULL, interner);
+            case EventKinds.GC_HEAP_CONFIGURATION ->
+                    maxHeapBytes = Events.longOr(e, Fields.MAX_SIZE, Nulls.LONG_NULL, interner);
             case EventKinds.CPU_LOAD -> {
                 final long t = Events.startNanos(e);
-                jvmCpu.add(t, Events.doubleOr(e, Fields.JVM_USER, 0, interner) + Events.doubleOr(e, Fields.JVM_SYSTEM, 0, interner));
+                jvmCpu.add(t, Events.doubleOr(e, Fields.JVM_USER, 0, interner)
+                        + Events.doubleOr(e, Fields.JVM_SYSTEM, 0, interner));
                 machineCpu.add(t, Events.doubleOr(e, Fields.MACHINE_TOTAL, 0, interner));
             }
             case EventKinds.JAVA_THREAD_STATISTICS -> {
@@ -198,7 +253,8 @@ public final class HealthCollector implements JfrReader.Sink {
                 threadsStarted.add(t, Events.longOr(e, Fields.ACCUMULATED_COUNT, 0, interner));
                 peakThreads = Math.max(peakThreads, Events.longOr(e, Fields.PEAK_COUNT, Nulls.LONG_NULL, interner));
             }
-            case EventKinds.RESIDENT_SET_SIZE -> residentSet.add(Events.startNanos(e), Events.longOr(e, Fields.SIZE, 0, interner));
+            case EventKinds.RESIDENT_SET_SIZE ->
+                    residentSet.add(Events.startNanos(e), Events.longOr(e, Fields.SIZE, 0, interner));
             case EventKinds.EXCEPTION_STATISTICS ->
                     throwablesCreated.add(Events.startNanos(e), Events.longOr(e, Fields.THROWABLES, 0, interner));
             case EventKinds.JAVA_EXCEPTION_THROW -> throwable(e);
@@ -247,7 +303,52 @@ public final class HealthCollector implements JfrReader.Sink {
             // Nanoseconds on every JDK, Long.MIN_VALUE for an untimed park; a deadline (parkUntil) is
             // on the wall clock, which the event's tick-clock end can disagree with, so it is left out.
             case EventKinds.THREAD_PARK -> wakeup(e, Events.longOr(e, Fields.TIMEOUT, Nulls.LONG_NULL, interner));
+            case EventKinds.OBJECT_ALLOCATION_OUTSIDE_TLAB -> outsideTlab(e);
+            case EventKinds.EXECUTE_VM_OPERATION -> vmOperation(e);
+            case EventKinds.UNSIGNED_LONG_FLAG -> flag(e);
             default -> {
+            }
+        }
+    }
+
+    /**
+     * One allocation outside a TLAB. Most are far below half a region, so the size is the only
+     * field read before the stack of one that can be humongous; the region size, read later in
+     * the file than some of them perhaps, is applied in {@link #humongous}.
+     */
+    private void outsideTlab(@Transient final RecordedEvent e) {
+        outsideTlab++;
+        final long bytes = Events.longOr(e, Fields.ALLOCATION_SIZE, 0, interner);
+        if (bytes >= keepFromBytes) {
+            bigSizes.add(bytes);
+            bigStacks.add(Events.stack(e, interner));
+        }
+    }
+
+    private void vmOperation(@Transient final RecordedEvent e) {
+        vmOperationEvents++;
+        final String name = Events.stringOr(e, Fields.OPERATION, "?", interner);
+        final int index = vmOperations.keyIndex(name);
+        final Operation op = index < 0 ? vmOperations.valueAtQuick(index)
+                : vmOperations.putAt(index, name, new Operation());
+        op.times.add(Events.startNanos(e));
+        op.times.add(Events.endNanos(e));
+        op.atSafepoint += Events.booleanOr(e, Fields.SAFEPOINT, false, interner) ? 1 : 0;
+    }
+
+    /** One VM operation's tally: start and end of each, clipped to the span in {@link #vmOperationRows}. */
+    private static final class Operation {
+        final LongList times = new LongList(4);
+        long atSafepoint;
+    }
+
+    /** A {@code jdk.UnsignedLongFlag}: G1's region size, once. */
+    private void flag(@Transient final RecordedEvent e) {
+        if (regionBytes == Nulls.LONG_NULL && REGION_FLAG.equals(Events.stringOr(e, Fields.NAME, "", interner))) {
+            final long value = Events.longOr(e, Fields.VALUE, Nulls.LONG_NULL, interner);
+            if (value > 0) {
+                regionBytes = value;
+                keepFromBytes = Math.max(keepFromBytes, value / 2);
             }
         }
     }
@@ -331,14 +432,20 @@ public final class HealthCollector implements JfrReader.Sink {
             when(Finding.Kind.OUT_OF_MEMORY, time);
         }
         final int index = byClass.keyIndex(cls);
+        final Thrown thrown;
         if (index < 0) {
-            byClass.valueAtQuick(index).times.add(time);
+            thrown = byClass.valueAtQuick(index);
+            thrown.times.add(time);
         } else {
             final String message = Events.stringOr(e, Fields.MESSAGE, null, interner);
-            byClass.putAt(index, cls, new Thrown(time, message == null || message.length() <= MESSAGE_CHARS ? message
-                    : message.substring(0, MESSAGE_CHARS) + "…"));
+            thrown = byClass.putAt(index, cls, new Thrown(time, message == null || message.length() <= MESSAGE_CHARS
+                    ? message : message.substring(0, MESSAGE_CHARS) + "…", pathClasses != null
+                    && (pathClasses.test(cls) || pathClasses.test(ClassNames.pretty(cls)))));
         }
         site(stack, cls).samples++;
+        if (thrown.listsPaths) {
+            path(stack, cls).count++;
+        }
     }
 
     /**
@@ -350,10 +457,13 @@ public final class HealthCollector implements JfrReader.Sink {
         final LongList times = new LongList(16);
         /** The first event's message, as an example; {@code null} when it had none. */
         final String message;
+        /** Whether {@code --throwable} names the class, decided once per class. */
+        final boolean listsPaths;
 
-        Thrown(final long time, final String message) {
+        Thrown(final long time, final String message, final boolean listsPaths) {
             times.add(time);
             this.message = message;
+            this.listsPaths = listsPaths;
         }
     }
 
@@ -376,6 +486,19 @@ public final class HealthCollector implements JfrReader.Sink {
         if (index < 0) {
             return sites.valueAtQuick(index);
         }
+        final Stack below = belowConstruction(stack, cls);
+        final int site = key.frameIndex(below);
+        final String name = site < 0 ? Absent.NO_STACK : key.name(below.frameQuick(site));
+        // Stacks that differ above the site, or in line numbers the key leaves out, are one row.
+        final String rowKey = name + "\u0000" + cls;
+        final int row = bySite.keyIndex(rowKey);
+        final Site found = row < 0 ? bySite.valueAtQuick(row) : bySite.putAt(row, rowKey, new Site(name, cls,
+                site < 0 ? stack : below));
+        return sites.putAt(index, stack, found);
+    }
+
+    /** {@code stack} from the first frame below the construction of a throwable of class {@code cls}. */
+    private static Stack belowConstruction(final Stack stack, final String cls) {
         final int depth = stack.depth();
         int from = 0;
         for (int i = 0; i < depth; i++) {
@@ -388,15 +511,48 @@ public final class HealthCollector implements JfrReader.Sink {
         while (from < depth && stack.frameQuick(from).type().equals(cls)) {
             from++;
         }
-        final Stack below = from == 0 ? stack : new Stack(stack.frames().subList(from, depth), stack.isTruncated());
+        return from == 0 ? stack : new Stack(stack.frames().subList(from, depth), stack.isTruncated());
+    }
+
+    /**
+     * The path that created a throwable of a class {@code --throwable} names: its stack below the
+     * construction, as {@link #site} cuts it, from the frame the site key names down. Two stacks
+     * whose frames the key names alike are one path. Resolved once per distinct stack.
+     */
+    private Path path(final Stack stack, final String cls) {
+        final int index = pathsByStack.keyIndex(stack);
+        if (index < 0) {
+            return pathsByStack.valueAtQuick(index);
+        }
+        final Stack below = belowConstruction(stack, cls);
         final int site = key.frameIndex(below);
-        final String name = site < 0 ? Absent.NO_STACK : key.name(below.frameQuick(site));
-        // Stacks that differ above the site, or in line numbers the key leaves out, are one row.
-        final String rowKey = name + "\u0000" + cls;
-        final int row = bySite.keyIndex(rowKey);
-        final Site found = row < 0 ? bySite.valueAtQuick(row) : bySite.putAt(row, rowKey, new Site(name, cls,
-                site < 0 ? stack : below));
-        return sites.putAt(index, stack, found);
+        final Stack path = site <= 0 ? below
+                : new Stack(below.frames().subList(site, below.depth()), below.isTruncated());
+        // A path is told from its neighbours by its caller: a factory every path goes through is its first frame.
+        final String name = path.isEmpty() ? Absent.NO_STACK : path.depth() == 1 ? key.name(path.frameQuick(0))
+                : key.name(path.frameQuick(0)) + " <- " + key.name(path.frameQuick(1));
+        final StringBuilder rowKey = new StringBuilder(cls);
+        for (int i = 0, depth = path.depth(); i < depth; i++) {
+            rowKey.append('\n').append(key.name(path.frameQuick(i)));
+        }
+        final String k = rowKey.toString();
+        final int row = byPath.keyIndex(k);
+        final Path found = row < 0 ? byPath.valueAtQuick(row) : byPath.putAt(row, k, new Path(name, cls, path));
+        return pathsByStack.putAt(index, stack, found);
+    }
+
+    /** One creating path of one class. */
+    private static final class Path {
+        final String name;
+        final String className;
+        final Stack stack;
+        long count;
+
+        Path(final String name, final String className, final Stack stack) {
+            this.name = name;
+            this.className = className;
+            this.stack = stack;
+        }
     }
 
     /** One site of one class. */
@@ -440,7 +596,160 @@ public final class HealthCollector implements JfrReader.Sink {
             warnings.add(jvmCpuWarning);
         }
         report = new HealthReport(info, findings(info, gc), gc, trends, threads, throwables, cpu,
-                nativeMemory(), warnings);
+                nativeMemory(), warnings, humongous(), new VmOperations(vmOperationEvents,
+                vmOperationRows(info.span())), throwablePaths(), heapAfterEachGc(info));
+    }
+
+    /**
+     * The outside-TLAB allocations of more than half a region, by site, most bytes first; none when
+     * the region size is unknown, as the threshold then is. G1 makes an object humongous when it
+     * is larger than half a region, so one of exactly half is not.
+     */
+    private Humongous humongous() {
+        final List<AllocationSite> rows = new ArrayList<>();
+        if (regionBytes != Nulls.LONG_NULL) {
+            final long thresholdBytes = regionBytes / 2;
+            final Map<String, long[]> tally = new HashMap<>();
+            final Map<String, Stack> firstStack = new HashMap<>();
+            for (int i = 0, n = bigSizes.size(); i < n; i++) {
+                final long bytes = bigSizes.getQuick(i);
+                if (bytes > thresholdBytes) {
+                    final Stack stack = bigStacks.getQuick(i);
+                    final int at = key.frameIndex(stack);
+                    final String site = at < 0 ? Absent.NO_STACK : key.name(stack.frameQuick(at));
+                    final long[] t = tally.computeIfAbsent(site, _ -> new long[2]);
+                    t[0] += bytes;
+                    t[1]++;
+                    firstStack.putIfAbsent(site, stack);
+                }
+            }
+            for (final Map.Entry<String, long[]> e : tally.entrySet()) {
+                rows.add(new AllocationSite(e.getKey(), e.getValue()[0], e.getValue()[1],
+                        firstStack.get(e.getKey())));
+            }
+            rows.sort(Comparator.comparingLong(AllocationSite::bytes).reversed()
+                    .thenComparing(Comparator.comparingLong(AllocationSite::count).reversed())
+                    .thenComparing(AllocationSite::site));
+        }
+        return new Humongous(regionBytes, outsideTlab, rows);
+    }
+
+    /**
+     * One row per VM operation, the most total time first. An operation that crosses an edge of
+     * the span counts for its part inside, as a {@code --from}/{@code --to} window promises.
+     */
+    private List<VmOperation> vmOperationRows(final Interval span) {
+        final List<VmOperation> rows = new ArrayList<>(vmOperations.size());
+        for (int s = 0, n = vmOperations.slots(); s < n; s++) {
+            if (vmOperations.hasKeyAtSlot(s)) {
+                final Operation op = vmOperations.valueAtSlot(s);
+                long totalNanos = 0;
+                long longestNanos = 0;
+                for (int i = 0, m = op.times.size(); i < m; i += 2) {
+                    final long nanos = Math.max(0, Math.min(op.times.getQuick(i + 1), span.end())
+                            - Math.max(op.times.getQuick(i), span.start()));
+                    totalNanos += nanos;
+                    longestNanos = Math.max(longestNanos, nanos);
+                }
+                rows.add(new VmOperation(vmOperations.keyAtSlot(s), op.times.size() / 2, totalNanos, longestNanos,
+                        op.atSafepoint));
+            }
+        }
+        rows.sort(Comparator.comparingLong(VmOperation::totalNanos).reversed().thenComparing(VmOperation::operation));
+        return rows;
+    }
+
+    /** The paths of the classes {@code --throwable} names, the most events first; {@code null} without it. */
+    private ThrowablePaths throwablePaths() {
+        if (pathClasses == null) {
+            return null;
+        }
+        final Map<String, List<Path>> byClassName = new HashMap<>();
+        for (int s = 0, n = byPath.slots(); s < n; s++) {
+            if (byPath.hasKeyAtSlot(s)) {
+                final Path p = byPath.valueAtSlot(s);
+                byClassName.computeIfAbsent(p.className, _ -> new ArrayList<>()).add(p);
+            }
+        }
+        final List<ClassPaths> classes = new ArrayList<>(byClassName.size());
+        for (final Map.Entry<String, List<Path>> e : byClassName.entrySet()) {
+            final List<PathRow> paths = new ArrayList<>(e.getValue().size());
+            for (final Path p : e.getValue()) {
+                paths.add(new PathRow(distinctName(p, e.getValue()), p.count, p.stack));
+            }
+            paths.sort(Comparator.comparingLong(PathRow::count).reversed().thenComparing(PathRow::site));
+            classes.add(new ClassPaths(e.getKey(), byClass.get(e.getKey()).times.size(), paths));
+        }
+        classes.sort(Comparator.comparingLong(ClassPaths::count).reversed().thenComparing(ClassPaths::className));
+        return new ThrowablePaths(pathClasses.toString(), classes);
+    }
+
+    /**
+     * The name of {@code p}, told apart from the other paths of its class that share it: those part
+     * further down, so the name adds the first frame of {@code p} that differs from all of them.
+     */
+    private String distinctName(final Path p, final List<Path> paths) {
+        int differs = -1;
+        for (final Path other : paths) {
+            if (other != p && other.name.equals(p.name)) {
+                int i = 0;
+                final int common = Math.min(p.stack.depth(), other.stack.depth());
+                while (i < common && key.name(p.stack.frameQuick(i)).equals(key.name(other.stack.frameQuick(i)))) {
+                    i++;
+                }
+                differs = Math.max(differs, i);
+            }
+        }
+        return differs < 2 || differs >= p.stack.depth() ? p.name
+                : p.name + " … <- " + key.name(p.stack.frameQuick(differs));
+    }
+
+    /**
+     * The heap used after each collection, in the order they started, matched to the
+     * {@code jdk.GCHeapSummary} taken after it: the one with its GC id taken inside it, as GC ids
+     * repeat where a file joins two JVM runs. A collection without one (a window that ends before
+     * it, a run that did not record the summaries) has no figure. {@code null} when the summaries
+     * were not recorded, or the collections were not, so that the rows would not be all of them.
+     */
+    private List<HeapAfterGc> heapAfterEachGc(final RecordingInfo info) {
+        final boolean collected = pauses.size() > 0
+                || info.isEnabledThroughout(EventKinds.nameOf(EventKinds.GARBAGE_COLLECTION));
+        final boolean summarised = afterGc.size() > 0
+                || info.isEnabledAnywhere(EventKinds.nameOf(EventKinds.GC_HEAP_SUMMARY));
+        if (!collected || !summarised) {
+            return null;
+        }
+        final LongObjHashMap<LongList> byId = new LongObjHashMap<>(afterGc.size() / 3 * 2 + 1);
+        for (int i = 0, n = afterGc.size(); i < n; i += 3) {
+            final long gcId = afterGc.getQuick(i + 1);
+            final int index = byId.keyIndex(gcId);
+            final LongList at = index < 0 ? byId.valueAtQuick(index) : byId.putAt(index, gcId, new LongList(1));
+            at.add(i);
+        }
+        final int n = pauses.size() / 5;
+        final long[][] rows = new long[n][];
+        for (int c = 0; c < n; c++) {
+            final long start = pauses.getQuick(c * 5);
+            final long end = pauses.getQuick(c * 5 + 1);
+            final long gcId = pauses.getQuick(c * 5 + 4);
+            final LongList candidates = byId.get(gcId);
+            int match = -1;
+            for (int j = 0, m = candidates == null ? 0 : candidates.size(); j < m; j++) {
+                final int i = (int) candidates.getQuick(j);
+                final long t = afterGc.getQuick(i);
+                if (t - start >= 0 && end - t >= 0) {
+                    match = i;
+                }
+            }
+            rows[c] = new long[] {start, gcId, match < 0 ? end : afterGc.getQuick(match),
+                    match < 0 ? Nulls.LONG_NULL : afterGc.getQuick(match + 2)};
+        }
+        Arrays.sort(rows, Comparator.comparingLong(r -> r[0]));
+        final List<HeapAfterGc> out = new ArrayList<>(n);
+        for (final long[] r : rows) {
+            out.add(new HeapAfterGc(r[1], r[2], r[3]));
+        }
+        return out;
     }
 
     /**
@@ -622,7 +931,9 @@ public final class HealthCollector implements JfrReader.Sink {
                 longestNanos = Math.max(longestNanos, Math.min(pauses.getQuick(i + 3), overlapNanos));
             }
         }
-        return longest ? longestNanos : totalNanos;
+        // Pauses stop every thread, so two never overlap: estimates of nested collections without phase
+        // pauses can add up to more than the window, which no pause can.
+        return longest ? longestNanos : Math.min(totalNanos, windowOrNull.end() - windowOrNull.start());
     }
 
     /** Whether the collection at slot {@code i} of {@code pauses} had its phase pauses recorded: it needs a GC id. */
@@ -715,9 +1026,10 @@ public final class HealthCollector implements JfrReader.Sink {
         }
         final long failed = distinct(evacuationFailures);
         if (failed > 0) {
-            add(out, info, Finding.Kind.EVACUATION_FAILED, failed, failed + (failed == 1 ? " collection" : " collections")
-                    + " failed to evacuate", "live objects had nowhere to be copied to, so the collector left them in "
-                    + "place: a heap this close to full is the step before a full collection and an OutOfMemoryError");
+            add(out, info, Finding.Kind.EVACUATION_FAILED, failed,
+                    failed + (failed == 1 ? " collection" : " collections") + " failed to evacuate",
+                    "live objects had nowhere to be copied to, so the collector left them in place: "
+                    + "a heap this close to full is the step before a full collection and an OutOfMemoryError");
         }
         long full = 0;
         final StringBuilder fullNames = new StringBuilder();
@@ -771,7 +1083,7 @@ public final class HealthCollector implements JfrReader.Sink {
                     + " (JDK 25 before 25.0.3 strands virtual threads in timed parks, JDK-8369227), the process was"
                     + " stopped, or the machine had no CPU to give it");
         }
-        cause(gc, info, HUMONGOUS, Finding.Kind.HUMONGOUS_ALLOCATION, "an object of half a G1 region or more, "
+        cause(gc, info, HUMONGOUS, Finding.Kind.HUMONGOUS_ALLOCATION, "an object of more than half a G1 region, "
                 + "allocated straight into the old generation, forced a collection", out);
         cause(gc, info, METASPACE, Finding.Kind.METASPACE_GC, "class metadata reached the size at which the JVM "
                 + "collects to unload classes, a size it raises after each such collection: a few while the "
