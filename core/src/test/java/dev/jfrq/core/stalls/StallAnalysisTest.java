@@ -129,6 +129,21 @@ class StallAnalysisTest {
             new Frame("java.util.concurrent.ThreadPoolExecutor", "runWorker", 1076, "JIT compiled"),
             new Frame("java.lang.Thread", "run", 1474, "Interpreted"));
 
+    /** The AWT event thread with no event to dispatch, as JDK 25 records it: {@code getNextEvent} seven deep. */
+    static final Stack EDT_IDLE = stack(
+            new Frame("jdk.internal.misc.Unsafe", "park", 0, "Native"),
+            new Frame("java.util.concurrent.locks.LockSupport", "park", 369, "JIT compiled"),
+            new Frame("java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionNode", "block", 520,
+                    "JIT compiled"),
+            new Frame("java.util.concurrent.ForkJoinPool", "unmanagedBlock", 4364, "JIT compiled"),
+            new Frame("java.util.concurrent.ForkJoinPool", "managedBlock", 4310, "JIT compiled"),
+            new Frame("java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject", "await", 1752,
+                    "JIT compiled"),
+            new Frame("java.awt.EventQueue", "getNextEvent", 573, "JIT compiled"),
+            new Frame("java.awt.EventDispatchThread", "pumpOneEventForFilters", 185, "JIT compiled"),
+            new Frame("java.awt.EventDispatchThread", "pumpEventsForFilter", 132, "Interpreted"),
+            new Frame("java.awt.EventDispatchThread", "run", 92, "Interpreted"));
+
     /**
      * The same pool, running a task that waits for a result: the wait is real and costs a
      * caller. JDK 25 blocks a {@code CompletableFuture.get} through the same
@@ -326,6 +341,21 @@ class StallAnalysisTest {
         assertEquals(Verdict.PARKED, r.stalls().getFirst().verdict());
         assertEquals(12_800 * MS, r.stalls().getFirst().duration());
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("waiting for their own queue")), r.warnings().toString());
+    }
+
+    /// The AWT event thread parked in `EventQueue.getNextEvent` for a minute is waiting for work, not stalled: an
+    /// untimed await with no timer shape around it, so only the default work-wait frame sets it apart.
+    @Test
+    void theAwtEventThreadWaitingForItsNextEventIsNotAStall() {
+        final Block idleEdt = blockWith(200, 70_200, BlockKind.PARK,
+                "on java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject@1", EDT_IDLE);
+        final StallReport r = analyse(info(80_000, Map.of("jdk.ExecutionSample",
+                Map.of("enabled", "true", "period", "10 ms")), "jdk.ExecutionSample"),
+                idle(0, 200, 10), List.of(idleEdt), List.of());
+
+        assertTrue(r.stalls().isEmpty(), r.stalls().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("1 wait totalling 1m10s were workers waiting")),
+                r.warnings().toString());
     }
 
     @Test
