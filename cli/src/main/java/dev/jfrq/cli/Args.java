@@ -27,10 +27,21 @@ public final class Args {
     private final List<String> positional = new ArrayList<>();
     private final Map<String, String> options = new LinkedHashMap<>();
     private final Set<String> flags;
+    private final Map<String, String> notes;
 
     /** Parses {@code argv}; {@code valued} names options that take a value, {@code flags} those that do not. */
     public static Args parse(final String[] argv, final Set<String> valued, final Set<String> flags) {
-        final Args a = new Args(flags);
+        return parse(argv, valued, flags, Map.of());
+    }
+
+    /**
+     * {@link #parse(String[], Set, Set)} with a note per option a release changed: for a name
+     * the command no longer takes, the usage error is the note (its new spelling); for one it
+     * takes, the note ends any error about its value (what the value now means).
+     */
+    static Args parse(final String[] argv, final Set<String> valued, final Set<String> flags,
+            final Map<String, String> notes) {
+        final Args a = new Args(flags, notes);
         for (int i = 0; i < argv.length; i++) {
             final String arg = argv[i];
             if (arg.equals("-h") && flags.contains("help")) {
@@ -59,15 +70,24 @@ public final class Args {
                 a.put(name, "true");
             } else if (valued.contains(name)) {
                 if (value == null) {
+                    // The next option is not a value: '--class --json' left the filter out, and taking
+                    // '--json' as a class name answered in text with nothing matched. A value that starts
+                    // with '--', or is '-h', is given as --name=value.
                     if (i + 1 >= argv.length) {
-                        throw new UsageException("--" + name + " needs a value");
+                        throw a.valueError(name, "needs a value");
+                    }
+                    if (argv[i + 1].startsWith("--") || argv[i + 1].equals("-h") && flags.contains("help")) {
+                        throw a.valueError(name, "needs a value (one that starts with -- or is -h is written --"
+                                + name + "=VALUE)");
                     }
                     value = argv[++i];
                 }
                 if (value.isEmpty()) {
-                    throw new UsageException("--" + name + " needs a value");
+                    throw a.valueError(name, "needs a value");
                 }
                 a.put(name, value);
+            } else if (notes.containsKey(name)) {
+                throw new UsageException("--" + name + " is now " + notes.get(name));
             } else {
                 throw new UsageException("unknown option --" + name);
             }
@@ -75,8 +95,15 @@ public final class Args {
         return a;
     }
 
-    private Args(final Set<String> flags) {
+    private Args(final Set<String> flags, final Map<String, String> notes) {
         this.flags = flags;
+        this.notes = notes;
+    }
+
+    /** {@code --name <problem>}, with the option's note when a release changed what its value means. */
+    private UsageException valueError(final String name, final String problem) {
+        final String note = notes.get(name);
+        return new UsageException("--" + name + " " + problem + (note == null ? "" : "; " + note));
     }
 
     private void put(final String name, final String value) {
@@ -119,11 +146,11 @@ public final class Args {
         try {
             final int n = Integer.parseInt(v);
             if (n <= 0) {
-                throw new UsageException("--" + name + " must be positive");
+                throw valueError(name, "must be positive");
             }
             return n;
         } catch (final NumberFormatException e) {
-            throw new UsageException("--" + name + " is not a number: " + v);
+            throw valueError(name, "is not a number: " + v);
         }
     }
 

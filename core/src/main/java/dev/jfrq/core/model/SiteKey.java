@@ -9,7 +9,7 @@ import dev.jfrq.core.jfr.Absent;
 
 /**
  * What a stack is called when sites are ranked, and therefore which stacks are one row:
- * {@code alloc --sites}, {@code hot}, {@code procs}, {@code waits} and the sites of
+ * {@code alloc}, {@code hot}, {@code procs}, {@code waits} and the sites of
  * {@code stalls} share it.
  *
  * <p>A single logical allocation reaches the sampler down many different paths: the same

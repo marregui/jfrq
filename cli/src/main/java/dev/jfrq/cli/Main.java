@@ -19,11 +19,9 @@ import java.nio.file.NotDirectoryException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -60,128 +58,14 @@ import dev.jfrq.core.waits.WaitReport;
  * {@code jfrq}: ask a JFR recording one question and get the answer.
  *
  * <pre>
- *   jfrq info   recording.jfr [--thread GLOB [--top N]] [--html out.html] [--json]
- *   jfrq hot    recording.jfr [--app PREFIX] [--bucket 5m] [--sites N] [--top N] [--html out.html] [--json]
- *   jfrq procs  recording.jfr [--app PREFIX] [--top N] [--html out.html] [--json]
- *   jfrq waits  recording.jfr [--thread GLOB] [--monitor GLOB] [--app PREFIX] [--sites N] [--top N]
- *               [--html out.html] [--json]
- *   jfrq alloc  recording.jfr [--baseline before.jfr] [--top N] [--sites] [--app PREFIX] [--html out.html] [--json]
- *   jfrq locks  recording.jfr [--min 10ms] [--thread GLOB] [--lock GLOB] [--idle REGEX,...] [--by-site] [--top N] [--html out.html] [--json]
- *   jfrq stalls recording.jfr --thread GLOB [--gap 50ms] [--idle REGEX,...] [--app PREFIX] [--top N] [--html out.html] [--json]
- *   jfrq health recording.jfr [more.jfr ...] [--top N] [--html out.html] [--json]
+ *   jfrq &lt;command&gt; recording.jfr [options]     (commands and options: {@link Options})
+ *   jfrq help [command], jfrq &lt;command&gt; --help
  * </pre>
  */
 public final class Main {
 
     public static final String VERSION = "0.2.1";
 
-    static final String USAGE = """
-            jfrq %s - ask a JFR recording one question
-
-            usage: jfrq <command> <recording.jfr> [options]
-
-            commands:
-              info    what is in the recording: span, threads (with their CPU, and which native
-                      code attached), event counts, active thresholds
-              hot     where the CPU went: Java samples by thread family, site and the code below
-                      it, leaf methods, and a timeline
-              procs   which processes the JVM started: by command, thread family and site, per minute
-              waits   what threads waited on in Object.wait and LockSupport.park: by class waited
-                      on, site and the code below it, from the waiting thread's side
-              alloc   allocation pressure by thread, class and site; --baseline diffs two recordings
-              locks   lock contention: which locks, who waited, who held them, convoys
-              stalls  when a thread did not return to its idle point, and why
-              health  what the JVM reported about itself (failed evacuations, full GCs, GC over
-                      its own goals), how heap, memory, threads and CPU moved, which throwables
-                      were created where; given several recordings, one table comparing them
-
-            common options:
-              --top N        rows per table (default 15; for info, the creators --thread lists)
-              --html FILE    also write a self-contained HTML report (never over a recording read)
-              --json         print the answer as one JSON document instead of text: stable
-                             field names, units in the names, UTC instants (docs/JSON.md)
-              --timing       print how long reading and analysing took, to stderr
-              --version, --help
-
-            info:
-              --thread GLOB  also say how the matching threads were started: how many, the most
-                             in 100 ms and in 1 s, and the code that started them
-
-            hot:
-              --app PREFIX   name each family's sites by the innermost frame under one of these
-                             comma-separated prefixes, as alloc's --app does, instead of the
-                             innermost frame outside the JDK; under each site, the outermost
-                             frame outside the JDK below it says what a container dispatched to
-              --bucket D     the timeline's resolution (default 5m)
-              --sites N      sites listed per family (default 4); the rest are summed on one
-                             line. --top ranks the families; --json lists --top sites
-
-            procs:
-              --app PREFIX   name each command's sites by the innermost frame under one of
-                             these comma-separated prefixes, as alloc's --app does
-
-            waits:
-              --thread GLOB  only waits by threads matching GLOB (e.g. 'AWT-EventQueue-*')
-              --monitor GLOB only waits on these classes: the monitor's class for a wait, the
-                             blocker's for a park (e.g. '*QueueFlusher,*ReentrantLock*');
-                             a park with no blocker is '(no blocker object)'
-              --app PREFIX   name each class's sites by the innermost frame under one of these
-                             comma-separated prefixes, as hot's --app does; under each site,
-                             the code below it as hot splits it. A wait that crosses an end of
-                             the recording counts only the part inside it
-              --sites N      sites listed per class (default 4); the rest are summed on one
-                             line. --top ranks the classes; --json lists --top sites
-
-            alloc:
-              --baseline F   compare against recording F (rates, so lengths may differ)
-              --sites        list allocation sites with stacks, one row per allocating method
-                             (every path through it summed, so one site is one row)
-              --app PREFIX   rank those sites by the innermost frame under one of these
-                             comma-separated class or package prefixes instead, e.g.
-                             'com.example,org.example'; a prefix ends at a '.' or '$', so
-                             'io.nett' is not 'io.netty' and 'com.x.Handler' covers
-                             'com.x.Handler$Inner'; the report names the packages it saw
-
-            locks:
-              --min D        ignore waits shorter than D (default 0; e.g. 10ms); a wait that
-                             crosses an end of the recording counts only the part inside it
-              --thread GLOB  only waits by threads matching GLOB (e.g. 'event-loop-*,worker-?')
-              --idle REGEX   comma-separated regexes naming the frame of a pool waiting for work;
-                             those parks are reported apart from contention, as is any lock one
-                             thread sits on for most of the recording with nobody holding it.
-                             'none' reports every park as contention (default: the JDK pools,
-                             Netty, logback)
-              --lock GLOB    only these locks, by class or by 'class@address'
-                             (e.g. 'java.lang.Object@714697020', '*Registry')
-              --by-site      rank one row per stack rather than per lock instance: fifteen
-                             queues of the same kind are one site with fifteen instances
-
-            stalls:
-              --thread GLOB  threads to watch (required; e.g. 'event-loop-*')
-              --gap D        a stall is at least D without returning to idle (default 50ms);
-                             a block that crosses an end of the recording counts only the
-                             part inside it
-              --idle REGEX   comma-separated regexes that mean "idle", each matching a whole
-                             'pkg.Class.method' (so no commas inside one); replaces the defaults
-                             (JDK selectors, Netty transports, park, Object.wait). A sleep, wait
-                             or park under a frame you name is idle too. 'none' also turns off
-                             the split of workers waiting for their own queue and of timer
-                             loops waiting out their own timeout
-              --app PREFIX   name a busy thread's culprit by the innermost frame under one of
-                             these comma-separated prefixes, as alloc's --app does, instead of
-                             the innermost frame outside the JDK, which on a framework-heavy
-                             program is always the framework's
-
-            durations take a unit: 50ms, 1.5s, 2m. Options belong to their command; a stalls
-            option on locks is an error, as is an option given twice, so a typo never passes
-            silently.
-            exit status: 0 ok, 1 could not read the recording, write the HTML report or write
-            to standard output, 2 usage error (a directory for the recording, an --html target
-            that cannot be written or is a recording being read)
-            """.formatted(VERSION);
-
-    private static final List<String> COMMANDS = List.of("info", "hot", "procs", "waits", "alloc", "locks", "stalls",
-            "health");
     /** Words people reach for that name no command, each with the command that answers it. */
     private static final Map<String, String> MEANT = Map.of(
             "gc", "collections and pauses are in 'health'",
@@ -190,32 +74,12 @@ public final class Main {
             "profile", "CPU samples are in 'hot'",
             "memory", "'alloc' for allocation, 'health' for the heap after each collection",
             "threads", "'info --thread GLOB' for threads by name, 'hot' for their CPU");
-    private static final Set<String> COMMON_VALUED = Set.of("top", "html");
-    private static final Set<String> COMMON_FLAGS = Set.of("help", "version", "timing", "json");
 
-    /** The options each command accepts, so an option in the wrong place is a usage error. */
+    /** The options {@code command} accepts ({@link Options}), so an option in the wrong place is a usage error. */
     private static Args parse(final String command, final String[] rest) {
-        final Set<String> valued = new HashSet<>(COMMON_VALUED);
-        final Set<String> flags = new HashSet<>(COMMON_FLAGS);
-        switch (command) {
-            case "info" -> valued.add("thread");
-            case "hot" -> valued.addAll(Set.of("app", "bucket", "sites"));
-            case "procs" -> valued.add("app");
-            case "waits" -> valued.addAll(Set.of("thread", "monitor", "app", "sites"));
-            case "alloc" -> {
-                valued.addAll(Set.of("baseline", "app"));
-                flags.add("sites");
-            }
-            case "locks" -> {
-                valued.addAll(Set.of("min", "thread", "idle", "lock"));
-                flags.add("by-site");
-            }
-            case "stalls" -> valued.addAll(Set.of("thread", "gap", "idle", "app"));
-            case "health" -> {
-            }
-            default -> throw Args.unknownCommand(command, COMMANDS, MEANT);
-        }
-        return Args.parse(rest, valued, flags);
+        final Options.Command c = Options.command(command)
+                .orElseThrow(() -> Args.unknownCommand(command, Options.names(), MEANT));
+        return Args.parse(rest, c.valued(), c.flags(), Options.notes(c));
     }
 
     private final PrintStream out;
@@ -363,9 +227,12 @@ public final class Main {
 
     private int answer(final String[] argv) {
         try {
-            if (argv.length == 0 || argv[0].equals("--help") || argv[0].equals("-h") || argv[0].equals("help")) {
-                out.print(USAGE);
+            if (argv.length == 0 || argv[0].equals("--help") || argv[0].equals("-h")) {
+                out.print(Options.usage(VERSION));
                 return 0;
+            }
+            if (argv[0].equals("help")) {
+                return help(argv);
             }
             if (argv[0].equals("--version")) {
                 line(out, "jfrq " + VERSION);
@@ -375,7 +242,7 @@ public final class Main {
             final String[] rest = Arrays.copyOfRange(argv, 1, argv.length);
             final Args args = parse(command, rest);
             if (args.flag("help")) {
-                out.print(USAGE);
+                out.print(Options.usage(Options.command(command).orElseThrow(), VERSION));
                 return 0;
             }
             if (args.flag("version")) {
@@ -417,6 +284,25 @@ public final class Main {
         }
     }
 
+    /** {@code jfrq help [command]}: the whole help, or one command's. */
+    private int help(final String[] argv) {
+        if (argv.length > 2) {
+            throw new Args.UsageException("help takes one command at most");
+        }
+        if (argv.length == 1 || argv[1].equals("--help") || argv[1].equals("-h")) {
+            out.print(Options.usage(VERSION));
+            return 0;
+        }
+        if (argv[1].equals("--version")) {
+            line(out, "jfrq " + VERSION);
+            return 0;
+        }
+        final Options.Command c = Options.command(argv[1])
+                .orElseThrow(() -> Args.unknownCommand(argv[1], Options.names(), MEANT));
+        out.print(Options.usage(c, VERSION));
+        return 0;
+    }
+
     /** A question with every option resolved into a final value, before any file is read. */
     private sealed interface Question permits Info, Hot, Procs, Waits, Alloc, Locks, Stalls, Health {
         Path recording();
@@ -436,7 +322,7 @@ public final class Main {
             implements Question {
     }
 
-    private record Alloc(Path recording, Path baseline, int top, boolean sites, SiteKey key, Path html)
+    private record Alloc(Path recording, Path baseline, int top, int sites, SiteKey key, Path html)
             implements Question {
     }
 
@@ -481,7 +367,7 @@ public final class Main {
 
     private static Waits waits(final Args args, final Path recording) {
         return new Waits(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
-                args.globs("thread").orElse(Glob.any()), args.globs("monitor").orElse(Glob.any()), siteKey(args),
+                args.globs("thread").orElse(Glob.any()), args.globs("class").orElse(Glob.any()), siteKey(args),
                 htmlTarget(args, recording, null));
     }
 
@@ -489,10 +375,8 @@ public final class Main {
         final int top = args.top();
         final Optional<String> baselineOption = args.option("baseline");
         final Path baseline = baselineOption.isPresent() ? existing(Path.of(baselineOption.orElseThrow())) : null;
-        final SiteKey key = siteKey(args);
-        // --app says how to group the sites, so asking for it is asking for them.
-        final boolean sites = args.flag("sites") || args.option("app").isPresent();
-        return new Alloc(recording, baseline, top, sites, key, htmlTarget(args, recording, baseline));
+        return new Alloc(recording, baseline, top, args.positive("sites", Listing.SITES_SHOWN), siteKey(args),
+                htmlTarget(args, recording, baseline));
     }
 
     private static Health health(final Args args, final Path recording) throws IOException {
@@ -556,12 +440,7 @@ public final class Main {
     }
 
     private static Info info(final Args args, final Path recording) {
-        final int top = args.top();
-        if (args.option("top").isPresent() && args.option("thread").isEmpty()) {
-            // --top bounds the creators --thread lists; on its own it would change nothing, silently.
-            throw new Args.UsageException("info takes --top only with --thread");
-        }
-        return new Info(recording, top, args.globs("thread").orElse(null), htmlTarget(args, recording, null));
+        return new Info(recording, args.top(), args.globs("thread").orElse(null), htmlTarget(args, recording, null));
     }
 
     private int info(final Info q) throws IOException {
@@ -571,8 +450,8 @@ public final class Main {
         final ThreadCensus.Result result = census.result();
         final RecordingSummary.Starts starts = q.threads() == null ? null
                 : RecordingSummary.starts(result, q.threads(), q.top());
-        out.print(json ? Json.info(info, result, starts, VERSION) : Text.info(info, result, starts));
-        html(q.html(), () -> Html.info(info, result, starts));
+        out.print(json ? Json.info(info, result, starts, q.top(), VERSION) : Text.info(info, result, starts, q.top()));
+        html(q.html(), () -> Html.info(info, result, starts, q.top()));
         phase("render");
         return 0;
     }
@@ -617,14 +496,14 @@ public final class Main {
             readBoth(q.recording(), current, q.baseline(), baseline);
             phase("read");
             final AllocationDiff diff = new AllocationDiff(baseline.report(), current.report());
-            out.print(json ? Json.allocDiff(diff, q.top(), q.sites(), q.key(), VERSION)
+            out.print(json ? Json.allocDiff(diff, q.top(), q.key(), VERSION)
                     : Text.allocDiff(diff, q.top(), q.sites(), q.key()));
             html(q.html(), () -> Html.allocDiff(diff, q.top(), q.sites(), q.key()));
         } else {
             JfrReader.read(q.recording(), current);
             phase("read");
             final AllocationReport report = current.report();
-            out.print(json ? Json.alloc(report, q.top(), q.sites(), q.key(), VERSION)
+            out.print(json ? Json.alloc(report, q.top(), q.key(), VERSION)
                     : Text.alloc(report, q.top(), q.sites(), q.key()));
             html(q.html(), () -> Html.alloc(report, q.top(), q.sites(), q.key()));
         }
@@ -636,7 +515,7 @@ public final class Main {
         final int top = args.top();
         final long min = args.durationOption("min", "0", true);
         return new Locks(recording, top, min, args.globs("thread").orElse(Glob.any()),
-                args.globs("lock").orElse(Glob.any()), workWaits(args), args.flag("by-site"),
+                args.globs("class").orElse(Glob.any()), workWaits(args), args.flag("by-site"),
                 htmlTarget(args, recording, null));
     }
 
@@ -654,7 +533,7 @@ public final class Main {
     }
 
     /**
-     * What {@code alloc --sites} ranks by and what {@code stalls} names a busy run after: the
+     * What {@code alloc}'s site table ranks by and what {@code stalls} names a busy run after: the
      * innermost non-JDK frame, or, when {@code --app} names package prefixes, the innermost
      * frame in one of them.
      */

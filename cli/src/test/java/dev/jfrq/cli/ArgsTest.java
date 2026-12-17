@@ -35,6 +35,21 @@ class ArgsTest {
         assertTrue(a.option("thread").isEmpty());
     }
 
+    /// A missing value is a usage error, not the next option taken as the value (issue #40: `--class
+    /// --json` filtered on a class named `--json` and answered in text); `--name=--x` still gives one.
+    @Test
+    void aMissingValueNeverTakesTheNextOption() {
+        assertThrows(Args.UsageException.class, () -> parse("rec.jfr", "--thread", "--sites"));
+        assertThrows(Args.UsageException.class, () -> parse("rec.jfr", "--thread", "--bogus"));
+        assertThrows(Args.UsageException.class, () -> parse("rec.jfr", "--thread", "-h"));
+        // The error the user reads says how to give such a value.
+        assertTrue(assertThrows(Args.UsageException.class, () -> parse("rec.jfr", "--thread", "--odd"))
+                .getMessage().contains("--thread=VALUE"));
+        assertEquals("-h", parse("rec.jfr", "--thread=-h").option("thread").orElseThrow());
+        assertEquals("--odd", parse("rec.jfr", "--thread=--odd").option("thread").orElseThrow());
+        assertEquals("-x", parse("rec.jfr", "--thread", "-x").option("thread").orElseThrow());
+    }
+
     @Test
     void defaultsApplyWhenAbsent() {
         final Args a = parse();

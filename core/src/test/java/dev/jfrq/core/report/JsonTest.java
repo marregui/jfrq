@@ -215,7 +215,7 @@ class JsonTest {
         final AllocationReport after = new AllocationReport(info(), "jdk.ObjectAllocationSample", 2_000, 10, 10,
                 Map.of(), Map.of("worker-1", 2_000L), Map.of("byte[]", 2_000L), Map.of(), Map.of(), Map.of(),
                 AllocationReport.Support.NONE);
-        final Map<String, Object> doc = JsonParser.object(Json.allocDiff(new AllocationDiff(before, after), 15, false,
+        final Map<String, Object> doc = JsonParser.object(Json.allocDiff(new AllocationDiff(before, after), 15,
                 SiteKey.culpritMethod(), "9.9.9"));
         final Map<String, Object> thread = list(doc, "threads").getFirst();
         assertEquals("worker-1", thread.get("thread"));

@@ -69,11 +69,15 @@ final class Text {
     }
 
     static String info(final RecordingInfo info, final ThreadCensus.Result census) {
-        return info(info, census, null);
+        return info(info, census, null, Integer.MAX_VALUE);
     }
 
-    /** {@code info}, with how the threads {@code --thread} names were started when it was given. */
-    static String info(final RecordingInfo info, final ThreadCensus.Result census, final RecordingSummary.Starts starts) {
+    /**
+     * {@code info}, its event types and thread families cut at {@code top}, with how the threads
+     * {@code --thread} names were started when it was given.
+     */
+    static String info(final RecordingInfo info, final ThreadCensus.Result census, final RecordingSummary.Starts starts,
+            final int top) {
         final StringBuilder sb = new StringBuilder(header(info));
         final String lives = RecordingSummary.lives(census);
         sb.append(String.format(Locale.ROOT, "%-10s %d seen in events%s\n", "Threads", info.threads().size(),
@@ -90,14 +94,17 @@ final class Text {
         final TextTable t = new TextTable("Event type", "Count", "Enabled", "Threshold", "Period").numeric(1);
         final List<Map.Entry<String, Long>> byCount = new ArrayList<>(info.eventCounts().entrySet());
         byCount.sort(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
-        for (final Map.Entry<String, Long> e : byCount) {
+        for (final Map.Entry<String, Long> e : byCount.subList(0, Math.min(top, byCount.size()))) {
             final String type = e.getKey();
             t.row(type, e.getValue(), info.settings().containsKey(type) ? (info.isEnabled(type) ? "yes" : "no") : "",
                     info.threshold(type).map(Durations::format).orElse(""),
                     info.period(type).map(Durations::format).or(() -> info.setting(type, "period")).orElse(""));
         }
         sb.append(t.render());
-        sb.append(threadFamilies(info, census));
+        if (byCount.size() > top) {
+            sb.append("(").append(Listing.more(byCount.size() - top, "event types", "--top")).append(")\n");
+        }
+        sb.append(threadFamilies(info, census, top));
         if (starts != null) {
             sb.append(starts(starts, info));
         }
@@ -127,7 +134,7 @@ final class Text {
     }
 
     /** The threads in the file by family ({@link RecordingSummary#threadFamilies}): what {@code --thread} matches. */
-    static String threadFamilies(final RecordingInfo info, final ThreadCensus.Result census) {
+    static String threadFamilies(final RecordingInfo info, final ThreadCensus.Result census, final int top) {
         final List<RecordingSummary.Family> families = RecordingSummary.threadFamilies(info, census);
         if (families.isEmpty()) {
             return "";
@@ -139,10 +146,13 @@ final class Text {
             numeric[i] = i + 1;
         }
         final TextTable table = new TextTable(headers.toArray(new String[0])).numeric(numeric);
-        for (final RecordingSummary.Family f : families) {
+        for (final RecordingSummary.Family f : families.subList(0, Math.min(top, families.size()))) {
             table.row(RecordingSummary.familyCells(f, census, families));
         }
         sb.append(table.render("  "));
+        if (families.size() > top) {
+            sb.append("  (").append(Listing.more(families.size() - top, "thread families", "--top")).append(")\n");
+        }
         for (final String note : RecordingSummary.familyNotes(census, families)) {
             sb.append("  ").append(note).append('\n');
         }
@@ -315,7 +325,7 @@ final class Text {
     }
 
     /** {@code G1New 37, G1Old 17}, in the order the map has them. */
-    static String alloc(final AllocationReport r, final int top, final boolean sites, final SiteKey key) {
+    static String alloc(final AllocationReport r, final int top, final int sites, final SiteKey key) {
         final StringBuilder sb = new StringBuilder(header(r.info()));
         for (final String w : r.warnings()) {
             sb.append("WARNING    ").append(w).append('\n');
@@ -382,18 +392,20 @@ final class Text {
         }
         sb.append(classes.render("  "));
 
-        if (sites) {
-            sb.append("\nBY SITE (").append(key.description()).append("; every path through it is one row)\n");
-            sb.append(packages(r, key));
-            int n = 1;
-            for (final AllocationReport.SiteRow row : r.sites(key, top)) {
-                sb.append(String.format(Locale.ROOT, "  %2d  %10s  %10s  %6s  %d sample%s%s  %s%s\n", n++,
-                        Bytes.format(row.bytes()), Bytes.rate(r.rate(row.bytes())), pct(row.share()),
-                        row.samples(), row.samples() == 1 ? "" : "s",
-                        AllocationReport.Support.virtualNote(row.bytes(), row.virtualBytes()), row.label(),
-                        row.stacks() > 1 ? "  (" + row.stacks() + " stacks, the biggest below)" : ""));
-                sb.append(row.stack().pretty("        ", STACK_FRAMES));
-            }
+        sb.append("\nBY SITE (").append(key.description()).append("; every path through it is one row)\n");
+        sb.append(packages(r, key));
+        int n = 1;
+        final List<AllocationReport.SiteRow> rows = r.sites(key, Integer.MAX_VALUE);
+        for (final AllocationReport.SiteRow row : rows.subList(0, Math.min(sites, rows.size()))) {
+            sb.append(String.format(Locale.ROOT, "  %2d  %10s  %10s  %6s  %d sample%s%s  %s%s\n", n++,
+                    Bytes.format(row.bytes()), Bytes.rate(r.rate(row.bytes())), pct(row.share()),
+                    row.samples(), row.samples() == 1 ? "" : "s",
+                    AllocationReport.Support.virtualNote(row.bytes(), row.virtualBytes()), row.label(),
+                    row.stacks() > 1 ? "  (" + row.stacks() + " stacks, the biggest below)" : ""));
+            sb.append(row.stack().pretty("        ", STACK_FRAMES));
+        }
+        if (rows.size() > sites) {
+            sb.append("  (").append(Listing.more(rows.size() - sites, "sites", "--sites")).append(")\n");
         }
         return sb.toString();
     }
@@ -425,7 +437,7 @@ final class Text {
         return path ? info.file() : info.file().getFileName();
     }
 
-    static String allocDiff(final AllocationDiff d, final int top, final boolean sites, final SiteKey key) {
+    static String allocDiff(final AllocationDiff d, final int top, final int sites, final SiteKey key) {
         final StringBuilder sb = new StringBuilder();
         // Two files of one name, from two runs' directories, are told apart by their paths.
         final Path baseline = d.baseline().info().file();
@@ -469,15 +481,17 @@ final class Text {
         }
         sb.append(classes.render("  "));
 
-        if (sites) {
-            sb.append("\nBY SITE (").append(key.description()).append("; every path through it is one row)\n");
-            int n = 1;
-            for (final AllocationDiff.Delta<AllocationDiff.Site> x : d.sites(key, top)) {
-                sb.append(String.format(Locale.ROOT, "  %2d  %10s -> %-10s %10s (%s)  %d -> %d samples  %s\n", n++,
-                        Bytes.rate(x.beforeRate()), Bytes.rate(x.afterRate()), Bytes.signedRate(x.delta()),
-                        ratio(x.ratio()), x.key().beforeSamples(), x.key().afterSamples(), x.key().label()));
-                sb.append(x.key().stack().pretty("        ", STACK_FRAMES));
-            }
+        sb.append("\nBY SITE (").append(key.description()).append("; every path through it is one row)\n");
+        int n = 1;
+        final List<AllocationDiff.Delta<AllocationDiff.Site>> deltas = d.sites(key, Integer.MAX_VALUE);
+        for (final AllocationDiff.Delta<AllocationDiff.Site> x : deltas.subList(0, Math.min(sites, deltas.size()))) {
+            sb.append(String.format(Locale.ROOT, "  %2d  %10s -> %-10s %10s (%s)  %d -> %d samples  %s\n", n++,
+                    Bytes.rate(x.beforeRate()), Bytes.rate(x.afterRate()), Bytes.signedRate(x.delta()),
+                    ratio(x.ratio()), x.key().beforeSamples(), x.key().afterSamples(), x.key().label()));
+            sb.append(x.key().stack().pretty("        ", STACK_FRAMES));
+        }
+        if (deltas.size() > sites) {
+            sb.append("  (").append(Listing.more(deltas.size() - sites, "sites", "--sites")).append(")\n");
         }
         return sb.toString();
     }
@@ -792,7 +806,7 @@ final class Text {
         sb.append(settingsLine(r.info(), "Thresholds", "jdk.JavaMonitorWait", "jdk.ThreadPark"));
         if (r.waits() == 0) {
             sb.append("\nNo waits match. jdk.JavaMonitorWait and jdk.ThreadPark are on in the 'default' and "
-                    + "'profile' settings, for waits above the thresholds; check --thread and --monitor against "
+                    + "'profile' settings, for waits above the thresholds; check --thread and --class against "
                     + "'jfrq info'.\n");
             return sb.toString();
         }
