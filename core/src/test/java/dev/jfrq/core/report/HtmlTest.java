@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
 
@@ -246,6 +247,7 @@ class HtmlTest {
         assertFalse(html.contains("class=\"warn\""));
     }
 
+    /// Ranks the actual monitor rows and keeps each duration with its waiting thread and holder.
     @Test
     void locksPage() {
         final Wait.LockKey key = new Wait.LockKey("dev.app.Registry", 0xabc, Wait.Kind.MONITOR_ENTER);
@@ -259,7 +261,15 @@ class HtmlTest {
         assertTrue(html.contains("Threads by time blocked"));
         assertTrue(html.contains("Convoys"));
         assertTrue(html.contains("Longest waits"));
-        assertTrue(html.contains("dev.app.Registry@abc"));
+        final int locksAt = html.indexOf("<h2>Locks by total wait</h2>");
+        final int locksEnd = html.indexOf("</table>", locksAt);
+        assertTrue(locksAt >= 0 && locksEnd > locksAt, html);
+        final String locks = html.substring(locksAt, locksEnd);
+        final List<String> cells = Pattern.compile("<td(?: class=\"n\")?>([^<]*)</td>")
+                .matcher(locks).results().map(c -> c.group(1)).toList();
+        assertEquals(List.of("dev.app.Registry@abc", "monitor", "200 ms", "1", "200 ms",
+                "event-loop-1", "house&lt;keeper&gt;", "dev.app.Store@def", "monitor", "50.0 ms", "1",
+                "50.0 ms", "house&lt;keeper&gt;", "flusher"), cells);
         assertTrue(html.contains("held by house&lt;keeper&gt;"));
         assertTrue(html.contains("jdk.JavaMonitorEnter 10.0 ms"));
         assertTrue(html.contains("class=\"legend\""));
