@@ -59,19 +59,23 @@ public record HotReport(RecordingInfo info, long samples, String siteKey, long b
     /**
      * One thread family.
      *
-     * @param name     the family, {@code pool-N-thread-N}, or the thread's name when no digits fold
-     * @param threads  how many sampled threads it has
-     * @param samples  its samples
-     * @param sites    its samples by site, each split by the frame below the site
-     * @param timeline its samples per bucket, {@link HotReport#buckets} of them
+     * @param name        what {@code --thread} takes to select it: {@code pool-*-thread-*}, or the
+     *                    thread's name, escaped, for a family of one
+     * @param threads     how many sampled threads it has
+     * @param samples     its samples
+     * @param sites       its samples by site, each split by the frame below the site
+     * @param timeline    its samples per bucket, {@link HotReport#buckets} of them
+     * @param alsoMatches the other families its name also selects a sampled thread of, by their names;
+     *                    empty for most
      */
-    public record Group(String name, int threads, long samples, List<Site> sites, List<Long> timeline) {
+    public record Group(String name, int threads, long samples, List<Site> sites, List<Long> timeline,
+            List<String> alsoMatches) {
     }
 
     /**
      * The frame a site key names, and what the samples under it were doing.
      *
-     * @param frame   {@code pkg.Class.method}
+     * @param frame   {@code pkg.Class.method}, or {@code pkg.Class.method:123} under {@code --lines}
      * @param samples the samples whose stack names this site
      * @param next    the same samples by {@link SiteKey#below}: the outermost non-JDK frame below the
      *                site, else the frame the site called, else {@link SiteKey#AT_SITE}; a count is samples

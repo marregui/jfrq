@@ -243,9 +243,16 @@ public record StallReport(RecordingInfo info, long gapNanos, List<ThreadSummary>
         Arrays.sort(cadences, 0, sampled);
         final long cadence = sampled == 0 ? 0 : cadences[sampled / 2];
         final String type = inNative ? "jdk.NativeMethodSample" : "jdk.ExecutionSample";
-        final long period = info.periodNanos(type);
+        // The longest period in force, as the analysis judged by (StallAnalysis.samplerPeriod).
+        final long period = info.largestPeriodNanos(type, StallAnalysis.RUN_FACTOR);
+        final List<RecordingInfo.Setting> periods = info.settingOver(type, "period");
         final StringBuilder sb = new StringBuilder(String.format(Locale.ROOT,
                 "on %d of %d threads, a stall no event explains is %s", limited.size(), threads.size(), seen(limited)));
+        if (periods.size() > 1) {
+            sb.append(" (the sampler's period changed: ").append(info.inWords(periods, RecordingInfo::asDuration))
+                    .append("; the longest that spaced samples, or left a silence a run cannot bridge, ")
+                    .append("is the one used)");
+        }
         if (cadence > 0) {
             sb.append(String.format(Locale.ROOT, ": each is sampled %s every ~%s", inNative ? "in native code" : "in Java",
                     Durations.format(cadence)));

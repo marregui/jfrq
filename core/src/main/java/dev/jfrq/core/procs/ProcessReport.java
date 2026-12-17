@@ -25,8 +25,8 @@ public record ProcessReport(RecordingInfo info, long starts, String siteKey, Lis
         List<Family> families) {
 
     /**
-     * Threads and sites listed under each command, and commands beside each family, by text and HTML
-     * ({@code Listing.listed}); the rest are summed as one entry.
+     * Threads listed under each command, and commands beside each family, by text and HTML
+     * ({@code Listing.listed}); the rest are summed as one entry. Sites take {@code --sites}.
      */
     public static final int SHOWN = 3;
 
@@ -61,20 +61,23 @@ public record ProcessReport(RecordingInfo info, long starts, String siteKey, Lis
      * @param command the name, {@code git}, or {@link #EMPTY}
      * @param starts  how many times it was started
      * @param example the earliest command line under this name, whole
-     * @param threads its starts by thread family, a count each
+     * @param threads its starts by thread family, named as {@link Family#name}, a count each
      * @param sites   its starts by the frame the site key names in the starting stack, a count each
      */
     public record Command(String command, long starts, String example, List<Count> threads, List<Count> sites) {
     }
 
     /**
-     * One thread family ({@code RecordingSummary.family}) and what it started.
+     * One thread family (the threads of one {@code RecordingSummary.glob}) and what it started.
      *
-     * @param name     the family
-     * @param threads  how many of its threads started a process
-     * @param starts   its starts
-     * @param commands its starts by command
+     * @param name        what {@code --thread} takes to select it ({@code RecordingSummary.selector}):
+     *                    its glob, or the thread's name, escaped, for a family of one
+     * @param threads     how many of its threads started a process
+     * @param starts      its starts
+     * @param commands    its starts by command
+     * @param alsoMatches the other families its name also selects a starting thread of, by their names;
+     *                    empty for most
      */
-    public record Family(String name, int threads, long starts, List<Count> commands) {
+    public record Family(String name, int threads, long starts, List<Count> commands, List<String> alsoMatches) {
     }
 }

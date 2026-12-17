@@ -13,6 +13,7 @@ import java.util.Map;
 
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.jfr.RecordingInfo;
+import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.util.Bytes;
 import dev.jfrq.core.util.Durations;
@@ -58,8 +59,18 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
             + "collection, GC time and pauses within the JVM's goals, no timed sleep or park a second late, and no "
             + "collection forced by a humongous allocation, metaspace or System.gc()";
 
-    /** What a throwable's site is, in the words both renderers print above the sites. */
+    /** What a throwable's site is, in the words both renderers print above the sites, without --app or --lines. */
     public static final String SITE_RULE = "the first frame outside the JDK below the throwable's own construction";
+
+    /**
+     * What a throwable's site is when {@code key} names it below the throwable's own construction:
+     * {@link #SITE_RULE} for the default key, else the key's own words.
+     */
+    public static String siteRule(final SiteKey key) {
+        final String rule = key.description();
+        return rule.equals(SiteKey.culpritMethod().description()) ? SITE_RULE
+                : "below the throwable's own construction, " + rule;
+    }
 
     /** {@code G1New 37, G1Old 17}: a count per name, in the map's order. */
     public static String counts(final Map<String, Long> counts) {
@@ -101,13 +112,34 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
         if (!isThrowEventOff()) {
             return NO_THROWS;
         }
-        return "no jdk.JavaExceptionThrow events: the event was off in this recording. To record the throwables "
+        final String off = info.isEnabledAnywhere(THROW_EVENT)
+                ? "the event was off in part of " + info.spanName() + " (enabled "
+                        + info.inWords(info.settingOver(THROW_EVENT, "enabled"), v -> v) + "), and none was "
+                        + "created while it was on"
+                : "the event was off in this recording";
+        return "no jdk.JavaExceptionThrow events: " + off + ". To record the throwables "
                 + "created, add " + ENABLE_THROWS + " to -XX:StartFlightRecording, or to jcmd <pid> JFR.start";
     }
 
-    /** Whether the settings show {@code jdk.JavaExceptionThrow} was off, so that its absence says nothing. */
+    /**
+     * Whether the settings show {@code jdk.JavaExceptionThrow} was off, in all of the span or part of
+     * it, so that its absence says nothing about that part.
+     */
     public boolean isThrowEventOff() {
-        return throwables.samples() == 0 && info.setting(THROW_EVENT, "enabled").isPresent() && !info.isEnabled(THROW_EVENT);
+        return throwables.samples() == 0 && info.setting(THROW_EVENT, "enabled").isPresent()
+                && !info.isEnabledThroughout(THROW_EVENT);
+    }
+
+    /**
+     * The throttle of {@code jdk.JavaExceptionThrow} for both renderers: {@link Throwables#throttle},
+     * or each value with where it starts when it changed in the span; {@code null} when unthrottled.
+     */
+    public String throttleInWords() {
+        if (throwables.throttle() == null) {
+            return null;
+        }
+        final List<RecordingInfo.Setting> over = info.settingOver(THROW_EVENT, "throttle");
+        return over.size() > 1 ? info.inWords(over, v -> v) : throwables.throttle();
     }
 
     private static final String THROW_EVENT = "jdk.JavaExceptionThrow";
@@ -367,9 +399,11 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
      * @param bySite       most first
      * @param errors       {@code jdk.JavaErrorThrow} per class: the {@code Error}s, which are the ones
      *                     that end requests or threads
+     * @param siteRule     what a site in {@code bySite} is, in the words the renderers print: see
+     *                     {@link HealthReport#siteRule(SiteKey)}
      */
     public record Throwables(long created, long createdNanos, long samples, String throttle, List<ClassRow> byClass,
-                             List<SiteRow> bySite, Map<String, Long> errors) {
+                             List<SiteRow> bySite, Map<String, Long> errors, String siteRule) {
 
         public Throwables {
             byClass = List.copyOf(byClass);
@@ -400,8 +434,9 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
     }
 
     /**
-     * @param site      the first frame outside the JDK below the throwable's own construction, as
-     *                  {@code package.Class.method}; the first frame there when every one is the JDK's
+     * @param site      the frame {@link Throwables#siteRule()} names, by default the first frame outside the
+     *                  JDK below the throwable's own construction, as {@code package.Class.method}; the
+     *                  first frame there when every one is the JDK's
      * @param className the throwable's class: one site can create several
      * @param stack     the first stack seen there, from the end of the throwable's construction down
      */

@@ -158,13 +158,16 @@ public final class Smoke {
         check(number(map(info.get("threadCpu")), "readings") > 0, "the recording has thread CPU readings");
     }
 
-    /** Every command on one recording, text and JSON, each answering with exit status 0. */
+    /** Every command on one recording, and each filter once, text and JSON, each answering with exit status 0. */
     private static void commands(final Path recording, final String name) throws Exception {
         final String file = recording.toString();
         for (final String[] question : new String[][] {
                 {"info", file}, {"info", file, "--thread", "event-loop-*"}, {"health", file}, {"locks", file},
                 {"locks", file, "--by-site"}, {"alloc", file}, {"alloc", file, "--sites", "2"},
-                {"stalls", file, "--thread", "event-loop-*"}}) {
+                {"stalls", file, "--thread", "event-loop-*"}, {"hot", file, "--thread", "worker-*"},
+                {"hot", file, "--lines"}, {"alloc", file, "--class", "byte[]"}, {"waits", file, "--min", "10ms"},
+                {"procs", file, "--sites", "2"}, {"locks", file, "--app", "Workload", "--sites", "2"},
+                {"locks", file, "--lines"}, {"health", file, "--app", "Workload", "--lines"}}) {
             final Run text = run(JFRQ, question);
             expect(text, 0);
             final String[] withJson = new String[question.length + 1];
@@ -177,6 +180,8 @@ public final class Smoke {
         check(stalls.out().contains("Threads    2 matched"), name + ": stalls finds both event loops");
         final Run locks = run(JFRQ, "locks", file);
         check(locks.out().contains("housekeeper"), name + ": locks names the housekeeper as the holder");
+        final Run sites = run(JFRQ, "locks", file, "--app", "Workload", "--sites", "2");
+        check(sites.out().contains("sites: Workload"), name + ": locks --app names the workload's waiting sites");
     }
 
     // ---------------------------------------------------------------------------- plumbing

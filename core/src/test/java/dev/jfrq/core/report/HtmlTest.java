@@ -127,6 +127,19 @@ class HtmlTest {
         }
     }
 
+    /// A monitor threshold of 20 ms dropped half way: the locks page says where each value applied, since
+    /// the `0 ns` at the end alone would say every wait of the first half is in the file.
+    @Test
+    void locksPageSaysWhereAThresholdThatChangedApplied() {
+        final Interval span = new Interval(0, 1_000 * MS);
+        final RecordingInfo info = new RecordingInfo(Path.of("rec.jfr"), span, 2, Map.of(),
+                Map.of("jdk.JavaMonitorEnter", Map.of("enabled", "true", "threshold", "0 ns")), Set.of(), List.of(),
+                span, Map.of("jdk.JavaMonitorEnter", List.of(new RecordingInfo.Setting(14 * MS, "threshold", "20 ms"),
+                        new RecordingInfo.Setting(500 * MS, "threshold", "0 ns"))));
+        final String html = Html.locks(new ContentionReport(info, List.of()), 5, 3, false);
+        assertTrue(html.contains("jdk.JavaMonitorEnter 20.0 ms from +0.000s, 0 ns from +0.500s; "), html);
+    }
+
     @Test
     void infoPageListsEveryEventType() {
         final RecordingInfo info = new RecordingInfo(Path.of("rec.jfr"), new Interval(0, MS), 2,
@@ -181,7 +194,7 @@ class HtmlTest {
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), AllocationReport.Support.NONE);
         assertTrue(Html.alloc(a, 5, Integer.MAX_VALUE, SiteKey.culpritMethod())
                 .contains("<li>the file is truncated: &lt;cut&gt;</li>"));
-        assertTrue(Html.locks(new ContentionReport(damaged, List.of()), 5, false).contains("class=\"warn\""));
+        assertTrue(Html.locks(new ContentionReport(damaged, List.of()), 5, 4, false).contains("class=\"warn\""));
         final StallReport r = new StallReport(damaged, MS, List.of(), List.of(), List.of(), List.of());
         assertTrue(Html.stalls(r, 5).contains("the file is truncated"));
     }
@@ -241,7 +254,7 @@ class HtmlTest {
         final ContentionReport r = new ContentionReport(info(), List.of(
                 new Wait(new Interval(100 * MS, 300 * MS), LOOP, key, HOLDER, STACK),
                 new Wait(new Interval(150 * MS, 200 * MS), HOLDER, store, flusher, Stack.EMPTY)));
-        final String html = Html.locks(r, 10, false);
+        final String html = Html.locks(r, 10, 4, false);
         assertTrue(html.contains("Locks by total wait"));
         assertTrue(html.contains("Threads by time blocked"));
         assertTrue(html.contains("Convoys"));
@@ -256,10 +269,10 @@ class HtmlTest {
     void locksPageSaysWhyNothingIsListed() {
         final Wait.LockKey key = new Wait.LockKey("dev.app.Registry", 0xabc, Wait.Kind.MONITOR_ENTER);
         final List<Wait> one = List.of(new Wait(new Interval(100 * MS, 300 * MS), LOOP, key, HOLDER, STACK));
-        final String none = Html.locks(new ContentionReport(info(), List.of()), 10, false);
+        final String none = Html.locks(new ContentionReport(info(), List.of()), 10, 4, false);
         assertTrue(none.contains("<p>No contended monitor enters or parks in the recording"), none);
         assertFalse(none.contains("Total blocked time"), none);
-        final String filtered = Html.locks(new ContentionReport(info(), one, 0, name -> name.equals("nobody")), 10,
+        final String filtered = Html.locks(new ContentionReport(info(), one, 0, name -> name.equals("nobody")), 10, 4,
                 false);
         assertTrue(filtered.contains("match the filters (--thread, --min, --class); 1 in the recording."), filtered);
 
@@ -269,7 +282,7 @@ class HtmlTest {
                 new Frame("java.util.concurrent.ThreadPoolExecutor", "getTask", 1070, "JIT compiled")), false);
         final Wait.LockKey queue = new Wait.LockKey("java.util.concurrent.LinkedBlockingQueue", 0x1, Wait.Kind.PARK);
         final String idle = Html.locks(new ContentionReport(info(), List.of(
-                new Wait(new Interval(0, 2_000 * MS), LOOP, queue, null, noWork))), 10, false);
+                new Wait(new Interval(0, 2_000 * MS), LOOP, queue, null, noWork))), 10, 4, false);
         assertTrue(idle.contains("<p>No contention: every wait was a worker waiting for work"), idle);
         assertTrue(idle.contains("<h2>Waiting for work: 1 thread parked on an empty queue"), idle);
         assertFalse(idle.contains("Locks by total wait"), idle);
@@ -284,7 +297,7 @@ class HtmlTest {
         final Wait.LockKey queue = new Wait.LockKey("dev.app.Queue", 0x1, Wait.Kind.PARK);
         final ContentionReport r = new ContentionReport(info(), List.of(
                 new Wait(new Interval(100 * MS, 300 * MS), LOOP, queue, null, new Stack(frames, false))));
-        final String html = Html.locks(r, 10, true);
+        final String html = Html.locks(r, 10, 4, true);
         final int from = html.indexOf("<h2>Lock sites by total wait");
         final String sites = html.substring(from, html.indexOf("<h2>", from + 1));
         assertTrue(sites.contains("Layer" + (ContentionReport.SITE_FRAMES - 1) + ".call"), sites);

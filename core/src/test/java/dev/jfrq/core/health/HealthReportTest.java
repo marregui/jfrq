@@ -10,12 +10,17 @@ import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport.Series;
+import dev.jfrq.core.jfr.JfrFixtures;
+import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.report.Json;
+import dev.jfrq.core.report.JsonParser;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,6 +35,9 @@ class HealthReportTest {
     static final long MB = 1_000_000L;
     static final String MAC = "uname: Darwin 27.0.0 Darwin Kernel Version 27.0.0 arm64";
 
+    @TempDir
+    Path dir;
+
     static RecordingInfo info(final Map<String, Map<String, String>> settings) {
         return new RecordingInfo(Path.of("a.jfr"), new Interval(10 * S, 110 * S), 1, Map.of(), settings, Set.of(),
                 List.of());
@@ -40,7 +48,7 @@ class HealthReportTest {
         final HealthReport.Gc gc = new HealthReport.Gc(Map.of("G1New", 4L), Map.of("G1 Evacuation Pause", 4L), 0,
                 2 * S / 100, 30 * MB, 12, Nulls.LONG_NULL, Nulls.LONG_NULL);
         final HealthReport.Throwables t = new HealthReport.Throwables(500, 50 * S, throwSamples, null, List.of(),
-                List.of(), Map.of());
+                List.of(), Map.of(), HealthReport.SITE_RULE);
         return new HealthReport(info, List.of(), gc, trends, new HealthReport.Threads(7, 30), t, cpu, List.of(),
                 List.of());
     }
@@ -72,6 +80,42 @@ class HealthReportTest {
         // A setting map for the type without "enabled" in it is not a setting that says off.
         assertFalse(report(info(Map.of("jdk.JavaExceptionThrow", Map.of("throttle", "100/s"))), List.of(), 0,
                 ThreadCpu.Result.UNKNOWN).isThrowEventOff());
+    }
+
+    /// A real recording whose first chunk had `jdk.JavaExceptionThrow` and the collection events off and
+    /// the second on, with none of them in the report: the absence says nothing about the first chunk,
+    /// though all are on at the end, so the note says where the event was on and the JSON counts are
+    /// unknown.
+    @Test
+    void anEventOffInPartOfTheRecordingIsSaidWithWhereItWasOn() throws Exception {
+        final List<String> types = List.of("jdk.JavaExceptionThrow", "jdk.OldGarbageCollection",
+                "jdk.GarbageCollection");
+        final Path file = JfrFixtures.recordTwoChunks(dir, "throws-later", r -> types.forEach(r::disable),
+                () -> JfrFixtures.sleep(100), r -> types.forEach(r::enable), () -> JfrFixtures.sleep(100));
+        final RecordingInfo info = JfrReader.read(file);
+        assertTrue(info.isEnabled("jdk.JavaExceptionThrow") && info.isEnabled("jdk.OldGarbageCollection"));
+        final HealthReport partly = report(info, List.of(), 0, ThreadCpu.Result.UNKNOWN);
+        assertTrue(partly.isThrowEventOff());
+        assertTrue(partly.noThrows().contains("the event was off in part of the recording (enabled false from +0"),
+                partly.noThrows());
+        assertTrue(partly.noThrows().contains(HealthReport.ENABLE_THROWS), partly.noThrows());
+        final Map<String, Object> doc = JsonParser.object(Json.health(partly, 10, "9.9.9"));
+        final Map<String, Object> throwables = map(doc, "throwables");
+        assertTrue(throwables.containsKey("events") && throwables.get("events") == null, throwables.toString());
+        assertEquals(HealthReport.ENABLE_THROWS, throwables.get("enableWith"));
+        final Map<String, Object> gc = map(doc, "gc");
+        assertTrue(gc.containsKey("oldCycles") && gc.get("oldCycles") == null, gc.toString());
+        // No collection either, with jdk.GarbageCollection off in the first chunk: the count is unknown.
+        final HealthReport none = new HealthReport(info, List.of(), new HealthReport.Gc(Map.of(), Map.of(), 0, 0, 0,
+                12, Nulls.LONG_NULL, Nulls.LONG_NULL), List.of(), new HealthReport.Threads(7, 30),
+                partly.throwables(), ThreadCpu.Result.UNKNOWN, List.of(), List.of());
+        final Map<String, Object> noGc = map(JsonParser.object(Json.health(none, 10, "9.9.9")), "gc");
+        assertTrue(noGc.containsKey("collections") && noGc.get("collections") == null, noGc.toString());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(final Map<String, Object> doc, final String name) {
+        return (Map<String, Object>) doc.get(name);
     }
 
     @Test
@@ -181,7 +225,7 @@ class HealthReportTest {
         final HealthReport bare = new HealthReport(info(Map.of()), List.of(), new HealthReport.Gc(Map.of(), Map.of(),
                 0, 0, 0, Nulls.INT_NULL, Nulls.LONG_NULL, Nulls.LONG_NULL), List.of(), new HealthReport.Threads(
                 Nulls.LONG_NULL, Nulls.LONG_NULL), new HealthReport.Throwables(Nulls.LONG_NULL, 0, 0, null, List.of(),
-                List.of(), Map.of()), ThreadCpu.Result.UNKNOWN, List.of(), List.of());
+                List.of(), Map.of(), HealthReport.SITE_RULE), ThreadCpu.Result.UNKNOWN, List.of(), List.of());
         assertArrayEquals(new Object[] {"x", Instant.ofEpochSecond(10), "1m40s", 0, "—", "—", "—", "—", "—", "—", "—",
                 "—", "—"}, bare.comparedCells("x"));
         assertNull(bare.series(HealthReport.HEAP_AFTER_GC));

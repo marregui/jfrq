@@ -316,10 +316,13 @@ public final class ThreadCensus implements JfrReader.Sink {
         result = new Result(atStart, toMap(started), toMap(ended), atEnd, covered, attached, starts, threadCpu);
     }
 
-    /** Enabled in the settings, or present when the file carries no settings to ask. */
+    /**
+     * Enabled in the settings through the whole window, or present when the file carries no
+     * setting for it to ask: on for part of it, the lives in the other part are missing.
+     */
     private static boolean recorded(final RecordingInfo info, final int kind) {
         final String type = EventKinds.nameOf(kind);
-        return info.isEnabled(type) || info.has(type);
+        return info.settingOver(type, "enabled").isEmpty() ? info.has(type) : info.isEnabledThroughout(type);
     }
 
     private Set<ThreadRef> batch(final long time) {

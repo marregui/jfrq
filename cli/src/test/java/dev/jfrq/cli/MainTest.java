@@ -15,9 +15,11 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
@@ -49,6 +51,7 @@ import dev.jfrq.core.report.JsonParser;
 import dev.jfrq.core.stalls.Meanwhile;
 import dev.jfrq.core.stalls.Stall;
 import dev.jfrq.core.stalls.StallReport;
+import dev.jfrq.core.util.Listing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -96,6 +99,13 @@ class MainTest {
             while (System.nanoTime() < deadline) {
                 Thread.onSpinWait();
             }
+        }
+    }
+
+    /** The second allocation site of {@code alloc-cli}. */
+    static final class Longs {
+        static long[] make() {
+            return new long[4 * 1024];
         }
     }
 
@@ -160,7 +170,13 @@ class MainTest {
                 for (int i = 0; i < 3_000; i++) {
                     keep[i % keep.length] = new byte[32 * 1024];
                 }
-                if (keep[0].length == 0) {
+                // A second site of the fixture's own: what else the JVM allocates while recording depends on
+                // what ran before in this JVM, and alloc's tests need more sites than --sites 1 lists.
+                final long[][] more = new long[32][];
+                for (int i = 0; i < 1_000; i++) {
+                    more[i % more.length] = Longs.make();
+                }
+                if (keep[0].length == 0 || more[0].length == 0) {
                     throw new IllegalStateException();
                 }
             }, "alloc-cli");
@@ -318,8 +334,9 @@ class MainTest {
         assertEquals(2, run("locks", recording.toString(), "--thread", "").status());
         assertEquals(2, run("alloc", recording.toString(), "--app", " ,").status());
         // Each command's grouping option belongs to it alone.
-        assertEquals(2, run("locks", recording.toString(), "--app", "dev.jfrq").status());
+        assertEquals(2, run("health", recording.toString(), "--by-site").status());
         assertEquals(2, run("alloc", recording.toString(), "--by-site").status());
+        assertEquals(2, run("locks", recording.toString(), "--app", " ,").status());
         // Options belong to their command, and durations need a unit.
         final Run misplaced = run("locks", recording.toString(), "--gap", "1s");
         assertEquals(2, misplaced.status());
@@ -631,7 +648,8 @@ class MainTest {
         assertTrue(Files.readString(html).contains("<title>jfrq alloc"));
 
         // The site table is always shown; --sites says how many rows, and the rest are counted,
-        // in the HTML report as in the text.
+        // in the HTML report as in the text. The input first: more sites than --sites 1 lists.
+        assertTrue((Long) JsonParser.object(json("alloc", recording.toString())).get("sitesFound") > 1);
         assertTrue(Files.readString(html).contains(" more site"), "the HTML report counts the sites it left out");
         assertTrue(JsonParser.object(json("alloc", recording.toString())).containsKey("sites"));
         final Run plain = run("alloc", recording.toString());
@@ -675,17 +693,37 @@ class MainTest {
     /// `hot --sites N` lists at most N sites per family, and the line that sums the rest names the option.
     @Test
     void hotSitesListsThatManySitesPerFamily() {
-        final Run all = run("hot", recording.toString(), "--sites", "1000");
-        assertEquals(0, all.status(), all.err());
-        final Run one = run("hot", recording.toString(), "--sites", "1");
+        final String file = recording.toString();
+        // The input first: the family with the most sites, which JSON lists whole under a --top that large.
+        Map<String, Object> widest = Map.of("sitesFound", 0L);
+        for (final Object f : list(JsonParser.object(json("hot", file, "--top", "1000")), "families")) {
+            if (count(object(f), "sitesFound") > count(widest, "sitesFound")) {
+                widest = object(f);
+            }
+        }
+        final long found = count(widest, "sitesFound");
+        assertTrue(found > 1, "no family has more sites than --sites 1 lists: " + widest);
+        long rest = 0;
+        for (final Object site : list(widest, "sites").subList(1, (int) found)) {
+            rest += count(object(site), "samples");
+        }
+        final long threads = count(widest, "threads");
+        final String row = widest.get("family") + (threads == 1 ? "" : " (" + threads + " threads)");
+
+        final Run one = run("hot", file, "--top", "1000", "--sites", "1");
         assertEquals(0, one.status(), one.err());
-        // waits-cli spun in two methods: one listed, the other summed on a line that names the option.
-        assertTrue(families(all.out()).contains("waits-cli"), all.out());
-        assertEquals(families(one.out()).size(), siteLines(one.out()), one.out());
-        assertTrue(siteLines(all.out()) > siteLines(one.out()), all.out());
-        assertTrue(one.out().contains(" more site, --sites to list them)")
-                || one.out().contains(" more sites, --sites to list them)"), one.out());
-        assertFalse(all.out().contains(" more sites"), all.out());
+        final List<String> block = familyBlock(one.out(), row);
+        assertEquals(1, block.stream().filter(l -> l.matches(" {11,16}\\d+  [^(].*")).count(), one.out());
+        assertTrue(block.contains(String.format(Locale.ROOT, "%17d  (%s)", rest,
+                Listing.more((int) found - 1, "sites", "--sites"))), one.out());
+
+        final Run all = run("hot", file, "--top", "1000", "--sites", "1000");
+        assertEquals(0, all.status(), all.err());
+        assertFalse(familyTable(all.out()).contains("--sites to list them"), all.out());
+    }
+
+    private static long count(final Map<String, Object> doc, final String name) {
+        return ((Number) doc.get(name)).longValue();
     }
 
     /** The family table of {@code hot}'s text. */
@@ -693,15 +731,22 @@ class MainTest {
         return text.substring(text.indexOf("BY THREAD FAMILY"), text.indexOf("LEAF METHODS"));
     }
 
-    /** The families of {@code hot}'s family table, by their rows: a count, a share, the name. */
-    private static List<String> families(final String text) {
-        return familyTable(text).lines().filter(l -> l.matches(" {0,7}\\d+ +\\d+\\.\\d%  .*"))
-                .map(l -> l.substring(l.indexOf("%  ") + 3)).toList();
-    }
-
-    /** The site rows of {@code hot}'s family table, counted by their indent: a count right-aligned to column 17. */
-    private static long siteLines(final String text) {
-        return familyTable(text).lines().filter(l -> l.matches(" {11,16}\\d+  [^(].*")).count();
+    /**
+     * The lines under the family {@code row} of {@code hot}'s family table, up to the next family's row: a
+     * family's row is a count, a share, the name.
+     */
+    private static List<String> familyBlock(final String text, final String row) {
+        final List<String> block = new ArrayList<>();
+        boolean in = false;
+        for (final String line : familyTable(text).lines().toList()) {
+            if (line.matches(" {0,7}\\d+ +\\d+\\.\\d%  .*")) {
+                in = line.substring(line.indexOf("%  ") + 3).equals(row);
+            } else if (in) {
+                block.add(line);
+            }
+        }
+        assertFalse(block.isEmpty(), row + " in " + text);
+        return block;
     }
 
     /// `procs` counts the fixture's process start by command and by the family of the thread that made it, in
@@ -726,7 +771,8 @@ class MainTest {
         assertTrue(((String) first.get("example")).endsWith(" -version"), first.toString());
         assertTrue(list(doc, "families").stream().anyMatch(f -> "waits-cli".equals(object(f).get("family"))),
                 doc.toString());
-        assertEquals(2, run("procs", recording.toString(), "--thread", "x").status());
+        // procs takes --thread now; --class is still another command's.
+        assertEquals(2, run("procs", recording.toString(), "--class", "x").status());
     }
 
     /// `waits` names the fixture's `Object.wait` by its monitor's class, under its site, with the thresholds;

@@ -297,6 +297,31 @@ class StallCollectorTest {
         return stalls(file, "stuck-loop");
     }
 
+    /// A thread born and gone in a first chunk recorded with `jdk.ThreadStart` and `jdk.ThreadEnd`
+    /// off, before a second chunk that has them on: its life is unknown, so the stretches before its
+    /// first sample and after its last are not judged, though the settings at the end say lifetimes
+    /// were recorded.
+    @Test
+    void aThreadWhoseLifeFellWhereLifetimesWereOffHasNoStallAtTheSpansEnds() throws Exception {
+        final Path file = JfrFixtures.recordTwoChunks(dir, "lives-later", r -> {
+            r.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(10));
+            r.disable("jdk.ThreadStart");
+            r.disable("jdk.ThreadEnd");
+        }, () -> {
+            JfrFixtures.sleep(300);
+            JfrFixtures.onThread("early-gone", () -> JfrFixtures.burn(200));
+        }, r -> {
+            r.enable("jdk.ThreadStart");
+            r.enable("jdk.ThreadEnd");
+        }, () -> JfrFixtures.sleep(600));
+        final StallReport r = stalls(file, "early-gone");
+        assertTrue(r.info().isEnabled("jdk.ThreadStart") && r.info().isEnabled("jdk.ThreadEnd"));
+        final long start = r.info().span().start();
+        final long end = r.info().span().end();
+        assertTrue(r.stalls().stream().noneMatch(s -> s.interval().start() == start || s.interval().end() == end),
+                r.stalls().toString());
+    }
+
     private static boolean stuckToTheEnd(final StallReport report) {
         if (report == null) {
             return false;

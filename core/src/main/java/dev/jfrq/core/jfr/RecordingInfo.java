@@ -6,14 +6,18 @@ package dev.jfrq.core.jfr;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.UnaryOperator;
 
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.model.Interval;
@@ -37,16 +41,17 @@ import dev.jfrq.core.util.TestOnly;
  * @param eventCounts events per type name, only for types present among those the pass
  *                    read (all of them for {@code info}, the subscribed ones otherwise); iterates
  *                    in type-name order
- * @param settings    per event type, setting name to value as JFR recorded it ({@code "10 ms"});
- *                    read on every pass, filtered or not; both levels iterate in name order
+ * @param settings    per event type, setting name to value as JFR recorded it ({@code "10 ms"}), the
+ *                    file's last; read on every pass, filtered or not; both levels iterate in name order
  * @param threads     every thread that appeared as an event thread in the events the pass read;
  *                    iterates in {@link ThreadRef#ORDER}
  * @param warnings    structural problems with the file that limit every answer: truncation,
  *                    chunks that do not follow one another (files joined)
  * @param fileSpan    the data span of the whole file, which {@code span} is unless a window was asked for
- * @param settingHistory per event type, each {@code enabled} and {@code threshold} setting the file
- *                    carries, in time order: a setting can change between chunks, which {@code settings}
- *                    (the last value) hides
+ * @param settingHistory per event type, each setting the file carries with when it was written, in time
+ *                    order and kept only where its value changed: a setting can change between chunks,
+ *                    which {@code settings} (the last value) hides. Every read below answers from it, and
+ *                    from {@code settings} for a setting it does not hold
  */
 public record RecordingInfo(
         Path file,
@@ -72,9 +77,25 @@ public record RecordingInfo(
         threads = ThreadRef.ordered(threads);
         warnings = List.copyOf(warnings);
         final Map<String, List<Setting>> history = new TreeMap<>();
-        settingHistory.forEach((k, v) -> history.put(k, v.stream()
-                .sorted(Comparator.comparingLong(Setting::atNanos)).toList()));
+        settingHistory.forEach((k, v) -> history.put(k, changesOnly(v)));
         settingHistory = Collections.unmodifiableMap(new LinkedHashMap<>(history));
+    }
+
+    /**
+     * {@code settings} in time order, each kept only where its value differs from the one before it
+     * of the same name: every chunk writes every setting again, and a long recording repeats the
+     * same value thousands of times.
+     */
+    static List<Setting> changesOnly(final List<Setting> settings) {
+        final Map<String, String> last = new HashMap<>();
+        final List<Setting> out = new ArrayList<>();
+        for (final Setting s : settings.stream().sorted(Comparator.comparingLong(Setting::atNanos)).toList()) {
+            if (!last.containsKey(s.name()) || !Objects.equals(last.get(s.name()), s.value())) {
+                out.add(s);
+            }
+            last.put(s.name(), s.value());
+        }
+        return List.copyOf(out);
     }
 
     /** A recording read whole: the span is the file's. */
@@ -149,13 +170,27 @@ public record RecordingInfo(
         return !settings.isEmpty();
     }
 
-    /** The raw setting value, e.g. {@code setting("jdk.JavaMonitorEnter", "threshold")}. */
+    /**
+     * The raw setting value in force at the end of the span, e.g.
+     * {@code setting("jdk.JavaMonitorEnter", "threshold")}: the file's last, unless a window ends
+     * before a later chunk changed it. The span ends before {@code --to}, so a value written at that
+     * instant is not yet in force. A threshold, period or throttle is the last that applied while the
+     * type was enabled ({@link #settingOver}), and none when it was off in all of the span: a value set
+     * after the type was turned off applied to nothing. {@link #settingOver} has the values before it.
+     */
     public Optional<String> setting(final String eventType, final String name) {
-        final Map<String, String> s = settings.get(eventType);
-        return s == null ? Optional.empty() : Optional.ofNullable(s.get(name));
+        if ("enabled".equals(name)) {
+            return Optional.ofNullable(settingAt(eventType, name, span.end() > span.start() ? span.end() - 1
+                    : span.end()));
+        }
+        final List<Setting> over = settingOver(eventType, name);
+        return over.isEmpty() ? Optional.empty() : Optional.of(over.getLast().value());
     }
 
-    /** {@code true} when the event type was enabled in the recording's settings. */
+    /**
+     * {@code true} when the event type was enabled at the end of the span ({@link #setting}). A
+     * question about all of the span asks {@link #isEnabledThroughout} or {@link #isEnabledAnywhere}.
+     */
     public boolean isEnabled(final String eventType) {
         return setting(eventType, "enabled").map(Boolean::parseBoolean).orElse(false);
     }
@@ -163,8 +198,9 @@ public record RecordingInfo(
     /**
      * Whether the event type was enabled at {@code atNanos}: the last {@code enabled} setting
      * written at or before it, so a chunk recorded with the type off answers {@code false} though a
-     * later chunk turned it on. {@code false} before the first setting. Two recordings in one JVM
-     * each write their own settings, and the last one written stands for both.
+     * later chunk turned it on. Before the first setting, the first: a chunk writes its settings a
+     * moment after it starts (14 ms into a JDK 25 recording), and they describe it from its start.
+     * Two recordings in one JVM each write their own settings, and the last one written stands for both.
      */
     public boolean isEnabledAt(final String eventType, final long atNanos) {
         final String value = settingAt(eventType, "enabled", atNanos);
@@ -173,23 +209,216 @@ public record RecordingInfo(
 
     /**
      * {@link #thresholdNanos} in force at {@code atNanos}, as {@link #isEnabledAt} reads it, or
-     * {@link Nulls#LONG_NULL} before the first threshold written.
+     * {@link Nulls#LONG_NULL} when the file has no threshold for the type.
      */
     public long thresholdNanosAt(final String eventType, final long atNanos) {
         final String value = settingAt(eventType, "threshold", atNanos);
         return value == null ? Nulls.LONG_NULL : Durations.parseNanosQuiet(value);
     }
 
-    /** The last {@code name} setting of {@code eventType} written at or before {@code atNanos}, or {@code null}. */
-    private String settingAt(final String eventType, final String name, final long atNanos) {
-        String value = null;
+    /**
+     * Whether the event type was enabled at the start of the span and at every change inside it:
+     * only then does a count of zero, or a life with no start event, mean what it says for all of it.
+     */
+    public boolean isEnabledThroughout(final String eventType) {
+        final List<Setting> over = settingOver(eventType, "enabled");
+        for (final Setting s : over) {
+            if (!Boolean.parseBoolean(s.value())) {
+                return false;
+            }
+        }
+        return !over.isEmpty();
+    }
+
+    /** Whether the event type was enabled anywhere in the span: at its start or at a change inside it. */
+    public boolean isEnabledAnywhere(final String eventType) {
+        for (final Setting s : settingOver(eventType, "enabled")) {
+            if (Boolean.parseBoolean(s.value())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The longest {@code period} of the event type in force anywhere in the span, or
+     * {@link Nulls#LONG_NULL} when none is a duration. Where one sampler period has to stand for a
+     * span the period changed in, the longest claims the least: a silence up to it may be the
+     * sampler's own spacing, and a shorter one would call that spacing a stall in the part of the
+     * span recorded at the longer period. A period that applied, with the type on, for less time than
+     * itself spaced no two samples, and the silence it leaves is no longer than the time it applied:
+     * it is passed over when that time is also shorter than {@code runPeriods} of the longest period
+     * that did space samples, the distance at which the caller chains samples into one run (a sampler turned on
+     * at 200 ms for 2 ms, then set to 10 ms, samples at 10 ms; at 200 ms for 150 ms between 20 ms and
+     * 50 ms, it leaves a 150 ms silence that 50 ms would call a stall). When every period is passed
+     * over, the longest stands.
+     */
+    public long largestPeriodNanos(final String eventType, final int runPeriods) {
+        final List<Setting> periods = settingOver(eventType, "period");
+        final long[] nanos = new long[periods.size()];
+        final long[] onNanos = new long[periods.size()];
+        long largest = Nulls.LONG_NULL;
+        long spacing = Nulls.LONG_NULL;
+        for (int i = 0; i < periods.size(); i++) {
+            nanos[i] = Durations.parseNanosQuiet(periods.get(i).value());
+            if (nanos[i] == Nulls.LONG_NULL) {
+                continue;
+            }
+            largest = largest == Nulls.LONG_NULL ? nanos[i] : Math.max(largest, nanos[i]);
+            final long until = i + 1 < periods.size() ? periods.get(i + 1).atNanos() : span.end();
+            onNanos[i] = enabledNanos(eventType, periods.get(i).atNanos(), until);
+            if (onNanos[i] >= nanos[i]) {
+                spacing = spacing == Nulls.LONG_NULL ? nanos[i] : Math.max(spacing, nanos[i]);
+            }
+        }
+        if (spacing == Nulls.LONG_NULL) {
+            return largest;
+        }
+        long used = spacing;
+        for (int i = 0; i < periods.size(); i++) {
+            if (nanos[i] != Nulls.LONG_NULL && onNanos[i] < nanos[i] && onNanos[i] >= runPeriods * spacing) {
+                used = Math.max(used, nanos[i]);
+            }
+        }
+        return used;
+    }
+
+
+    /** How long in {@code [fromNanos, toNanos)} the event type was enabled; all of it when unknown. */
+    private long enabledNanos(final String eventType, final long fromNanos, final long toNanos) {
+        final List<Setting> enabled = settingOver(eventType, "enabled");
+        if (enabled.isEmpty()) {
+            return toNanos - fromNanos;
+        }
+        long on = 0;
+        for (int i = 0; i < enabled.size(); i++) {
+            final long start = Math.max(fromNanos, enabled.get(i).atNanos());
+            final long end = Math.min(toNanos, i + 1 < enabled.size() ? enabled.get(i + 1).atNanos() : span.end());
+            if (end > start && Boolean.parseBoolean(enabled.get(i).value())) {
+                on += end - start;
+            }
+        }
+        return on;
+    }
+
+    /** Whether the event type was throttled ({@link #throttle}) anywhere in the span. */
+    public boolean isThrottledAnywhere(final String eventType) {
+        for (final Setting s : settingOver(eventType, "throttle")) {
+            if (isThrottle(s.value())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The values {@code name} of the event type took over the span while the type was enabled, in
+     * time order, each stamped with where it starts to apply: the one in force at the span's start (or
+     * where the type was first turned on), then each change. A threshold, period or throttle set while
+     * the type was off applied to nothing, so it is left out; {@code enabled} itself is every value it
+     * took. One element when the setting held throughout; empty when the file has no such setting or
+     * the type was off in all of the span.
+     */
+    public List<Setting> settingOver(final String eventType, final String name) {
+        final List<Setting> values = valuesOver(eventType, name);
+        if (values.isEmpty() || "enabled".equals(name)) {
+            return values;
+        }
+        final List<Setting> enabled = valuesOver(eventType, "enabled");
+        if (enabled.isEmpty()) {
+            return values;
+        }
+        final List<Setting> out = new ArrayList<>(values.size());
+        int e = 0;
+        int v = 0;
+        while (e < enabled.size() || v < values.size()) {
+            final long at = Math.min(
+                    e < enabled.size() ? enabled.get(e).atNanos() : Long.MAX_VALUE,
+                    v < values.size() ? values.get(v).atNanos() : Long.MAX_VALUE);
+            while (e < enabled.size() && enabled.get(e).atNanos() == at) {
+                e++;
+            }
+            while (v < values.size() && values.get(v).atNanos() == at) {
+                v++;
+            }
+            final String value = values.get(Math.max(v - 1, 0)).value();
+            if (v > 0 && Boolean.parseBoolean(enabled.get(Math.max(e - 1, 0)).value())
+                    && (out.isEmpty() || !Objects.equals(out.getLast().value(), value))) {
+                out.add(new Setting(at, name, value));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Every value {@code name} of the event type took over the span, enabled or not: the one in force
+     * at its start, stamped with the span's start, then each change inside it.
+     */
+    private List<Setting> valuesOver(final String eventType, final String name) {
+        final String atStart = settingAt(eventType, name, span.start());
+        if (atStart == null) {
+            return List.of();
+        }
+        final List<Setting> out = new ArrayList<>(2);
+        out.add(new Setting(span.start(), name, atStart));
         for (final Setting s : settingHistory.getOrDefault(eventType, List.of())) {
+            if (s.atNanos() > span.start() && s.atNanos() < span.end() && s.name().equals(name)
+                    && !Objects.equals(s.value(), out.getLast().value())) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * {@code values} ({@link #settingOver}) in words, each from where it starts as an offset from the
+     * file's start, {@code 20 ms from +0.000s, 0 ns from +1.250s}; the value alone when there is one.
+     */
+    public String inWords(final List<Setting> values, final UnaryOperator<String> format) {
+        if (values.size() == 1) {
+            return format.apply(values.getFirst().value());
+        }
+        final StringBuilder sb = new StringBuilder();
+        for (final Setting s : values) {
+            sb.append(sb.isEmpty() ? "" : ", ").append(format.apply(s.value())).append(" from ")
+                    .append(Durations.offset(s.atNanos() - originNanos()));
+        }
+        return sb.toString();
+    }
+
+    /** A setting value as a duration, {@code 20.0 ms}, when it is one; as JFR wrote it otherwise ({@code endChunk}). */
+    public static String asDuration(final String value) {
+        final long nanos = Durations.parseNanosQuiet(value);
+        return nanos == Nulls.LONG_NULL ? value : Durations.format(nanos);
+    }
+
+    /**
+     * The {@code name} setting of the event type in force at {@code atNanos}: the last written at or
+     * before it, else the first written ({@link #isEnabledAt}); from {@code settings} when the history
+     * has none of that name; {@code null} when the file has no such setting.
+     */
+    private String settingAt(final String eventType, final String name, final long atNanos) {
+        String first = null;
+        String value = null;
+        boolean seen = false;
+        for (final Setting s : settingHistory.getOrDefault(eventType, List.of())) {
+            if (!s.name().equals(name)) {
+                continue;
+            }
+            if (!seen) {
+                first = s.value();
+                seen = true;
+            }
             if (s.atNanos() > atNanos) {
                 break;
             }
-            value = s.name().equals(name) ? s.value() : value;
+            value = s.value();
         }
-        return value;
+        if (seen) {
+            return value == null ? first : value;
+        }
+        final Map<String, String> s = settings.get(eventType);
+        return s == null ? null : s.get(name);
     }
 
     public Optional<Duration> threshold(final String eventType) {
@@ -215,7 +444,12 @@ public record RecordingInfo(
      * event type is sampled, so not every occurrence is in the file.
      */
     public Optional<String> throttle(final String eventType) {
-        return setting(eventType, "throttle").filter(v -> !v.isBlank() && !"off".equalsIgnoreCase(v.trim()));
+        return setting(eventType, "throttle").filter(RecordingInfo::isThrottle);
+    }
+
+    /** Whether a {@code throttle} value samples: set, and not "off". */
+    public static boolean isThrottle(final String value) {
+        return value != null && !value.isBlank() && !"off".equalsIgnoreCase(value.trim());
     }
 
     private Optional<Duration> durationSetting(final String eventType, final String name) {
@@ -225,8 +459,7 @@ public record RecordingInfo(
 
     /** "everyChunk", "beginChunk", "endChunk" are periods without a duration: a sentinel, not an exception (G-5.1). */
     private long nanosSetting(final String eventType, final String name) {
-        final Map<String, String> s = settings.get(eventType);
-        final String value = s == null ? null : s.get(name);
+        final String value = setting(eventType, name).orElse(null);
         return value == null ? Nulls.LONG_NULL : Durations.parseNanosQuiet(value);
     }
 

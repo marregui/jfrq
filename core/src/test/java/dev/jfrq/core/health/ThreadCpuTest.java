@@ -9,9 +9,12 @@ import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import dev.jfrq.core.coll.LongList;
 import dev.jfrq.core.coll.Nulls;
+import dev.jfrq.core.jfr.JfrFixtures;
+import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.ThreadRef;
@@ -27,6 +30,9 @@ class ThreadCpuTest {
     static final long S = 1_000_000_000L;
     static final ThreadRef A = new ThreadRef(1, "a");
     static final ThreadRef B = new ThreadRef(2, "b");
+
+    @TempDir
+    Path dir;
 
     /** A recording of {@code seconds}, with or without {@code jdk.ThreadStart} on. */
     static RecordingInfo info(final long seconds, final boolean starts) {
@@ -156,6 +162,26 @@ class ThreadCpuTest {
         // a's and d's first readings are left out; a's and d's second, and c's only, are counted.
         assertEquals(2, r.leftOut());
         assertEquals(3, r.readings());
+    }
+
+    /// The settings of a real recording whose first chunk had `jdk.ThreadStart` off and the second
+    /// on: a thread first read in the first chunk, after a shared instant, may have started just
+    /// before its reading, so the reading is left out, though the settings at the end have starts on.
+    @Test
+    void aFirstReadingWhereStartsWereOffIsLeftOutThoughTheyAreOnLater() throws Exception {
+        final Path file = JfrFixtures.recordTwoChunks(dir, "starts-later", r -> r.disable("jdk.ThreadStart"),
+                () -> JfrFixtures.sleep(300), r -> r.enable("jdk.ThreadStart"), () -> JfrFixtures.sleep(300));
+        final RecordingInfo info = JfrReader.read(file);
+        assertTrue(info.isEnabled("jdk.ThreadStart"));
+        final long t0 = info.span().start();
+        final ThreadRef e = new ThreadRef(5, "e");
+        final ThreadCpu cpu = new ThreadCpu();
+        cpu.add(A, t0 + 1_000_000, 0.1);
+        cpu.add(B, t0 + 1_000_000, 0.1);
+        cpu.add(e, t0 + 2_000_000, 0.3);
+        final ThreadCpu.Result r = cpu.result(info);
+        assertEquals(3, r.leftOut());
+        assertEquals(0, r.readings());
     }
 
     @Test

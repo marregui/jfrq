@@ -17,9 +17,11 @@ import dev.jfrq.core.locks.Wait.Kind;
 import dev.jfrq.core.locks.Wait.LockKey;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interval;
+import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.stalls.IdleMatcher;
+import dev.jfrq.core.util.Durations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -820,5 +822,81 @@ class ContentionReportTest {
         final ContentionReport r = withPauses(waits, every200);
         assertEquals(10, r.waits().size());
         assertTrue(r.moved().isEmpty());
+    }
+
+    static final Stack FROM_PUT = stack(new Frame("java.util.HashMap", "put", 610, "JIT compiled"),
+            new Frame("dev.app.Registry", "put", 12, "JIT compiled"),
+            new Frame("dev.app.Handler", "onWrite", 40, "JIT compiled"));
+    static final Stack FROM_GET = stack(new Frame("dev.app.Registry", "get", 30, "JIT compiled"),
+            new Frame("dev.app.Handler", "onRead", 70, "JIT compiled"));
+    static final Stack FROM_SIZE = stack(new Frame("dev.app.Registry", "size", 50, "JIT compiled"));
+
+    /// The registry waited for from two sites: 250 ms in two waits from `put`, and 50 ms in two from `get`, one
+    /// of which started 80 ms before the window and counts its 20 ms inside. A 5 ms wait from `size` is under
+    /// `--min` and in no site.
+    static ContentionReport twoSites(final SiteKey key) {
+        return new ContentionReport(info(), List.of(
+                new Wait(new Interval(100 * MS, 300 * MS), LOOP1, REGISTRY, HOUSEKEEPER, FROM_PUT),
+                new Wait(new Interval(400 * MS, 450 * MS), LOOP2, REGISTRY, HOUSEKEEPER, FROM_PUT),
+                new Wait(new Interval(500 * MS, 530 * MS), LOOP1, REGISTRY, HOUSEKEEPER, FROM_GET),
+                new Wait(new Interval(-80 * MS, 20 * MS), LOOP2, REGISTRY, HOUSEKEEPER, FROM_GET),
+                new Wait(new Interval(600 * MS, 605 * MS), LOOP1, REGISTRY, HOUSEKEEPER, FROM_SIZE),
+                new Wait(new Interval(700 * MS, 720 * MS), HOUSEKEEPER, STORE, FLUSHER, FROM_SIZE)),
+                10 * MS, _ -> true, IdleMatcher.forWorkWaits(), _ -> true, new LongList(0), key);
+    }
+
+    /// A lock's waiting sites are its reported waits under the site key, most waited first, and add up to the
+    /// lock's total; the sites of one lock are not another's.
+    @Test
+    void aLocksSitesAreWhereItsReportedWaitsWaitedFrom() {
+        final ContentionReport r = twoSites(SiteKey.culpritMethod());
+        final List<ContentionReport.WaitSite> sites = r.waitSites(REGISTRY);
+        assertEquals(List.of(new ContentionReport.WaitSite("dev.app.Registry.put", 250 * MS, 2),
+                new ContentionReport.WaitSite("dev.app.Registry.get", 50 * MS, 2)), sites);
+        final ContentionReport.LockStats registry = r.locks(10).getFirst();
+        assertEquals(REGISTRY, registry.lock());
+        assertEquals(registry.totalNanos(), sites.stream().mapToLong(ContentionReport.WaitSite::totalNanos).sum());
+        assertEquals(registry.count(), sites.stream().mapToInt(ContentionReport.WaitSite::count).sum());
+        assertEquals(List.of(new ContentionReport.WaitSite("dev.app.Registry.size", 20 * MS, 1)), r.waitSites(STORE));
+        assertTrue(r.waitSites(QUEUE).isEmpty());
+    }
+
+    /// `--app` names a lock's sites by the innermost frame in the prefix, and `--lines` adds the line.
+    @Test
+    void theSiteKeyNamesALocksSites() {
+        final SiteKey app = SiteKey.inPackages(List.of("dev.app.Handler"));
+        assertEquals(List.of("dev.app.Handler.onWrite", "dev.app.Handler.onRead"),
+                twoSites(app).waitSites(REGISTRY).stream().map(ContentionReport.WaitSite::site).toList());
+        assertEquals(List.of("dev.app.Registry.put:12", "dev.app.Registry.get:30"),
+                twoSites(SiteKey.culpritMethod().withLines()).waitSites(REGISTRY).stream()
+                        .map(ContentionReport.WaitSite::site).toList());
+        assertEquals(List.of("dev.app.Handler.onWrite:40", "dev.app.Handler.onRead:70"),
+                twoSites(app.withLines()).waitSites(REGISTRY).stream().map(ContentionReport.WaitSite::site).toList());
+    }
+
+    /// The sites line lists the first sites shown and sums the rest into one entry.
+    @Test
+    void theSitesLineSumsTheSitesNotShown() {
+        final List<ContentionReport.WaitSite> sites = twoSites(SiteKey.culpritMethod()).waitSites(REGISTRY);
+        assertEquals("sites: dev.app.Registry.put " + Durations.format(250 * MS) + " (2 waits), 1 more "
+                + Durations.format(50 * MS) + " (2 waits)", ContentionReport.sitesLine(sites, 1));
+        assertEquals("sites: dev.app.Registry.put " + Durations.format(250 * MS) + " (2 waits), dev.app.Registry.get "
+                + Durations.format(50 * MS) + " (2 waits)", ContentionReport.sitesLine(sites, 4));
+        assertEquals("sites: dev.app.Registry.size " + Durations.format(20 * MS) + " (1 wait)",
+                ContentionReport.sitesLine(List.of(new ContentionReport.WaitSite("dev.app.Registry.size", 20 * MS, 1)),
+                        4));
+    }
+
+    /// Locks a renderer folds into one line keep their waits placed: their sites summed by name, most waited
+    /// first, adding up to the locks' totals together.
+    @Test
+    void foldedLocksSumTheirSites() {
+        final ContentionReport r = twoSites(SiteKey.culpritMethod());
+        assertEquals(List.of(new ContentionReport.WaitSite("dev.app.Registry.put", 250 * MS, 2),
+                        new ContentionReport.WaitSite("dev.app.Registry.get", 50 * MS, 2),
+                        new ContentionReport.WaitSite("dev.app.Registry.size", 20 * MS, 1)),
+                r.waitSites(List.of(REGISTRY, STORE)));
+        assertEquals(r.waitSites(REGISTRY), r.waitSites(List.of(REGISTRY)));
+        assertTrue(r.waitSites(List.of(QUEUE)).isEmpty());
     }
 }

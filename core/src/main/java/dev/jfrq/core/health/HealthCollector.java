@@ -37,6 +37,7 @@ import dev.jfrq.core.jfr.Transient;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interner;
 import dev.jfrq.core.model.Interval;
+import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.util.Durations;
@@ -130,10 +131,18 @@ public final class HealthCollector implements JfrReader.Sink {
     private long worstLateAskedNanos;
     private ThreadRef worstLateThread;
 
+    /** What a throwable's site is called, below its own construction. */
+    private final SiteKey key;
     private Interner interner = new Interner();
     private HealthReport report;
 
     public HealthCollector() {
+        this(SiteKey.culpritMethod());
+    }
+
+    /** @param key what a throwable's site is called, below its own construction ({@code --app}, {@code --lines}) */
+    public HealthCollector(final SiteKey key) {
+        this.key = key;
         Arrays.fill(first, Nulls.LONG_NULL);
         Arrays.fill(last, Nulls.LONG_NULL);
     }
@@ -355,9 +364,11 @@ public final class HealthCollector implements JfrReader.Sink {
      * Where a throwable was made. The top of its stack is its own construction, the same for
      * every throwable of its class: {@code Throwable.<init>}, the superclass constructors (an
      * application's own base exception among them), the class's constructor, and sometimes a
-     * static factory of the class. The site is the first frame below all that, outside the
-     * JDK; the first frame there at all when every one is the JDK's. The stack kept for it
-     * starts there too, so it shows the code that made the throwable, not how a throwable is
+     * static factory of the class. The site is the frame the site key names below all that: by
+     * default the first one outside the JDK, the first frame there at all when every one is the
+     * JDK's; under {@code --app} the first in the packages given. Only below, so the
+     * constructor of an application's own exception class is never its site. The stack kept for
+     * it starts there too, so it shows the code that made the throwable, not how a throwable is
      * built. Resolved once per distinct stack: the construction frames name the class.
      */
     private Site site(final Stack stack, final String cls) {
@@ -377,22 +388,14 @@ public final class HealthCollector implements JfrReader.Sink {
         while (from < depth && stack.frameQuick(from).type().equals(cls)) {
             from++;
         }
-        int site = -1;
-        for (int i = from; i < depth; i++) {
-            if (!stack.frameQuick(i).isJdk()) {
-                site = i;
-                break;
-            }
-        }
-        if (site < 0 && from < depth) {
-            site = from;
-        }
-        final String name = site < 0 ? Absent.NO_STACK : stack.frameQuick(site).stableName();
-        // Stacks that differ above the site, or in their line numbers, are one row.
-        final String key = name + "\u0000" + cls;
-        final int row = bySite.keyIndex(key);
-        final Site found = row < 0 ? bySite.valueAtQuick(row) : bySite.putAt(row, key, new Site(name, cls,
-                site < 0 ? stack : new Stack(stack.frames().subList(from, depth), stack.isTruncated())));
+        final Stack below = from == 0 ? stack : new Stack(stack.frames().subList(from, depth), stack.isTruncated());
+        final int site = key.frameIndex(below);
+        final String name = site < 0 ? Absent.NO_STACK : key.name(below.frameQuick(site));
+        // Stacks that differ above the site, or in line numbers the key leaves out, are one row.
+        final String rowKey = name + "\u0000" + cls;
+        final int row = bySite.keyIndex(rowKey);
+        final Site found = row < 0 ? bySite.valueAtQuick(row) : bySite.putAt(row, rowKey, new Site(name, cls,
+                site < 0 ? stack : below));
         return sites.putAt(index, stack, found);
     }
 
@@ -423,9 +426,13 @@ public final class HealthCollector implements JfrReader.Sink {
         jvmCpu.series(HealthReport.JVM_CPU, Series.Unit.FRACTION, trends);
         machineCpu.series("Machine CPU", Series.Unit.FRACTION, trends);
         final Threads threads = new Threads(threadsStarted.span(), peakThreads);
-        final Throwables throwables = new Throwables(created(), throwablesCreated.duration(), samples,
-                info.throttle(EventKinds.nameOf(EventKinds.JAVA_EXCEPTION_THROW)).orElse(null), classRows(),
-                siteRows(), sorted(errors));
+        // Sampled in any part of the span, the file does not hold every throwable thrown: the last
+        // throttle that sampled stands for it, and the report says when it changed.
+        final String throttle = info.settingOver(EventKinds.nameOf(EventKinds.JAVA_EXCEPTION_THROW), "throttle")
+                .stream().map(RecordingInfo.Setting::value).filter(RecordingInfo::isThrottle)
+                .reduce((a, b) -> b).orElse(null);
+        final Throwables throwables = new Throwables(created(), throwablesCreated.duration(), samples, throttle,
+                classRows(), siteRows(), sorted(errors), HealthReport.siteRule(key));
         final ThreadCpu.Result cpu = threadCpu.result(info);
         final List<String> warnings = new ArrayList<>(1);
         final String jvmCpuWarning = jvmCpuWarning(trends, cpu, osVersion, jvmVersion);

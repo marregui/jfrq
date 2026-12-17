@@ -95,12 +95,17 @@ public final class RecordingSummary {
     private static String list(final RecordingInfo info, final boolean throttles, final String... types) {
         final StringBuilder sb = new StringBuilder();
         for (final String t : types) {
-            final String value = throttles ? info.throttle(t).orElse(null)
-                    : info.threshold(t).map(Durations::format)
-                            .or(() -> info.period(t).map(Durations::format))
-                            .or(() -> info.setting(t, "throttle"))
-                            .orElse(null);
-            if (value == null) {
+            final String value;
+            if (throttles) {
+                value = info.isThrottledAnywhere(t) ? settingCell(info, t, "throttle") : "";
+            } else if (info.threshold(t).isPresent() || isChanged(info, t, "threshold")) {
+                value = settingCell(info, t, "threshold");
+            } else if (info.period(t).isPresent() || isChanged(info, t, "period")) {
+                value = settingCell(info, t, "period");
+            } else {
+                value = info.setting(t, "throttle").orElse("");
+            }
+            if (value.isEmpty()) {
                 continue;
             }
             if (!sb.isEmpty()) {
@@ -112,7 +117,36 @@ public final class RecordingSummary {
     }
 
     /**
-     * Every enabled event type whose threshold suppresses something, in name order. A threshold
+     * The {@code name} setting of the event type as a cell of the {@code info} table: {@code yes} or
+     * {@code no} for {@code enabled}, a duration for {@code threshold} and {@code period}. When it
+     * changed in the span, each value with where it starts ({@link RecordingInfo#inWords}), since the
+     * last alone would describe the whole span by its end; empty when the type has no such setting.
+     */
+    public static String settingCell(final RecordingInfo info, final String type, final String name) {
+        final List<RecordingInfo.Setting> over = info.settingOver(type, name);
+        if (over.size() > 1) {
+            return info.inWords(over, switch (name) {
+                case "enabled" -> v -> Boolean.parseBoolean(v) ? "yes" : "no";
+                case "threshold", "period" -> RecordingInfo::asDuration;
+                default -> v -> v;
+            });
+        }
+        return switch (name) {
+            case "enabled" -> info.settings().containsKey(type) ? (info.isEnabled(type) ? "yes" : "no") : "";
+            case "threshold" -> info.threshold(type).map(Durations::format).orElse("");
+            case "period" -> info.period(type).map(Durations::format).or(() -> info.setting(type, name)).orElse("");
+            case "throttle" -> info.throttle(type).orElse("");
+            default -> info.setting(type, name).orElse("");
+        };
+    }
+
+    private static boolean isChanged(final RecordingInfo info, final String type, final String name) {
+        return info.settingOver(type, name).size() > 1;
+    }
+
+    /**
+     * Every event type enabled in some part of the span whose threshold suppresses something in
+     * some part of it, in name order. A threshold
      * of zero lets every event through, so it is the absence of one: the JDK's own profiles set
      * it on dozens of types nobody chose, and listing those buried the handful that were chosen
      * under 41 entries. The zeroes are still in the per-type table, where they answer a
@@ -121,18 +155,32 @@ public final class RecordingSummary {
     public static String[] thresholded(final RecordingInfo info) {
         final List<String> types = new ArrayList<>();
         for (final String type : info.settings().keySet()) {
-            if (info.isEnabled(type) && info.threshold(type).filter(d -> !d.isZero()).isPresent()) {
+            if (info.isEnabledAnywhere(type) && isThresholdAnywhere(info, type)) {
                 types.add(type);
             }
         }
         return sorted(types);
     }
 
-    /** Every enabled event type that is throttled: those are sampled, so the file is not complete for them. */
+    /** Whether a threshold above zero was in force anywhere in the span: a later zero does not undo it. */
+    private static boolean isThresholdAnywhere(final RecordingInfo info, final String type) {
+        for (final RecordingInfo.Setting s : info.settingOver(type, "threshold")) {
+            final long nanos = Durations.parseNanosQuiet(s.value());
+            if (nanos != Nulls.LONG_NULL && nanos > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Every event type enabled and throttled in some part of the span: those are sampled, so the
+     * file is not complete for them there.
+     */
     public static String[] throttled(final RecordingInfo info) {
         final List<String> types = new ArrayList<>();
         for (final String type : info.settings().keySet()) {
-            if (info.isEnabled(type) && info.throttle(type).filter(v -> !v.isBlank()).isPresent()) {
+            if (info.isEnabledAnywhere(type) && info.isThrottledAnywhere(type)) {
                 types.add(type);
             }
         }
@@ -195,7 +243,7 @@ public final class RecordingSummary {
                     // millisecond a period; a family outside the census with none (a collector's threads,
                     // virtual threads) is not measured at all.
                     !census.cpu().isKnown() || outside && !measured ? Double.NaN : cpu, threads.getFirst().name(),
-                    alsoMatches(e.getKey(), threads.size(), families)));
+                    alsoMatches(e.getKey(), families)));
         }
         // Stable: equal counts keep the TreeMap's family order.
         out.sort(Comparator.comparingInt(Family::count).reversed());
@@ -272,7 +320,7 @@ public final class RecordingSummary {
      */
     public static Object[] familyCells(final Family f, final ThreadCensus.Result census, final List<Family> families) {
         final List<Object> cells = new ArrayList<>(11);
-        cells.add(f.count() > 1 ? glob(f.example()) : literal(f.example()));
+        cells.add(selector(f.example(), f.count()));
         cells.add(f.count());
         cells.add(f.seen());
         if (hasVirtual(families)) {
@@ -321,8 +369,7 @@ public final class RecordingSummary {
         }
         for (final Family f : families) {
             if (!f.alsoMatches().isEmpty()) {
-                notes.add(glob(f.example()) + " also matches " + String.join(", ", f.alsoMatches())
-                        + " (a glob cannot tell a number from a name); name the threads to select one family alone.");
+                notes.add(alsoMatchesNote(glob(f.example()), f.alsoMatches()));
             }
         }
         if (census.cpu().isKnown()) {
@@ -335,12 +382,27 @@ public final class RecordingSummary {
     }
 
     /**
-     * The other families the glob {@code key} of a family of {@code count} threads selects a thread
-     * of, by their printed names; every thread of every other family is tried, not one example.
+     * What {@code --thread} takes to select a family of {@code count} threads whose first is
+     * {@code example}: a family of one by its thread's name, a larger one by its glob
+     * ({@code event-loop-*}). {@code info}, {@code hot} and {@code procs} print a family by it.
      */
-    private static List<String> alsoMatches(final String key, final int count,
-            final Map<String, List<ThreadRef>> families) {
-        if (count == 1) {
+    public static String selector(final String example, final int count) {
+        return count > 1 ? glob(example) : literal(example);
+    }
+
+    /** The note under a family table for a family whose glob also selects threads of {@code also}. */
+    public static String alsoMatchesNote(final String selector, final List<String> also) {
+        return selector + " also matches " + String.join(", ", also)
+                + " (a glob cannot tell a number from a name); name the threads to select one family alone.";
+    }
+
+    /**
+     * The other families of {@code families}, keyed by {@link #glob}, that the glob {@code key}
+     * selects a thread of, by their printed names ({@link #selector}); every thread of every
+     * other family is tried, not one example. None for a family of one, printed literally.
+     */
+    public static List<String> alsoMatches(final String key, final Map<String, List<ThreadRef>> families) {
+        if (families.get(key).size() == 1) {
             return List.of();
         }
         final Glob glob = Glob.of(key);

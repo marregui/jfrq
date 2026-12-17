@@ -704,11 +704,16 @@ public final class StallAnalysis {
                 + "): scheduled idle, not stalls; --idle none turns this off");
     }
 
-    /** The finer of the two sampler periods in the recording's settings, or 0 if unknown. */
+    /**
+     * The finer of the two sampler periods in the recording's settings, or 0 if unknown. Each is
+     * the longest in force in the window ({@link RecordingInfo#largestPeriodNanos}): a run chains
+     * samples up to three periods apart, and at the shorter of two periods the samples of the part
+     * recorded at the longer one fall apart into silences judged as stalls.
+     */
     static long samplerPeriod(final RecordingInfo info) {
         long period = 0;
         for (final int kind : SAMPLER_EVENTS) {
-            final long p = info.periodNanos(EventKinds.nameOf(kind));
+            final long p = info.largestPeriodNanos(EventKinds.nameOf(kind), RUN_FACTOR);
             if (p != Nulls.LONG_NULL && p > 0 && (period == 0 || p < period)) {
                 period = p;
             }
@@ -805,17 +810,32 @@ public final class StallAnalysis {
         final StringBuilder throttled = new StringBuilder();
         for (final int kind : THRESHOLDED_BLOCK_EVENTS) {
             final String type = EventKinds.nameOf(kind);
-            if (!info.isEnabled(type)) {
+            if (!info.isEnabledAnywhere(type)) {
                 continue;
             }
-            final long threshold = info.thresholdNanos(type);
-            if (threshold != Nulls.LONG_NULL && threshold > gap) {
-                warnings.add(type + " threshold " + Durations.format(threshold) + " exceeds gap "
-                        + Durations.format(gap) + ": shorter blocks of this kind are not in the file");
+            final List<RecordingInfo.Setting> thresholds = info.settingOver(type, "threshold");
+            boolean over = false;
+            boolean everywhere = true;
+            for (final RecordingInfo.Setting s : thresholds) {
+                final long threshold = Durations.parseNanosQuiet(s.value());
+                over |= threshold != Nulls.LONG_NULL && threshold > gap;
+                everywhere &= threshold != Nulls.LONG_NULL && threshold > gap;
             }
-            final String throttle = info.throttle(type).orElse(null);
-            if (throttle != null) {
-                throttled.append(throttled.isEmpty() ? "" : ", ").append(type).append(' ').append(throttle);
+            // A threshold that changed in the window is named with where each value starts, rather
+            // than the last one standing for all of it.
+            if (over && thresholds.size() == 1) {
+                warnings.add(type + " threshold " + RecordingInfo.asDuration(thresholds.getFirst().value())
+                        + " exceeds gap " + Durations.format(gap)
+                        + ": shorter blocks of this kind are not in the file");
+            } else if (over) {
+                warnings.add(type + " threshold " + info.inWords(thresholds, RecordingInfo::asDuration)
+                        + (everywhere ? ": each exceeds gap " : ": in part of " + info.spanName() + " it exceeds gap ")
+                        + Durations.format(gap)
+                        + ", and shorter blocks of this kind are not in the file where it does");
+            }
+            if (info.isThrottledAnywhere(type)) {
+                throttled.append(throttled.isEmpty() ? "" : ", ").append(type).append(' ')
+                        .append(info.inWords(info.settingOver(type, "throttle"), v -> v));
             }
         }
         if (!throttled.isEmpty()) {
@@ -1749,7 +1769,7 @@ public final class StallAnalysis {
                 top.stack, Evidence.SAMPLES, n);
     }
 
-    /** The culprit frame's {@link Frame#stableName()}, or {@link Absent#NO_STACK}; the name is built once per frame. */
+    /** The culprit frame as the culprit key names it, or {@link Absent#NO_STACK}; the name is built once per frame. */
     private String culpritName(final Stack stack) {
         final Frame culprit = stack.culpritOrNull();
         if (culprit == null) {
@@ -1761,7 +1781,7 @@ public final class StallAnalysis {
         }
         final int index = culpritNames.keyIndex(culprit);
         return index < 0 ? culpritNames.valueAtQuick(index)
-                : culpritNames.putAt(index, culprit, culprit.stableName());
+                : culpritNames.putAt(index, culprit, culpritKey.name(culprit));
     }
 
     static Verdict verdictOf(final BlockKind kind) {

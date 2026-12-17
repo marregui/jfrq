@@ -349,22 +349,25 @@ public final class Main {
     private record Info(Path recording, int top, Glob threads, Path html) implements Question {
     }
 
-    private record Hot(Path recording, int top, int sites, SiteKey key, long bucket, Path html) implements Question {
-    }
-
-    private record Procs(Path recording, int top, SiteKey key, Path html) implements Question {
-    }
-
-    private record Waits(Path recording, int top, int sites, Glob threads, Glob monitors, SiteKey key, Path html)
+    private record Hot(Path recording, int top, int sites, Glob threads, SiteKey key, long bucket, Path html)
             implements Question {
     }
 
-    private record Alloc(Path recording, Path baseline, int top, int sites, SiteKey key, Path html)
+    private record Procs(Path recording, int top, int sites, Glob threads, SiteKey key, Path html)
             implements Question {
     }
 
-    private record Locks(Path recording, int top, long min, Glob threads, Glob locks, IdleMatcher workWaits,
-            boolean bySite, Path html) implements Question {
+    private record Waits(Path recording, int top, int sites, Glob threads, Glob monitors, long min, SiteKey key,
+            Path html) implements Question {
+    }
+
+    /** {@code classes} is empty without {@code --class}. */
+    private record Alloc(Path recording, Path baseline, int top, int sites, Glob threads, Optional<Glob> classes,
+            SiteKey key, Path html) implements Question {
+    }
+
+    private record Locks(Path recording, int top, int sites, long min, Glob threads, Glob locks,
+            IdleMatcher workWaits, boolean bySite, SiteKey key, Path html) implements Question {
     }
 
     private record Stalls(Path recording, int top, Glob threads, long gap, IdleMatcher idle,
@@ -372,7 +375,7 @@ public final class Main {
     }
 
     /** {@code others} are the recordings after the first, compared with it; empty for one. */
-    private record Health(Path recording, List<Path> others, int top, Path html) implements Question {
+    private record Health(Path recording, List<Path> others, int top, SiteKey key, Path html) implements Question {
     }
 
     private static Question resolve(final String command, final Args args, final Path recording) throws IOException {
@@ -394,25 +397,27 @@ public final class Main {
         if (bucket == Durations.INFINITE) {
             throw new Args.UsageException("--bucket must be finite");
         }
-        return new Hot(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN), siteKey(args), bucket,
-                htmlTarget(args, recording, null));
+        return new Hot(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("thread").orElse(Glob.any()), siteKey(args), bucket, htmlTarget(args, recording, null));
     }
 
     private static Procs procs(final Args args, final Path recording) {
-        return new Procs(recording, args.top(), siteKey(args), htmlTarget(args, recording, null));
+        return new Procs(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("thread").orElse(Glob.any()), siteKey(args), htmlTarget(args, recording, null));
     }
 
     private static Waits waits(final Args args, final Path recording) {
         return new Waits(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
-                args.globs("thread").orElse(Glob.any()), args.globs("class").orElse(Glob.any()), siteKey(args),
-                htmlTarget(args, recording, null));
+                args.globs("thread").orElse(Glob.any()), args.globs("class").orElse(Glob.any()),
+                args.durationOption("min", "0", true), siteKey(args), htmlTarget(args, recording, null));
     }
 
     private static Alloc alloc(final Args args, final Path recording) throws IOException {
         final int top = args.top();
         final Optional<String> baselineOption = args.option("baseline");
         final Path baseline = baselineOption.isPresent() ? existing(Path.of(baselineOption.orElseThrow())) : null;
-        return new Alloc(recording, baseline, top, args.positive("sites", Listing.SITES_SHOWN), siteKey(args),
+        return new Alloc(recording, baseline, top, args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("thread").orElse(Glob.any()), args.globs("class"), siteKey(args),
                 htmlTarget(args, recording, baseline));
     }
 
@@ -438,14 +443,14 @@ public final class Main {
                 throw new Args.UsageException("--html " + html + " is a recording being read; the report would replace it");
             }
         }
-        return new Health(recording, List.copyOf(others), args.top(), html);
+        return new Health(recording, List.copyOf(others), args.top(), siteKey(args), html);
     }
 
     private int health(final Health q) throws IOException {
         if (!q.others().isEmpty()) {
             return healthCompared(q);
         }
-        final HealthCollector collector = new HealthCollector();
+        final HealthCollector collector = new HealthCollector(q.key());
         JfrReader.read(q.recording(), window, collector);
         phase("read");
         final HealthReport report = collector.report();
@@ -462,7 +467,7 @@ public final class Main {
         files.addAll(q.others());
         final List<HealthCollector> collectors = new ArrayList<>(files.size());
         for (int i = 0; i < files.size(); i++) {
-            collectors.add(new HealthCollector());
+            collectors.add(new HealthCollector(q.key()));
         }
         readAll(files, window, collectors);
         phase("read");
@@ -494,7 +499,7 @@ public final class Main {
     }
 
     private int hot(final Hot q) throws IOException {
-        final HotCollector collector = new HotCollector(q.key(), q.bucket());
+        final HotCollector collector = new HotCollector(q.threads(), q.key(), q.bucket());
         JfrReader.read(q.recording(), window, collector);
         phase("read");
         final HotReport report = collector.report();
@@ -505,18 +510,18 @@ public final class Main {
     }
 
     private int procs(final Procs q) throws IOException {
-        final ProcessCollector collector = new ProcessCollector(q.key());
+        final ProcessCollector collector = new ProcessCollector(q.threads(), q.key());
         JfrReader.read(q.recording(), window, collector);
         phase("read");
         final ProcessReport report = collector.report();
-        out.print(json ? Json.procs(report, q.top(), VERSION) : Text.procs(report, q.top()));
-        html(q.html(), () -> Html.procs(report, q.top()));
+        out.print(json ? Json.procs(report, q.top(), VERSION) : Text.procs(report, q.top(), q.sites()));
+        html(q.html(), () -> Html.procs(report, q.top(), q.sites()));
         phase("render");
         return 0;
     }
 
     private int waits(final Waits q) throws IOException {
-        final WaitCollector collector = new WaitCollector(q.threads(), q.monitors(), q.key());
+        final WaitCollector collector = new WaitCollector(q.threads(), q.monitors(), q.key(), q.min());
         JfrReader.read(q.recording(), window, collector);
         phase("read");
         final WaitReport report = collector.report();
@@ -527,9 +532,9 @@ public final class Main {
     }
 
     private int alloc(final Alloc q) throws IOException {
-        final AllocationCollector current = new AllocationCollector();
+        final AllocationCollector current = new AllocationCollector(q.threads(), q.classes());
         if (q.baseline() != null) {
-            final AllocationCollector baseline = new AllocationCollector();
+            final AllocationCollector baseline = new AllocationCollector(q.threads(), q.classes());
             readBoth(window, q.recording(), current, q.baseline(), baseline);
             phase("read");
             final AllocationDiff diff = new AllocationDiff(baseline.report(), current.report());
@@ -551,20 +556,20 @@ public final class Main {
     private static Locks locks(final Args args, final Path recording) {
         final int top = args.top();
         final long min = args.durationOption("min", "0", true);
-        return new Locks(recording, top, min, args.globs("thread").orElse(Glob.any()),
-                args.globs("class").orElse(Glob.any()), workWaits(args), args.flag("by-site"),
-                htmlTarget(args, recording, null));
+        return new Locks(recording, top, args.positive("sites", Listing.SITES_SHOWN), min,
+                args.globs("thread").orElse(Glob.any()), args.globs("class").orElse(Glob.any()), workWaits(args),
+                args.flag("by-site"), siteKey(args), htmlTarget(args, recording, null));
     }
 
     private int locks(final Locks q) throws IOException {
         final Glob locks = q.locks();
         final ContentionCollector collector = new ContentionCollector(q.min(), q.threads(), q.workWaits(),
-                lock -> locks.test(lock.pretty()) || locks.test(lock.prettyClass()));
+                lock -> locks.test(lock.pretty()) || locks.test(lock.prettyClass()), q.key());
         JfrReader.read(q.recording(), window, collector);
         phase("read");
         out.print(json ? Json.locks(collector.report(), q.top(), q.bySite(), VERSION)
-                : Text.locks(collector.report(), q.top(), q.bySite()));
-        html(q.html(), () -> Html.locks(collector.report(), q.top(), q.bySite()));
+                : Text.locks(collector.report(), q.top(), q.sites(), q.bySite()));
+        html(q.html(), () -> Html.locks(collector.report(), q.top(), q.sites(), q.bySite()));
         phase("render");
         return 0;
     }
@@ -572,9 +577,14 @@ public final class Main {
     /**
      * What {@code alloc}'s site table ranks by and what {@code stalls} names a busy run after: the
      * innermost non-JDK frame, or, when {@code --app} names package prefixes, the innermost
-     * frame in one of them.
+     * frame in one of them; with {@code --lines}, that frame's line number too.
      */
     private static SiteKey siteKey(final Args args) {
+        final SiteKey key = siteKeyWithoutLines(args);
+        return args.flag("lines") ? key.withLines() : key;
+    }
+
+    private static SiteKey siteKeyWithoutLines(final Args args) {
         final Optional<String> app = args.option("app");
         if (app.isEmpty()) {
             return SiteKey.culpritMethod();

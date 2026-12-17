@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.locks.ReentrantLock;
@@ -282,7 +283,7 @@ class RecordingTest {
             });
         });
 
-        final AllocationCollector collector = new AllocationCollector();
+        final AllocationCollector collector = new AllocationCollector(Glob.any(), Optional.empty());
         JfrReader.read(file, collector);
         final AllocationReport report = collector.report();
 
@@ -315,7 +316,7 @@ class RecordingTest {
         assertTrue(report.support().samplesOfClass("[B") > 0);
         assertTrue(report.support().samplesOfThread("alloc-thread") > 0);
         assertEquals(report.samples(), report.support().byThread().values().stream().mapToLong(Long::longValue).sum());
-        assertThrows(IllegalStateException.class, () -> new AllocationCollector().report());
+        assertThrows(IllegalStateException.class, () -> new AllocationCollector(Glob.any(), Optional.empty()).report());
     }
 
     @Test
@@ -333,7 +334,7 @@ class RecordingTest {
                 throw new IllegalStateException();
             }
         }));
-        final AllocationCollector collector = new AllocationCollector();
+        final AllocationCollector collector = new AllocationCollector(Glob.any(), Optional.empty());
         JfrReader.read(file, collector);
         assertTrue(collector.report().source().contains("InNewTLAB"));
         assertEquals("tlab-thread", collector.report().threads(1).getFirst().key());

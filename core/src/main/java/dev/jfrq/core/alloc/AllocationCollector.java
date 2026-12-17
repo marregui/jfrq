@@ -5,7 +5,9 @@ package dev.jfrq.core.alloc;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import jdk.jfr.consumer.RecordedEvent;
 
 import dev.jfrq.core.coll.LongList;
@@ -19,10 +21,13 @@ import dev.jfrq.core.jfr.Events;
 import dev.jfrq.core.jfr.Fields;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
+import dev.jfrq.core.jfr.ThreadFilter;
 import dev.jfrq.core.jfr.Transient;
 import dev.jfrq.core.model.Interner;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.util.ClassNames;
+import dev.jfrq.core.util.Glob;
 
 /**
  * Aggregates allocation events into an {@link AllocationReport}.
@@ -79,6 +84,10 @@ import dev.jfrq.core.model.ThreadRef;
  * a file whose samples were right. A thread that started and ended
  * between two counter events is never counted.
  *
+ * <p>{@code --thread} keeps only the matching threads' events and counters, while every thread's
+ * counter still bounds a carrier's history. {@code --class} keeps only the matching classes'
+ * events; the counters cannot be split by class, so under it the report carries none.
+ *
  * <p>The aggregation runs on primitive-valued maps and the counters on a flat list
  * (G-1.3, G-1.8); the {@code java.util} maps the report exposes are built once at the end.
  */
@@ -116,13 +125,36 @@ public final class AllocationCollector implements JfrReader.Sink {
      */
     static final long TLAB_BUCKET_NANOS = 100_000_000L;
 
-    private final Accumulator sampled = new Accumulator(true, 1);
+    /** What {@link #counted} returns when no thread has a counter's stretch: a sum of growths is never negative. */
+    private static final long NOT_COUNTED = -1;
+
+    /** {@code null} when {@code --thread} keeps every thread, so no event pays a probe for it. */
+    private final ThreadFilter threads;
+    /** Whether a sample or TLAB event that names no thread passes {@code --thread}, decided once. */
+    private final boolean noThreadPasses;
+    private final boolean classFiltered;
+    private final Accumulator sampled;
     /** TLAB events each stand for one buffer, so the first one carries no history. */
-    private final Accumulator tlab = new Accumulator(false, TLAB_BUCKET_NANOS);
+    private final Accumulator tlab;
     private final ObjLongHashMap<ThreadRef> counterSlot = new ObjLongHashMap<>(256);
     private final LongList counters = new LongList(256 * COUNTER_STRIDE);
     private Interner interner = new Interner();
     private AllocationReport report;
+
+    /**
+     * @param threads which threads' allocation is estimated and counted, by name ({@code --thread}); an
+     *                event that names no thread is tested as {@link Absent#NO_THREAD}
+     * @param classes which allocated classes are estimated, by JVM name or as printed ({@code byte[]})
+     *                ({@code --class}); empty keeps all. The counters cover every class, so under it the
+     *                report has none ({@link AllocationReport#NOT_BY_CLASS})
+     */
+    public AllocationCollector(final Predicate<String> threads, final Optional<Glob> classes) {
+        this.threads = threads instanceof final Glob g && g.isAny() ? null : new ThreadFilter(threads);
+        this.noThreadPasses = threads.test(Absent.NO_THREAD);
+        this.classFiltered = classes.isPresent();
+        this.sampled = new Accumulator(true, 1, classes.orElse(null));
+        this.tlab = new Accumulator(false, TLAB_BUCKET_NANOS, classes.orElse(null));
+    }
 
     @Override
     public void begin(final Interner interner) {
@@ -147,12 +179,10 @@ public final class AllocationCollector implements JfrReader.Sink {
                 if (tlab.timed) {
                     tlab.untimed();
                 }
-                sampled.add(e, Events.longOr(e, Fields.WEIGHT, 0, interner), interner);
+                add(sampled, e, Fields.WEIGHT);
             }
-            case EventKinds.OBJECT_ALLOCATION_IN_NEW_TLAB ->
-                    tlab.add(e, Events.longOr(e, Fields.TLAB_SIZE, 0, interner), interner);
-            case EventKinds.OBJECT_ALLOCATION_OUTSIDE_TLAB ->
-                    tlab.add(e, Events.longOr(e, Fields.ALLOCATION_SIZE, 0, interner), interner);
+            case EventKinds.OBJECT_ALLOCATION_IN_NEW_TLAB -> add(tlab, e, Fields.TLAB_SIZE);
+            case EventKinds.OBJECT_ALLOCATION_OUTSIDE_TLAB -> add(tlab, e, Fields.ALLOCATION_SIZE);
             case EventKinds.THREAD_ALLOCATION_STATISTICS -> counter(e);
             case EventKinds.THREAD_START -> started(e);
             default -> {
@@ -166,12 +196,52 @@ public final class AllocationCollector implements JfrReader.Sink {
      * samples by hand. {@code cls} may be {@code null}.
      */
     void sample(final ThreadRef thread, final long time, final long weight, final String cls, final Stack site) {
-        sampled.add(thread, time, weight, cls, site);
+        if (passes(sampled, thread, time, weight)) {
+            sampled.add(thread, time, weight, cls, site);
+        }
     }
 
     /** A {@code jdk.ObjectAllocationInNewTLAB} whose fields are already read, for tests. */
     void tlab(final ThreadRef thread, final long time, final long size, final String cls, final Stack site) {
-        tlab.add(thread, time, size, cls, site);
+        if (passes(tlab, thread, time, size)) {
+            tlab.add(thread, time, size, cls, site);
+        }
+    }
+
+    /**
+     * One sample or TLAB event, its size in {@code sizeField}: the thread is tested first, so a
+     * thread {@code --thread} leaves out costs one probe and its class and stack are not read.
+     */
+    private void add(final Accumulator into, @Transient final RecordedEvent e, final int sizeField) {
+        final ThreadRef thread = interner.thread(e);
+        final long bytes = Events.longOr(e, sizeField, 0, interner);
+        if (bytes <= 0) {
+            return;
+        }
+        if (threads != null && !passes(into, thread, Events.startNanos(e), bytes)) {
+            return;
+        }
+        // The timestamp costs an Instant: the counters are set against the samples of their own stretch.
+        into.add(thread, into.timed ? Events.startNanos(e) : Nulls.LONG_NULL, bytes,
+                Events.className(e, Fields.OBJECT_CLASS, interner), Events.stack(e, interner));
+    }
+
+    /**
+     * Whether {@code --thread} keeps {@code thread}'s events. One it leaves out still says the family
+     * had some, and still dates its thread's earliest event: whether a thread was born in the file,
+     * and so how far every thread's counter bounds a carrier's history, is the same with or without
+     * the filter.
+     */
+    private boolean passes(final Accumulator into, final ThreadRef thread, final long timeNanos, final long bytes) {
+        if (thread == null ? noThreadPasses : threads == null || threads.passes(thread)) {
+            return true;
+        }
+        into.leftOut = true;
+        // Dated only as the estimate would have taken it: an event of no weight is never a first sample.
+        if (thread != null && bytes > 0) {
+            into.leftOutAt(thread, timeNanos);
+        }
+        return false;
     }
 
     /**
@@ -239,28 +309,32 @@ public final class AllocationCollector implements JfrReader.Sink {
 
     @Override
     public void finish(final RecordingInfo info) {
-        // A recording with sampled events is answered from them even if every thread had only one.
-        final Accumulator chosen = sampled.events > 0 ? sampled : tlab;
-        final String source = sampled.events > 0 ? SAMPLE : IN_TLAB + " + " + OUTSIDE_TLAB;
+        // A recording with sampled events is answered from them even if every thread had only one, or the
+        // filters left none: the TLAB events would answer a different question.
+        final boolean fromSamples = sampled.events > 0 || sampled.leftOut;
+        final Accumulator chosen = fromSamples ? sampled : tlab;
+        final String source = fromSamples ? SAMPLE : IN_TLAB + " + " + OUTSIDE_TLAB;
         final ObjHashSet<ThreadRef> born = bornInFile(chosen);
         final Map<String, Long> counted = new HashMap<>();
         final Map<String, Long> estimated = new HashMap<>();
-        counted(chosen, born, counted, estimated);
-        if (!counted.isEmpty()) {
-            long bound = 0;
-            for (final long bytes : counted.values()) {
-                bound += bytes;
-            }
+        // Every thread's counter bounds a carrier's history, whichever threads the report keeps.
+        final long bound = counted(chosen, born, counted, estimated);
+        if (bound != NOT_COUNTED) {
             sampled.dropHeavierThan(bound);
         }
         sampled.dropFirsts(born);
+        if (classFiltered) {
+            counted.clear();
+            estimated.clear();
+        }
         report = new AllocationReport(info, source, chosen.total, chosen.samples, chosen.events, counted,
                 toMap(chosen.byThread), toMap(chosen.byClass), toMap(chosen.bySite), toMaps(chosen.classByThread),
                 toMaps(chosen.siteByThread), new AllocationReport.Support(toMap(chosen.countByThread),
                 toMap(chosen.countByClass), toMap(chosen.countBySite), toMap(chosen.virtualBytesByThread),
                 toMap(chosen.virtualBytesByClass), toMap(chosen.virtualBytesBySite)),
                 new AllocationReport.Dropped(chosen.virtualFirsts, chosen.virtualFirstBytes),
-                new AllocationReport.Dropped(chosen.carrierHistories, chosen.carrierHistoryBytes), estimated);
+                new AllocationReport.Dropped(chosen.carrierHistories, chosen.carrierHistoryBytes), estimated,
+                classFiltered, chosen.leftOut);
     }
 
     /**
@@ -292,10 +366,13 @@ public final class AllocationCollector implements JfrReader.Sink {
      * Per thread name, what the JVM's counter grew by between its first reading, or the
      * thread's start, and its last reading, into {@code counted}; and what the samples the
      * estimate keeps say about that same stretch, into {@code estimated}. Called before
-     * {@link Accumulator#dropFirsts}, which forgets the sample times.
+     * {@link Accumulator#dropFirsts}, which forgets the sample times. Only threads {@code --thread}
+     * keeps are in the two maps; the bytes returned are every thread's, or {@link #NOT_COUNTED}
+     * when no thread has a counter's stretch.
      */
-    private void counted(final Accumulator chosen, final ObjHashSet<ThreadRef> born, final Map<String, Long> counted,
+    private long counted(final Accumulator chosen, final ObjHashSet<ThreadRef> born, final Map<String, Long> counted,
                          final Map<String, Long> estimated) {
+        long all = NOT_COUNTED;
         for (int s = 0, n = counterSlot.slots(); s < n; s++) {
             if (!counterSlot.hasKeyAtSlot(s)) {
                 continue;
@@ -308,11 +385,17 @@ public final class AllocationCollector implements JfrReader.Sink {
                 continue;
             }
             final long first = fromStart ? 0 : counters.getQuick(base + COUNTER_MIN);
-            counted.merge(thread.name(), counters.getQuick(base + COUNTER_MAX) - first, Long::sum);
+            final long grew = counters.getQuick(base + COUNTER_MAX) - first;
+            all = (all == NOT_COUNTED ? 0 : all) + grew;
+            if (threads != null && !threads.passes(thread)) {
+                continue;
+            }
+            counted.merge(thread.name(), grew, Long::sum);
             estimated.merge(thread.name(), chosen.within(thread, fromStart,
                     fromStart ? counters.getQuick(base + COUNTER_STARTED) : counters.getQuick(base + COUNTER_FIRST_TIME),
                     counters.getQuick(base + COUNTER_LAST_TIME)), Long::sum);
         }
+        return all;
     }
 
     /** Available after {@link JfrReader#read}. */
@@ -346,6 +429,8 @@ public final class AllocationCollector implements JfrReader.Sink {
     private static final class Accumulator {
         private static final String NO_CLASS = "?";
         static final int HEAVY_KEPT = 256;
+        private static final long KEPT = 1;
+        private static final long LEFT_OUT = 2;
 
         /** One virtual-thread sample kept in case it is carrier history, re-pointed when a heavier one replaces it. */
         private static final class Heavy {
@@ -402,6 +487,8 @@ public final class AllocationCollector implements JfrReader.Sink {
          * platform thread every sample's time and weight.
          */
         private final ObjObjHashMap<ThreadRef, First> firsts = new ObjObjHashMap<>(64);
+        /** Per thread {@code --thread} leaves out, the time of its earliest sample. */
+        private final ObjLongHashMap<ThreadRef> leftOutFirsts = new ObjLongHashMap<>(64);
 
         /** One thread's earliest sample, re-pointed when an earlier one turns up (G-3.1). */
         private static final class First {
@@ -416,35 +503,45 @@ public final class AllocationCollector implements JfrReader.Sink {
              * stretch. {@code null} for a virtual thread, which has no counter.
              */
             LongList buckets;
+            /** Whether the sample is in the totals: one of a class {@code --class} leaves out is not. */
+            boolean kept;
 
-            First of(final long time, final long bytes, final String threadName, final String cls, final Stack site) {
+            First of(final long time, final long bytes, final String threadName, final String cls, final Stack site,
+                     final boolean kept) {
                 this.time = time;
                 this.bytes = bytes;
                 this.threadName = threadName;
                 this.cls = cls;
                 this.site = site;
+                this.kept = kept;
                 return this;
             }
         }
 
         /** How wide a bucket of {@link First#buckets} is: 1 keeps every sample's own time. */
         private final long bucketNanos;
+        /** {@code --class}, or {@code null} when every class is kept. */
+        private final Predicate<String> classes;
+        /** Per class name, {@link #KEPT} or {@link #LEFT_OUT}, so {@link #classes} is asked once per class. */
+        private final ObjLongHashMap<String> classVerdicts = new ObjLongHashMap<>(256);
+        /** Whether a filter left out any event, so an empty result still answers from this family. */
+        boolean leftOut;
 
-        Accumulator(final boolean dropFirstPerThread, final long bucketNanos) {
+        /**
+         * @param classes which allocated classes are kept ({@code --class}), by JVM name or as printed;
+         *                {@code null} keeps every class without asking
+         */
+        Accumulator(final boolean dropFirstPerThread, final long bucketNanos, final Predicate<String> classes) {
             this.dropFirstPerThread = dropFirstPerThread;
             this.bucketNanos = bucketNanos;
+            this.classes = classes;
         }
 
-        void add(@Transient final RecordedEvent e, final long bytes, final Interner interner) {
-            if (bytes <= 0) {
-                return;
-            }
-            // The timestamp costs an Instant: the counters are set against the samples of their own stretch.
-            add(interner.thread(e), timed ? Events.startNanos(e) : Nulls.LONG_NULL, bytes,
-                    Events.className(e, Fields.OBJECT_CLASS, interner), Events.stack(e, interner));
-        }
-
-        /** One event, its fields already read; {@code thread} and {@code cls} may be {@code null}. */
+        /**
+         * One event, its fields already read; {@code thread} and {@code cls} may be {@code null}. An
+         * event of a class {@code --class} leaves out is not in the totals, but it is still its
+         * thread's first sample when it is the earliest: it is that one which carries the history.
+         */
         void add(final ThreadRef thread, final long time, final long bytes, final String cls, final Stack site) {
             if (bytes <= 0) {
                 return;
@@ -452,23 +549,28 @@ public final class AllocationCollector implements JfrReader.Sink {
             final String threadName = thread == null ? Absent.NO_THREAD : thread.name();
             final String className = cls == null ? NO_CLASS : cls;
             final boolean virtual = thread != null && thread.isVirtual();
-            add(bytes, threadName, className, site, virtual && dropFirstPerThread);
-            if (virtual) {
-                keepIfHeavy(thread, time, bytes, threadName, className, site);
+            final boolean kept = keeps(className);
+            if (kept) {
+                add(bytes, threadName, className, site, virtual && dropFirstPerThread);
+                if (virtual) {
+                    keepIfHeavy(thread, time, bytes, threadName, className, site);
+                }
+            } else {
+                leftOut = true;
             }
             if (thread != null) {
                 final int index = firsts.keyIndex(thread);
                 final First f;
                 if (index >= 0) {
-                    f = firsts.putAt(index, thread, new First().of(time, bytes, threadName, className, site));
+                    f = firsts.putAt(index, thread, new First().of(time, bytes, threadName, className, site, kept));
                     f.buckets = thread.isVirtual() || !timed ? null : new LongList(4);
                 } else {
                     f = firsts.valueAtQuick(index);
                     if (time < f.time) {
-                        f.of(time, bytes, threadName, className, site);
+                        f.of(time, bytes, threadName, className, site, kept);
                     }
                 }
-                if (f.buckets != null) {
+                if (f.buckets != null && kept) {
                     final long bucket = Math.floorDiv(time, bucketNanos);
                     final int n = f.buckets.size();
                     if (n > 0 && f.buckets.getQuick(n - 2) == bucket) {
@@ -479,6 +581,20 @@ public final class AllocationCollector implements JfrReader.Sink {
                     }
                 }
             }
+        }
+
+        /** Whether {@code --class} keeps {@code cls}, decided once per class. */
+        private boolean keeps(final String cls) {
+            if (classes == null) {
+                return true;
+            }
+            final int index = classVerdicts.keyIndex(cls);
+            if (index < 0) {
+                return classVerdicts.valueAtQuick(index) == KEPT;
+            }
+            final boolean kept = classes.test(cls) || classes.test(ClassNames.pretty(cls));
+            classVerdicts.putAt(index, cls, kept ? KEPT : LEFT_OUT);
+            return kept;
         }
 
         private void keepIfHeavy(final ThreadRef thread, final long time, final long bytes, final String threadName,
@@ -569,10 +685,25 @@ public final class AllocationCollector implements JfrReader.Sink {
             }
         }
 
-        /** The time of the thread's earliest sample; {@code Long.MAX_VALUE} when it has none. */
+        /**
+         * The time of the thread's earliest sample, one {@code --thread} left out included;
+         * {@code Long.MAX_VALUE} when it has none.
+         */
         long earliest(final ThreadRef thread) {
             final First f = firsts.get(thread);
-            return f == null ? Long.MAX_VALUE : f.time;
+            final int index = leftOutFirsts.keyIndex(thread);
+            final long leftOutNanos = index < 0 ? leftOutFirsts.valueAtQuick(index) : Long.MAX_VALUE;
+            return Math.min(f == null ? Long.MAX_VALUE : f.time, leftOutNanos);
+        }
+
+        /** A sample of {@code thread} that {@code --thread} left out, at {@code timeNanos}: only its time is kept. */
+        void leftOutAt(final ThreadRef thread, final long timeNanos) {
+            final int index = leftOutFirsts.keyIndex(thread);
+            if (index >= 0) {
+                leftOutFirsts.putAt(index, thread, timeNanos);
+            } else if (timeNanos < leftOutFirsts.valueAtQuick(index)) {
+                leftOutFirsts.put(thread, timeNanos);
+            }
         }
 
         /**
@@ -592,7 +723,7 @@ public final class AllocationCollector implements JfrReader.Sink {
                 }
             }
             // The earliest sample is not in the estimate unless the thread was born in the file.
-            if (dropFirstPerThread && !bornInFile && inside(Math.floorDiv(f.time, bucketNanos), from, to)) {
+            if (dropFirstPerThread && !bornInFile && f.kept && inside(Math.floorDiv(f.time, bucketNanos), from, to)) {
                 sum -= f.bytes;
             }
             return sum;
@@ -616,6 +747,10 @@ public final class AllocationCollector implements JfrReader.Sink {
                     continue;
                 }
                 final First f = firsts.valueAtSlot(s);
+                if (!f.kept) {
+                    // a class --class leaves out: never in the totals
+                    continue;
+                }
                 final boolean virtual = firsts.keyAtSlot(s).isVirtual();
                 if (virtual) {
                     virtualFirsts++;

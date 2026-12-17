@@ -130,8 +130,9 @@ public final class ThreadCpu {
         final Map<ThreadRef, LongList> belowCapOf = belowCap();
         // With jdk.ThreadStart on, a thread with no start in the file was alive when the recording
         // began, so every shared instant in the file evaluated it. Without it, a thread first read
-        // after a shared instant may not have existed then.
-        final boolean startsRecorded = info.isEnabled(EventKinds.nameOf(EventKinds.THREAD_START));
+        // after a shared instant may not have existed then. On for only part of the window, a
+        // thread started in the other part has no start either.
+        final boolean startsRecorded = info.isEnabledThroughout(EventKinds.nameOf(EventKinds.THREAD_START));
         final Map<ThreadRef, Double> byThread = new HashMap<>(readingsOf.size() * 2);
         double total = 0;
         long leftOut = 0;

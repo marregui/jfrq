@@ -4,6 +4,7 @@
 package dev.jfrq.core.stalls;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -13,9 +14,12 @@ import java.util.Random;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import dev.jfrq.core.coll.LongList;
 import dev.jfrq.core.jfr.Absent;
+import dev.jfrq.core.jfr.JfrFixtures;
+import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interval;
@@ -47,6 +51,9 @@ class StallAnalysisTest {
     static final ThreadRef LOOP = new ThreadRef(1, "event-loop-1");
     static final ThreadRef OTHER = new ThreadRef(2, "event-loop-2");
     static final ThreadRef HOLDER = new ThreadRef(3, "housekeeper");
+
+    @TempDir
+    Path dir;
 
     static final Stack IDLE = stack(new Frame("sun.nio.ch.KQueue", "poll", 0, "Native"),
             new Frame("sun.nio.ch.KQueueSelectorImpl", "doSelect", 100, "JIT compiled"));
@@ -519,6 +526,38 @@ class StallAnalysisTest {
         final StallReport r = new StallAnalysis(50 * MS).analyse(info, List.of(), List.of());
         assertEquals(1, r.warnings().size(), r.warnings().toString());
         assertTrue(r.warnings().getFirst().startsWith("jdk.JavaMonitorEnter threshold 100 ms exceeds gap 50.0 ms"));
+    }
+
+    /// A real recording whose first chunk sampled every 20 ms with a monitor threshold over the gap,
+    /// parks recorded over it, and socket reads throttled, and whose second sampled every 10 ms with
+    /// none of these: the sampler period is the longer, and the threshold and the throttle are named
+    /// with where each value applied, though the settings at the end have neither.
+    @Test
+    void settingsThatChangedInTheRecordingAreReadOverAllOfIt() throws Exception {
+        final Path file = JfrFixtures.recordTwoChunks(dir, "sampler-later", r -> {
+            r.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(20));
+            r.enable("jdk.NativeMethodSample").withPeriod(Duration.ofMillis(20));
+            r.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ofMillis(100));
+            r.enable("jdk.ThreadPark").withThreshold(Duration.ofMillis(100));
+            r.enable("jdk.SocketRead").withThreshold(Duration.ZERO).with("throttle", "300/s");
+        }, () -> JfrFixtures.sleep(100), r -> {
+            r.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(10));
+            r.enable("jdk.NativeMethodSample").withPeriod(Duration.ofMillis(10));
+            r.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ZERO);
+            r.disable("jdk.ThreadPark");
+            r.enable("jdk.SocketRead").with("throttle", "off");
+        }, () -> JfrFixtures.sleep(100));
+        final RecordingInfo info = JfrReader.read(file);
+        assertEquals(10 * MS, info.periodNanos("jdk.ExecutionSample"));
+        assertEquals(20 * MS, StallAnalysis.samplerPeriod(info));
+        final StallReport r = new StallAnalysis(50 * MS).analyse(info, List.of(), List.of());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("jdk.JavaMonitorEnter threshold 100 ms from +0")
+                && w.contains(", 0 ns from +") && w.contains(": in part of the recording it exceeds gap 50.0 ms")),
+                r.warnings().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("jdk.ThreadPark threshold 100 ms")),
+                r.warnings().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("throttled events (")
+                && w.contains("jdk.SocketRead 300/s from +0") && w.contains(", off from +")), r.warnings().toString());
     }
 
     @Test

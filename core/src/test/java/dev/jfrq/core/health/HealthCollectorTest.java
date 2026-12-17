@@ -19,6 +19,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongPredicate;
+import java.util.regex.Pattern;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordingFile;
@@ -39,6 +40,7 @@ import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.jfr.Window;
 import dev.jfrq.core.model.Interval;
+import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.report.Html;
 import dev.jfrq.core.report.Json;
 import dev.jfrq.core.report.JsonParser;
@@ -264,6 +266,51 @@ class HealthCollectorTest {
         assertFalse(t.errors().containsKey("java.lang.OutOfMemoryError"));
         assertEquals(1, t.byClass().stream().filter(c -> c.className().equals("java.lang.OutOfMemoryError"))
                 .findFirst().orElseThrow().samples());
+        assertEquals(HealthReport.SITE_RULE, t.siteRule());
+    }
+
+    /// Under `--app` the site is the innermost frame in the prefixes below the throwable's own construction: a
+    /// prefix that covers the application's exception class still names the method that made it, never the
+    /// class's constructor or factory, and a prefix further out names the frame there. `--lines` adds the line.
+    @Test
+    void theSiteKeyNamesTheSiteBelowTheThrowablesOwnConstruction() throws Exception {
+        final String leaf = LeafException.class.getName();
+        final String test = HealthCollectorTest.class.getName();
+        final SiteKey app = SiteKey.inPackages(List.of(test));
+        final SiteRow own = leafSite(app, leaf);
+        assertEquals(test + ".makeTrouble", own.site());
+        assertEquals(THROWN, own.samples());
+        assertEquals("makeTrouble", own.stack().frames().getFirst().method());
+
+        final String fixtures = JfrFixtures.class.getName();
+        final SiteRow outer = leafSite(SiteKey.inPackages(List.of(fixtures)), leaf);
+        assertEquals(fixtures + ".record", outer.site());
+        assertEquals(THROWN, outer.samples());
+
+        final SiteRow lined = leafSite(app.withLines(), leaf);
+        assertTrue(lined.site().matches(Pattern.quote(test + ".makeTrouble:") + "\\d+"), lined.site());
+        assertEquals(THROWN, lined.samples());
+    }
+
+    /// The rule printed above the sites says which frame the key in force names.
+    @Test
+    void theSiteRuleSaysWhichFrameTheKeyNames() {
+        assertEquals(HealthReport.SITE_RULE, HealthReport.siteRule(SiteKey.culpritMethod()));
+        final String app = HealthReport.siteRule(SiteKey.inPackages(List.of("dev.app")).withLines());
+        assertTrue(app.contains("below the throwable's own construction"), app);
+        assertTrue(app.contains("the innermost frame in dev.app"), app);
+        assertTrue(app.endsWith("with its line number"), app);
+    }
+
+    /// The site row of `cls` in the fixture recording read under `key`.
+    static SiteRow leafSite(final SiteKey key, final String cls) throws Exception {
+        final HealthCollector health = new HealthCollector(key);
+        JfrReader.read(file, health);
+        final HealthReport.Throwables t = health.report().throwables();
+        assertEquals(HealthReport.siteRule(key), t.siteRule());
+        final List<SiteRow> rows = t.bySite().stream().filter(s -> s.className().equals(cls)).toList();
+        assertEquals(1, rows.size(), rows.toString());
+        return rows.getFirst();
     }
 
     /**
@@ -660,7 +707,7 @@ class HealthCollectorTest {
         assertEquals("12", new Series("c", Series.Unit.COUNT, 1, 0, 0, 0, 0, 0, 0, 0).format(12));
         assertEquals("12.5%", new Series("f", Series.Unit.FRACTION, 1, 0, 0, 0, 0, 0, 0, 0).format(0.125));
         final HealthReport.Throwables none = new HealthReport.Throwables(Nulls.LONG_NULL, 0, 0, null, List.of(),
-                List.of(), Map.of());
+                List.of(), Map.of(), HealthReport.SITE_RULE);
         assertTrue(Double.isNaN(none.rate()));
         assertFalse(none.errors().containsKey("x"));
     }
@@ -816,6 +863,35 @@ class HealthCollectorTest {
             }
         }
         assertEquals(phaseNanos, pausedOver(file, with));
+    }
+
+    /// A real recording whose first chunk sampled `jdk.JavaExceptionThrow` and the second did not: the
+    /// throwables of the first part are a sample, so the throttle stands, though it is off at the end.
+    @Test
+    void aThrottleInForceInPartOfTheRecordingIsReportedWithWhereItApplied() throws Exception {
+        final Path sampled = JfrFixtures.recordTwoChunks(dir, "throttle-first",
+                r -> r.enable("jdk.JavaExceptionThrow").with("throttle", "100/s"),
+                () -> {
+                    for (int i = 0; i < 5; i++) {
+                        try {
+                            throw new IllegalStateException("thrown " + i);
+                        } catch (final IllegalStateException _) {
+                            // thrown only to be recorded
+                        }
+                    }
+                    JfrFixtures.sleep(100);
+                }, r -> r.enable("jdk.JavaExceptionThrow").with("throttle", "off"),
+                () -> JfrFixtures.sleep(100));
+        final HealthCollector health = new HealthCollector();
+        final RecordingInfo info = JfrReader.read(sampled, health);
+        assertTrue(info.throttle("jdk.JavaExceptionThrow").isEmpty(), info.settings().toString());
+        final HealthReport r = health.report();
+        assertEquals("100/s", r.throwables().throttle());
+        assertTrue(r.throttleInWords().startsWith("100/s from +0"), r.throttleInWords());
+        assertTrue(r.throttleInWords().contains(", off from +"), r.throttleInWords());
+        assertTrue(r.throwables().samples() > 0, "the first part threw");
+        final String html = Html.health(r, 2);
+        assertTrue(html.contains("(throttled at " + r.throttleInWords()), html);
     }
 
     /// The pause time health reports for a window that is exactly `collection`.
