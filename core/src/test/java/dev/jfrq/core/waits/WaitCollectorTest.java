@@ -59,7 +59,7 @@ class WaitCollectorTest {
     @Test
     void waitsBySiteAndTheCodeBelow() {
         final WaitCollector c = new WaitCollector(Glob.of("AWT-EventQueue-*"), Glob.of("*QueueFlusher"),
-                SiteKey.inPackages(List.of("javax.swing.text.html")));
+                SiteKey.inPackages(List.of("javax.swing.text.html")), 0);
         final ThreadRef edt = new ThreadRef(1, "AWT-EventQueue-0");
         final ThreadRef flusher = new ThreadRef(2, "Java2D Queue Flusher");
         final String queue = "sun.java2d.metal.MTLRenderQueue$QueueFlusher";
@@ -102,7 +102,7 @@ class WaitCollectorTest {
     @Test
     void waitsAndParksAreRowsOfTheirOwn() {
         final WaitCollector c = new WaitCollector(Glob.any(), Glob.of("*Lock*,byte[],(no blocker object)"),
-                SiteKey.culpritMethod());
+                SiteKey.culpritMethod(), 0);
         final ThreadRef t = new ThreadRef(1, "worker");
         final Stack s = stack("jdk.internal.misc.Unsafe.park", "com.app.Worker.run");
         final String lock = "java.util.concurrent.locks.ReentrantLock$NonfairSync";
@@ -127,7 +127,7 @@ class WaitCollectorTest {
     /// wholly outside is not reported.
     @Test
     void waitsAreClippedToTheSpan() {
-        final WaitCollector c = new WaitCollector(Glob.any(), Glob.any(), SiteKey.culpritMethod());
+        final WaitCollector c = new WaitCollector(Glob.any(), Glob.any(), SiteKey.culpritMethod(), 0);
         final ThreadRef t = new ThreadRef(1, "worker");
         final Stack s = stack("java.lang.Object.wait", "com.app.Worker.run");
         waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 - 40 * MS, T0 + 10 * MS, s);
@@ -145,7 +145,7 @@ class WaitCollectorTest {
     /// An end read before its start, a clock step between the two reads, is a wait of no time, not an error.
     @Test
     void anEndBeforeItsStartIsAWaitOfNoTime() {
-        final WaitCollector c = new WaitCollector(Glob.any(), Glob.any(), SiteKey.culpritMethod());
+        final WaitCollector c = new WaitCollector(Glob.any(), Glob.any(), SiteKey.culpritMethod(), 0);
         final ThreadRef t = new ThreadRef(1, "worker");
         final Stack s = stack("java.lang.Object.wait", "com.app.Worker.run");
         waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 + 20 * MS, T0 + 10 * MS, s);
@@ -160,12 +160,38 @@ class WaitCollectorTest {
     /// Nothing kept is an empty report, and asking before `finish` is an error.
     @Test
     void noWaits() {
-        final WaitCollector c = new WaitCollector(Glob.of("nobody"), Glob.any(), SiteKey.culpritMethod());
+        final WaitCollector c = new WaitCollector(Glob.of("nobody"), Glob.any(), SiteKey.culpritMethod(), 0);
         assertThrows(IllegalStateException.class, c::report);
         waited(c, WaitReport.Kind.WAIT, new ThreadRef(1, "worker"), "java.lang.Object", T0, T0 + MS,
                 stack("com.app.Worker.run"));
         final WaitReport r = finish(c);
         assertEquals(0, r.waits());
         assertEquals(List.of(), r.classes());
+    }
+
+    /// `--min` drops a wait shorter than it by its time inside the span, so a long wait clipped short is dropped
+    /// too; a class with no wait left is no row, and the summary names the threshold.
+    @Test
+    void waitsShorterThanTheMinimumAreLeftOut() {
+        final WaitCollector c = new WaitCollector(Glob.any(), Glob.any(), SiteKey.culpritMethod().withLines(),
+                10 * MS);
+        final ThreadRef t = new ThreadRef(1, "worker");
+        final Stack s = stack("java.lang.Object.wait", "com.app.Worker.run");
+        waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0, T0 + 30 * MS, s);
+        waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 + 40 * MS, T0 + 50 * MS, s);
+        waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 + 60 * MS, T0 + 69 * MS, s);
+        waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 - 500 * MS, T0 + 5 * MS, s);
+        waited(c, WaitReport.Kind.PARK, t, "java.lang.Thread", T0, T0 + 2 * MS, s);
+
+        final WaitReport r = finish(c);
+        assertEquals(2, r.waits());
+        assertEquals(40 * MS, r.totalNanos());
+        assertEquals(0, r.clipped());
+        assertEquals(1, r.classes().size());
+        assertEquals("40.0 ms across 2 waits on 1 class, each at least 10.0 ms", r.summary());
+        // With lines: the site and the frame below it carry theirs.
+        assertEquals(List.of(new WaitReport.Site("com.app.Worker.run:2", 40 * MS, 2, 30 * MS,
+                List.of(new WaitReport.Below("java.lang.Object.wait:1", 40 * MS, 2)))),
+                r.classes().getFirst().sites());
     }
 }

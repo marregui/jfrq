@@ -17,6 +17,7 @@ import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.util.Bytes;
+import dev.jfrq.core.util.TestOnly;
 
 /**
  * Estimated allocation pressure, by thread, class and site, from one recording.
@@ -46,6 +47,10 @@ import dev.jfrq.core.util.Bytes;
  * @param estimatedWhileCounted per name in {@code countedByThread}, the estimate over the same stretch as
  *                   the counter, so the two compare like for like; {@code null} for the whole-file
  *                   estimate of those names, which is what a report built by hand has
+ * @param classFiltered whether {@code --class} kept only some classes: the counters cover every class, so
+ *                   {@code countedByThread} is then empty and {@link #NOT_BY_CLASS} says why
+ * @param filteredOut whether {@code --thread} or {@code --class} left events out: with no sample left,
+ *                   the answer is that the filters selected none, not that the recording has none
  */
 public record AllocationReport(
         RecordingInfo info,
@@ -62,7 +67,40 @@ public record AllocationReport(
         Support support,
         Dropped virtualFirsts,
         Dropped carrierHistory,
-        Map<String, Long> estimatedWhileCounted) {
+        Map<String, Long> estimatedWhileCounted,
+        boolean classFiltered,
+        boolean filteredOut) {
+
+    /** A report no filter cut down: what a report built by hand is. */
+    @TestOnly
+    public AllocationReport(
+            final RecordingInfo info,
+            final String source,
+            final long totalBytes,
+            final long samples,
+            final long events,
+            final Map<String, Long> countedByThread,
+            final Map<String, Long> byThread,
+            final Map<String, Long> byClass,
+            final Map<Stack, Long> bySite,
+            final Map<String, Map<String, Long>> classByThread,
+            final Map<String, Map<Stack, Long>> siteByThread,
+            final Support support,
+            final Dropped virtualFirsts,
+            final Dropped carrierHistory,
+            final Map<String, Long> estimatedWhileCounted,
+            final boolean classFiltered
+    ) {
+        this(info, source, totalBytes, samples, events, countedByThread, byThread, byClass, bySite, classByThread,
+                siteByThread, support, virtualFirsts, carrierHistory, estimatedWhileCounted, classFiltered, false);
+    }
+
+    /** What text and HTML say when no allocation event is in the answer. */
+    public String noEvents() {
+        return filteredOut ? "No allocation events of the threads and classes selected: --thread and --class match "
+                + "the names 'jfrq alloc' prints without them."
+                : "No allocation events. Record with the 'profile' settings, or enable jdk.ObjectAllocationSample.";
+    }
 
     /**
      * A thread's row shows its counter only when the stretch the counter covers holds this
@@ -88,7 +126,7 @@ public record AllocationReport(
             final Map<String, Map<String, Long>> classByThread, final Map<String, Map<Stack, Long>> siteByThread,
             final Support support, final Dropped virtualFirsts) {
         this(info, source, totalBytes, samples, events, countedByThread, byThread, byClass, bySite, classByThread,
-                siteByThread, support, virtualFirsts, Dropped.NONE, null);
+                siteByThread, support, virtualFirsts, Dropped.NONE, null, false);
     }
 
     /** A report with no virtual-thread samples, or from events that have no history to drop. */
@@ -98,7 +136,7 @@ public record AllocationReport(
             final Map<String, Map<String, Long>> classByThread, final Map<String, Map<Stack, Long>> siteByThread,
             final Support support) {
         this(info, source, totalBytes, samples, events, countedByThread, byThread, byClass, bySite, classByThread,
-                siteByThread, support, Dropped.NONE, Dropped.NONE, null);
+                siteByThread, support, Dropped.NONE, Dropped.NONE, null, false);
     }
 
     /**
@@ -270,7 +308,7 @@ public record AllocationReport(
      * setting is read at the window's end: a chunk writes its settings a moment after it starts.
      */
     public boolean isCounterOutsideWindow() {
-        return !hasCounters() && info.isWindowed()
+        return !hasCounters() && !classFiltered && info.isWindowed()
                 && info.isEnabledAt(EventKinds.nameOf(EventKinds.THREAD_ALLOCATION_STATISTICS), info.endNanos());
     }
 
@@ -280,6 +318,13 @@ public record AllocationReport(
      */
     public static final String NO_COUNTER_IN_WINDOW = "none in the window: the JVM writes its allocation counters "
             + "at chunk edges, and a window inside one chunk holds no reading";
+
+    /**
+     * What to say of the counters under {@code --class}: {@code jdk.ThreadAllocationStatistics}
+     * counts a thread's allocation of every class, so it cannot be set beside an estimate of some.
+     */
+    public static final String NOT_BY_CLASS = "not shown under --class: the JVM's allocation counters are per "
+            + "thread and cover every class";
 
     /** The JVM's counters summed over the threads that have one. */
     public long countedBytes() {

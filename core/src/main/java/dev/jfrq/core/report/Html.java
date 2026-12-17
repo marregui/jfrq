@@ -224,7 +224,8 @@ public final class Html {
         return timeline(span, report.info().originNanos(), labels, rows) + legend;
     }
 
-    public static String locks(final ContentionReport report, final int top, final boolean bySite) {
+    /** {@code sites} is how many of the places a lock was waited for from are listed under it. */
+    public static String locks(final ContentionReport report, final int top, final int sites, final boolean bySite) {
         final Page p = new Page("jfrq locks", report.info());
         final String none = report.noContention();
         if (none != null) {
@@ -267,6 +268,7 @@ public final class Html {
             for (final ContentionReport.LockStats l : report.locks(top)) {
                 p.row(l.lock().pretty(), l.lock().kind().label(), Durations.format(l.totalNanos()), l.count(),
                         Durations.format(l.maxNanos()), names(l.waiters()), names(l.owners()));
+                p.noteRow(7, ContentionReport.sitesLine(report.waitSites(l.lock()), sites));
                 if (l.longest() != null && !l.longest().stack().isEmpty()) {
                     p.stackRow(7, l.longest().stack());
                 }
@@ -394,7 +396,7 @@ public final class Html {
         p.kv("Sampling", RecordingSummary.settings(r.info(), "jdk.ExecutionSample"));
         if (r.samples() == 0) {
             p.para("No execution samples. Record with the 'profile' or 'default' settings, or enable "
-                    + "jdk.ExecutionSample.");
+                    + "jdk.ExecutionSample; with --thread, check it against 'jfrq info'.");
             return p.finish();
         }
         p.kv("Samples", r.samples() + " of threads running Java code, in " + r.groups().size()
@@ -419,6 +421,11 @@ public final class Html {
             p.row("(" + Listing.more(r.groups().size() - top, "families", "--top") + ")", "", "", "", "", "", "");
         }
         p.tableEnd();
+        for (final HotReport.Group g : Json.top(r.groups(), top)) {
+            if (!g.alsoMatches().isEmpty()) {
+                p.para(RecordingSummary.alsoMatchesNote(g.name(), g.alsoMatches()));
+            }
+        }
         p.h2("Leaf methods");
         p.tableStart("Samples", "Share", "Method");
         for (final Count c : Json.top(r.leaves(), top)) {
@@ -445,11 +452,13 @@ public final class Html {
         return p.finish();
     }
 
-    public static String procs(final ProcessReport r, final int top) {
+    /** {@code jfrq procs}: the same tables as the text, cut to the same limits; {@code sites} per command. */
+    public static String procs(final ProcessReport r, final int top, final int sites) {
         final Page p = new Page("jfrq procs", r.info());
         if (r.starts() == 0) {
             p.para("No process starts. jdk.ProcessStart is on in the 'default' and 'profile' settings; a recording "
-                    + "made with either started no process in its span.");
+                    + "made with either started no process in its span (with --thread, none by the threads it "
+                    + "matches).");
             return p.finish();
         }
         p.kv("Processes", r.starts() + " started, " + r.perMinuteText(r.starts())
@@ -459,8 +468,7 @@ public final class Html {
         p.tableStart("Starts", "Per min", "Command", "Threads", "Sites", "Example");
         for (final ProcessReport.Command c : Json.top(r.commands(), top)) {
             p.row(c.starts(), r.perMinuteText(c.starts()), c.command(),
-                    Listing.listed(c.threads(), ProcessReport.SHOWN), Listing.listed(c.sites(), ProcessReport.SHOWN),
-                    c.example());
+                    Listing.listed(c.threads(), ProcessReport.SHOWN), Listing.listed(c.sites(), sites), c.example());
         }
         if (r.commands().size() > top) {
             p.row("", "", "(" + Listing.more(r.commands().size() - top, "commands", "--top") + ")", "", "", "");
@@ -476,6 +484,11 @@ public final class Html {
             p.row("", "", "(" + Listing.more(r.families().size() - top, "families", "--top") + ")", "", "");
         }
         p.tableEnd();
+        for (final ProcessReport.Family f : Json.top(r.families(), top)) {
+            if (!f.alsoMatches().isEmpty()) {
+                p.para(RecordingSummary.alsoMatchesNote(f.name(), f.alsoMatches()));
+            }
+        }
         return p.finish();
     }
 
@@ -536,12 +549,14 @@ public final class Html {
                     + (report.totalBytes() > 0
                     ? String.format(Locale.ROOT, ", %.1f%% of the estimate above", report.countedCoverage() * 100)
                     : ""));
+        } else if (report.classFiltered()) {
+            p.kv("JVM counters", AllocationReport.NOT_BY_CLASS);
         } else if (report.isCounterOutsideWindow()) {
             p.kv("JVM counters", AllocationReport.NO_COUNTER_IN_WINDOW);
         }
         if (report.samples() == 0) {
             if (report.events() == 0) {
-                p.para("No allocation events. Record with the 'profile' settings, or enable jdk.ObjectAllocationSample.");
+                p.para(report.noEvents());
             } else {
                 p.para("Every thread was sampled once, and a thread's first sample carries its history from before "
                         + "the recording, so none is in the estimate (docs/design/alloc.md). Record for longer, "
@@ -593,7 +608,7 @@ public final class Html {
             packages.append(packages.isEmpty() ? "" : ", ").append(root.key()).append(' ').append(pct(root.share()));
         }
         if (!packages.isEmpty()) {
-            p.kv("Packages", packages + (key == SiteKey.culpritMethod()
+            p.kv("Packages", packages + (!key.fromApp()
                     ? " — --app PREFIX ranks by the innermost frame in one of them instead" : ""));
         }
         p.tableStart("Site", "Bytes", "Rate", "Share", "Samples");
@@ -683,7 +698,7 @@ public final class Html {
                 rate));
         p.kv("Events", t.samples() == 0 ? r.noThrows() : t.samples() + " jdk.JavaExceptionThrow"
                 + (t.throttle() == null ? ", every one"
-                : " (throttled at " + t.throttle()
+                : " (throttled at " + r.throttleInWords()
                 + ": every one below that rate, a sample above it; the shares below are of the events)"));
         if (!t.errors().isEmpty()) {
             p.kv("Errors", HealthReport.counts(t.errors()));
@@ -696,7 +711,7 @@ public final class Html {
                         HealthReport.when(c, r.info().originNanos()), c.message() == null ? "" : c.message());
             }
             p.tableEnd();
-            p.para("By site: " + HealthReport.SITE_RULE);
+            p.para("By site: " + t.siteRule());
             p.tableStart("Site", "Class", "Events", "Share");
             for (final HealthReport.SiteRow s : t.bySite().subList(0, Math.min(top, t.bySite().size()))) {
                 p.row(s.site(), ClassNames.pretty(s.className()), s.samples(), pct(s.share()));
@@ -774,10 +789,10 @@ public final class Html {
         byCount.sort(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
         for (final Map.Entry<String, Long> e : byCount.subList(0, Math.min(top, byCount.size()))) {
             final String type = e.getKey();
-            p.row(type, e.getValue(), info.settings().containsKey(type) ? (info.isEnabled(type) ? "yes" : "no") : "",
-                    info.threshold(type).map(Durations::format).orElse(""),
-                    info.period(type).map(Durations::format).or(() -> info.setting(type, "period")).orElse(""),
-                    info.throttle(type).orElse(""));
+            p.row(type, e.getValue(), RecordingSummary.settingCell(info, type, "enabled"),
+                    RecordingSummary.settingCell(info, type, "threshold"),
+                    RecordingSummary.settingCell(info, type, "period"),
+                    RecordingSummary.settingCell(info, type, "throttle"));
         }
         if (byCount.size() > top) {
             p.row("(" + Listing.more(byCount.size() - top, "event types", "--top") + ")", "", "", "", "", "");
@@ -905,7 +920,10 @@ public final class Html {
     private static void thresholds(final Page p, final RecordingInfo info) {
         final StringBuilder sb = new StringBuilder();
         for (final String t : List.of("jdk.JavaMonitorEnter", "jdk.ThreadPark")) {
-            info.threshold(t).ifPresent(d -> sb.append(t).append(' ').append(Durations.format(d)).append("; "));
+            final String threshold = RecordingSummary.settingCell(info, t, "threshold");
+            if (!threshold.isEmpty()) {
+                sb.append(t).append(' ').append(threshold).append("; ");
+            }
         }
         if (!sb.isEmpty()) {
             p.kv("Thresholds", sb.toString());

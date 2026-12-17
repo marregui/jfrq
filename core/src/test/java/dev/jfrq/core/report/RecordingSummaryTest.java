@@ -3,16 +3,23 @@
 
 package dev.jfrq.core.report;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import jdk.jfr.Recording;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import dev.jfrq.core.coll.Nulls;
+import dev.jfrq.core.jfr.JfrFixtures;
+import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interval;
@@ -26,6 +33,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RecordingSummaryTest {
+
+    @TempDir
+    Path dir;
 
     @Test
     void threadFamiliesFoldEveryNumberAPoolVaries() {
@@ -341,5 +351,138 @@ class RecordingSummaryTest {
         final List<RecordingSummary.Family> plainFamilies = RecordingSummary.threadFamilies(info, plain);
         assertFalse(RecordingSummary.familyHeaders(plain, plainFamilies).contains("CPU"));
         assertTrue(RecordingSummary.familyNotes(plain, plainFamilies).isEmpty());
+    }
+
+    /// A real recording whose settings changed between its two chunks: `jdk.GCPhasePause` off then on,
+    /// a `jdk.JavaMonitorEnter` threshold of 20 ms then none, a `jdk.JavaExceptionThrow` throttle then
+    /// none. Each setting shows each value with where it starts, so the first part is not described by
+    /// the last value; the JSON keeps the last value in its field and adds the changes beside it.
+    @Test
+    void aSettingThatChangedShowsEachValueWithWhereItStarts() throws Exception {
+        final Path file = JfrFixtures.recordTwoChunks(dir, "settings",
+                r -> {
+                    r.disable("jdk.GCPhasePause");
+                    r.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ofMillis(20));
+                    r.enable("jdk.JavaExceptionThrow").with("throttle", "100/s");
+                },
+                () -> JfrFixtures.sleep(100),
+                r -> {
+                    r.enable("jdk.GCPhasePause");
+                    r.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ZERO);
+                    r.enable("jdk.JavaExceptionThrow").with("throttle", "off");
+                },
+                () -> {
+                    System.gc();
+                    JfrFixtures.sleep(100);
+                });
+        final RecordingInfo info = JfrReader.read(file);
+        assertTrue(info.isEnabled("jdk.GCPhasePause"), "on at the end");
+
+        final String enabled = RecordingSummary.settingCell(info, "jdk.GCPhasePause", "enabled");
+        assertTrue(enabled.startsWith("no from +0") && enabled.contains(", yes from +"), enabled);
+        assertTrue(List.of(RecordingSummary.thresholded(info)).contains("jdk.JavaMonitorEnter"));
+        assertTrue(List.of(RecordingSummary.throttled(info)).contains("jdk.JavaExceptionThrow"));
+        final String threshold = RecordingSummary.settings(info, "jdk.JavaMonitorEnter");
+        assertTrue(threshold.startsWith("JavaMonitorEnter 20.0 ms from +0") && threshold.contains(", 0 ns from +"),
+                threshold);
+        final String throttle = RecordingSummary.throttles(info, "jdk.JavaExceptionThrow");
+        assertTrue(throttle.startsWith("JavaExceptionThrow 100/s from +0") && throttle.contains(", off from +"),
+                throttle);
+
+        final String html = Html.info(info, ThreadCensus.Result.UNKNOWN);
+        assertTrue(html.contains(enabled), html);
+
+        final Map<String, Object> doc = JsonParser.object(Json.info(info, ThreadCensus.Result.UNKNOWN, "9.9.9"));
+        final Map<String, Object> pause = JsonTest.list(doc, "eventTypes").stream()
+                .filter(t -> t.get("type").equals("jdk.GCPhasePause")).findFirst().orElseThrow();
+        assertEquals(true, pause.get("enabled"));
+        final List<Map<String, Object>> changes = JsonTest.list(pause, "changes");
+        assertEquals(2, changes.size(), changes.toString());
+        assertEquals(Map.of("setting", "enabled", "atOffsetNanos", 0L, "value", "false"), changes.getFirst());
+        assertEquals("true", changes.get(1).get("value"));
+        assertTrue((Long) changes.get(1).get("atOffsetNanos") > 0, changes.toString());
+        // Only a type a setting of which changed has the array.
+        for (final Map<String, Object> t : JsonTest.list(doc, "eventTypes")) {
+            final String type = (String) t.get("type");
+            final boolean changed = info.settings().getOrDefault(type, Map.of()).keySet().stream()
+                    .anyMatch(name -> info.settingOver(type, name).size() > 1);
+            assertEquals(changed, t.containsKey("changes"), t.toString());
+        }
+    }
+
+    /// A setting changed and changed back inside one chunk: its settings arrive out of time order there, and
+    /// every value is kept, so the last one in force is the one changed back to.
+    @Test
+    void aSettingChangedBackInsideOneChunkEndsAtTheValueChangedBackTo() throws Exception {
+        final String sample = "jdk.ExecutionSample";
+        final Path file = dir.resolve("back.jfr");
+        try (final Recording r = new Recording()) {
+            r.enable("jdk.ActiveSetting");
+            r.enable(sample).withPeriod(Duration.ofMillis(20));
+            r.setDestination(file);
+            r.start();
+            for (int round = 0; round < 5; round++) {
+                r.enable(sample).withPeriod(Duration.ofMillis(200));
+                JfrFixtures.sleep(5);
+                r.enable(sample).withPeriod(Duration.ofMillis(20));
+                JfrFixtures.sleep(5);
+            }
+            r.stop();
+        }
+        final RecordingInfo info = JfrReader.read(file);
+        final List<RecordingInfo.Setting> periods = info.settingOver(sample, "period");
+        // Each change is kept: 20, 200, 20 ms five times over, so eleven values, ending at the first.
+        assertEquals(11, periods.size(), periods.toString());
+        assertEquals(periods.getFirst().value(), periods.getLast().value(), periods.toString());
+        assertEquals(20_000_000L, info.periodNanos(sample));
+    }
+
+    /// Files joined out of time order (`cat late.jfr early.jfr`) read a later chunk first. A setting the
+    /// earlier file wrote with the same value the later one did is still the earlier part's own: the
+    /// early file's first threshold answers for its first chunk, not its second.
+    @Test
+    void aSettingIsKeptWhenFilesJoinedOutOfOrderRepeatIt() throws Exception {
+        final String sleep = "jdk.ThreadSleep";
+        final Path early = JfrFixtures.recordTwoChunks(dir, "early",
+                r -> r.enable(sleep).withThreshold(Duration.ofMillis(5)),
+                () -> JfrFixtures.sleep(50),
+                r -> r.enable(sleep).withThreshold(Duration.ofMillis(90)),
+                () -> JfrFixtures.sleep(50));
+        final Path late = JfrFixtures.record(dir, "late", r -> r.enable(sleep).withThreshold(Duration.ofMillis(5)),
+                () -> JfrFixtures.sleep(50));
+        final Path joined = dir.resolve("joined.jfr");
+        Files.write(joined, Files.readAllBytes(late));
+        Files.write(joined, Files.readAllBytes(early), StandardOpenOption.APPEND);
+
+        final RecordingInfo alone = JfrReader.read(early);
+        final RecordingInfo info = JfrReader.read(joined);
+        assertEquals(5_000_000L, alone.thresholdNanosAt(sleep, alone.startNanos()), "the input");
+        assertEquals(5_000_000L, info.thresholdNanosAt(sleep, alone.startNanos()));
+        assertEquals(90_000_000L, info.thresholdNanosAt(sleep, alone.endNanos() - 1));
+
+        // Three recordings at 5, 90 and 5 ms joined as a, c, b: c repeats a's value when it is read, and b,
+        // read last, falls between them in time.
+        final Path a = JfrFixtures.record(dir, "a", r -> r.enable(sleep).withThreshold(Duration.ofMillis(5)),
+                () -> JfrFixtures.sleep(30));
+        final Path b = JfrFixtures.record(dir, "b", r -> r.enable(sleep).withThreshold(Duration.ofMillis(90)),
+                () -> JfrFixtures.sleep(30));
+        final Path c = JfrFixtures.record(dir, "c", r -> r.enable(sleep).withThreshold(Duration.ofMillis(5)),
+                () -> JfrFixtures.sleep(30));
+        final Path acb = dir.resolve("acb.jfr");
+        Files.write(acb, Files.readAllBytes(a));
+        Files.write(acb, Files.readAllBytes(c), StandardOpenOption.APPEND);
+        Files.write(acb, Files.readAllBytes(b), StandardOpenOption.APPEND);
+        final RecordingInfo third = JfrReader.read(c);
+        assertEquals(5_000_000L, JfrReader.read(acb).thresholdNanosAt(sleep, third.endNanos() - 1));
+        // And a, c, d, b with d at 5 ms too: when d is read, a and c are behind it and look like one run of
+        // 5 ms, but b falls between them, so neither may be cut.
+        final Path d = JfrFixtures.record(dir, "d", r -> r.enable(sleep).withThreshold(Duration.ofMillis(5)),
+                () -> JfrFixtures.sleep(30));
+        final Path acdb = dir.resolve("acdb.jfr");
+        Files.write(acdb, Files.readAllBytes(a));
+        Files.write(acdb, Files.readAllBytes(c), StandardOpenOption.APPEND);
+        Files.write(acdb, Files.readAllBytes(d), StandardOpenOption.APPEND);
+        Files.write(acdb, Files.readAllBytes(b), StandardOpenOption.APPEND);
+        assertEquals(5_000_000L, JfrReader.read(acdb).thresholdNanosAt(sleep, third.endNanos() - 1));
     }
 }

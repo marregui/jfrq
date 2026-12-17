@@ -39,6 +39,8 @@ final class Options {
             + "comma-separated class or package prefixes, e.g. 'com.example,org.example', instead of the innermost "
             + "frame outside the JDK; a prefix ends at a '.' or '$', so 'io.nett' is not 'io.netty' and "
             + "'com.x.Handler' covers 'com.x.Handler$Inner'");
+    static final Option LINES = new Option("lines", null, "name each frame a site is named by with its line number, "
+            + "e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name");
     static final Option SITES = new Option("sites", "N", "sites listed per row (default 4); the rest are summed on one "
             + "line");
     static final Option BUCKET = new Option("bucket", "D", "the timeline's resolution (default 5m)");
@@ -60,8 +62,8 @@ final class Options {
 
     /** 0.2.1 spellings that 0.3 renamed: the usage error names the new one rather than "unknown option". */
     static final Map<String, String> MOVED = Map.of(
-            "monitor", "--class GLOB: jfrq 0.3 calls the object filter of waits and locks --class",
-            "lock", "--class GLOB: jfrq 0.3 calls the object filter of waits and locks --class");
+            "monitor", "--class GLOB: jfrq 0.3 names the object filter --class on waits, locks and alloc",
+            "lock", "--class GLOB: jfrq 0.3 names the object filter --class on waits, locks and alloc");
 
     static final Command INFO = new Command("info", "what is in the recording: span, threads (with their CPU, and "
             + "which native code attached), event counts, active thresholds; --top bounds the event types, the "
@@ -75,10 +77,19 @@ final class Options {
                     + "container dispatched to"),
             use(BUCKET),
             use(SITES, "sites listed per family (default 4); the rest are summed on one line. --top ranks the "
-                    + "families; --json lists --top sites")));
+                    + "families; --json lists --top sites"),
+            use(THREAD, "only samples of threads matching GLOB (e.g. 'event-loop-*'); a family's name as printed "
+                    + "selects that family"),
+            use(LINES, LINES.meaning() + "; the code below a site and the leaf methods too")));
 
     static final Command PROCS = new Command("procs", "which processes the JVM started: by command, thread family "
-            + "and site, per minute", List.of(use(APP)));
+            + "and site, per minute", List.of(
+            use(APP),
+            use(THREAD, "only processes started by threads matching GLOB; a family's name as printed selects that "
+                    + "family"),
+            use(SITES, "sites listed per command (default 4); the rest are summed on one line. --top ranks the "
+                    + "commands and families; --json lists --top sites"),
+            use(LINES)));
 
     static final Command WAITS = new Command("waits", "what threads waited on in Object.wait and LockSupport.park: "
             + "by class waited on, site and the code below it, from the waiting thread's side", List.of(
@@ -88,14 +99,21 @@ final class Options {
             use(APP, APP.meaning() + "; under each site, the code below it as hot splits it. A wait that crosses an "
                     + "end of the recording counts only the part inside it"),
             use(SITES, "sites listed per class (default 4); the rest are summed on one line. --top ranks the "
-                    + "classes; --json lists --top sites")));
+                    + "classes; --json lists --top sites"),
+            use(MIN),
+            use(LINES, LINES.meaning() + "; the code below a site too")));
 
     static final Command ALLOC = new Command("alloc", "allocation pressure by thread, class and site; --baseline "
             + "diffs two recordings", List.of(
             use(BASELINE),
             use(SITES, "allocation sites listed with their stacks (default 4), one row per allocating method with "
                     + "every path through it summed; --json lists --top sites"),
-            use(APP, APP.meaning() + "; the report names the packages it saw")));
+            use(APP, APP.meaning() + "; the report names the packages it saw"),
+            use(THREAD, "only allocation by threads matching GLOB, in the estimate and in the JVM's counters"),
+            use(CLASS, "only objects of these classes, by JVM name or as printed (e.g. 'byte[]', "
+                    + "'java.lang.String'); the JVM's counters are per thread and cover every class, so they are "
+                    + "not shown"),
+            use(LINES)));
 
     static final Command LOCKS = new Command("locks", "lock contention: which locks, who waited, who held them, "
             + "convoys", List.of(
@@ -107,7 +125,12 @@ final class Options {
                     + "logback)"),
             use(CLASS, "only these locks, by class or by one instance as 'CLASS@ADDRESS' (e.g. "
                     + "'java.lang.Object@714697020', '*Registry')"),
-            use(BY_SITE)));
+            use(BY_SITE, BY_SITE.meaning() + "; --app and --lines do not change that grouping"),
+            use(APP, APP.meaning() + ", in the sites each lock was waited for from. Where the holder held it "
+                    + "from is not listed: JFR records no holder stack"),
+            use(SITES, "sites each lock was waited for from, listed under it (default 4); the rest are summed on "
+                    + "one line. --top ranks the locks; --json lists --top sites"),
+            use(LINES, LINES.meaning() + ", in the sites each lock was waited for from")));
 
     static final Command STALLS = new Command("stalls", "when a thread did not return to its idle point, and why",
             List.of(
@@ -120,11 +143,19 @@ final class Options {
                             + "waiting out their own timeout"),
                     use(APP, "name a busy thread's culprit by the innermost frame under one of these "
                             + "comma-separated prefixes, as alloc's --app does, instead of the innermost frame "
-                            + "outside the JDK, which on a framework-heavy program is always the framework's")));
+                            + "outside the JDK, which on a framework-heavy program is always the framework's"),
+                    use(LINES, "name a busy thread's culprit frame with its line number, e.g. "
+                            + "'com.example.Handler.run:123'; a frame with no line number keeps its plain name")));
 
     static final Command HEALTH = new Command("health", "what the JVM reported about itself (failed evacuations, "
             + "full GCs, GC over its own goals), how heap, memory, threads and CPU moved, which throwables were "
-            + "created where; given several recordings, one table comparing them", List.of());
+            + "created where; given several recordings, one table comparing them", List.of(
+            use(APP, "name a throwable's site by the innermost frame under one of these comma-separated class or "
+                    + "package prefixes below the throwable's own construction, instead of the first frame there "
+                    + "outside the JDK; a constructor of the application's own exception class is construction, "
+                    + "never the site"),
+            use(LINES, "name a throwable's site with its line number, e.g. 'com.example.Handler.run:123'; a frame "
+                    + "with no line number keeps its plain name")));
 
     /** In the order {@code --help} lists them. */
     static final List<Command> COMMANDS = List.of(INFO, HOT, PROCS, WAITS, ALLOC, LOCKS, STALLS, HEALTH);
@@ -167,7 +198,7 @@ final class Options {
         if (c != ALLOC) {
             return Map.of();
         }
-        final Map<String, String> notes = new HashMap<>();
+        final Map<String, String> notes = new HashMap<>(MOVED);
         notes.put("sites", "since jfrq 0.3 --sites takes the number of sites to list (default 4), and the site "
                 + "table is always shown");
         return notes;

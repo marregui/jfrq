@@ -357,9 +357,10 @@ public final class StallCollector implements JfrReader.Sink {
         final Interval span = info.span();
         // Without both lifetime events a thread's birth or death inside the window cannot be
         // told from a stall, so the stretches before its first sample and after its last are
-        // not judged at all.
-        final boolean lifetimes = info.isEnabled(EventKinds.nameOf(EventKinds.THREAD_START))
-                && info.isEnabled(EventKinds.nameOf(EventKinds.THREAD_END));
+        // not judged at all. Both have to be on through the whole window: a thread born while
+        // jdk.ThreadStart was off would have the stretch before its first sample judged a stall.
+        final boolean lifetimes = info.isEnabledThroughout(EventKinds.nameOf(EventKinds.THREAD_START))
+                && info.isEnabledThroughout(EventKinds.nameOf(EventKinds.THREAD_END));
         final ObjList<ThreadTimeline> timelines = new ObjList<>();
         final StallAnalysis.SamplerShares shares = new StallAnalysis.SamplerShares();
         final Bystanders bystanders = new Bystanders(bystanderIdle, siteKey);
