@@ -20,6 +20,7 @@ import dev.jfrq.core.jfr.Transient;
 import dev.jfrq.core.model.Interner;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.stalls.IdleMatcher;
 import dev.jfrq.core.util.Sorts;
 
@@ -48,6 +49,7 @@ public final class ContentionCollector implements JfrReader.Sink {
     private final IdleMatcher workWaits;
     private final Predicate<Wait.LockKey> lockFilter;
     private final SiteKey siteKey;
+    private final long bucketNanos;
     private final ObjList<Wait> waits = new ObjList<>(1024);
     /**
      * One {@link Wait.LockKey} per lock, keyed by address: a recording holds a few locks
@@ -86,11 +88,19 @@ public final class ContentionCollector implements JfrReader.Sink {
     /** @param siteKey what the place a thread waited from is called ({@code --app}, {@code --lines}) */
     public ContentionCollector(final long minNanos, final Predicate<String> waiterFilter, final IdleMatcher workWaits,
                                final Predicate<Wait.LockKey> lockFilter, final SiteKey siteKey) {
+        this(minNanos, waiterFilter, workWaits, lockFilter, siteKey, Series.AUTO);
+    }
+
+    /** @param bucketNanos each lock's timeline resolution ({@code --bucket}), positive, or {@link Series#AUTO} */
+    public ContentionCollector(final long minNanos, final Predicate<String> waiterFilter, final IdleMatcher workWaits,
+                               final Predicate<Wait.LockKey> lockFilter, final SiteKey siteKey,
+                               final long bucketNanos) {
         this.minNanos = minNanos;
         this.waiterFilter = waiterFilter;
         this.workWaits = workWaits;
         this.lockFilter = lockFilter;
         this.siteKey = siteKey;
+        this.bucketNanos = bucketNanos;
     }
 
     public ContentionCollector() {
@@ -166,7 +176,7 @@ public final class ContentionCollector implements JfrReader.Sink {
             pauses.add(pauseEnds.getQuick(i));
         }
         report = new ContentionReport(info, waits.toList(), minNanos, waiterFilter, workWaits, lockFilter, pauses,
-                siteKey);
+                siteKey, bucketNanos);
     }
 
     public ContentionReport report() {

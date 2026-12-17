@@ -43,7 +43,12 @@ final class Options {
             + "e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name");
     static final Option SITES = new Option("sites", "N", "sites listed per row (default 4); the rest are summed on one "
             + "line");
-    static final Option BUCKET = new Option("bucket", "D", "the timeline's resolution (default 5m)");
+    static final Option BUCKET = new Option("bucket", "D|auto", "the timeline's resolution (default auto: the "
+            + "window over 24, rounded up to the next of 1s 2s 5s 10s 30s 1m 2m 5m 10m 30m 1h, at most 1h). Buckets "
+            + "start at the window's start (--from, else the recording's), the last one cut short by its end and "
+            + "marked so; a width that would make more than 1,000 buckets is widened to the smallest multiple of it "
+            + "that does not, and the report says the width it used. An event that spans buckets counts in each for "
+            + "its part");
     static final Option MIN = new Option("min", "D", "ignore waits shorter than D (default 0; e.g. 10ms); a wait that "
             + "crosses an end of the recording counts only the part inside it");
     static final Option GAP = new Option("gap", "D", "a stall is at least D without returning to idle (default 50ms); "
@@ -101,6 +106,7 @@ final class Options {
             use(SITES, "sites listed per class (default 4); the rest are summed on one line. --top ranks the "
                     + "classes; --json lists --top sites"),
             use(MIN),
+            use(BUCKET, BUCKET.meaning() + "; each class's wait time per bucket"),
             use(LINES, LINES.meaning() + "; the code below a site too")));
 
     static final Command ALLOC = new Command("alloc", "allocation pressure by thread, class and site; --baseline "
@@ -126,6 +132,8 @@ final class Options {
             use(CLASS, "only these locks, by class or by one instance as 'CLASS@ADDRESS' (e.g. "
                     + "'java.lang.Object@714697020', '*Registry')"),
             use(BY_SITE, BY_SITE.meaning() + "; --app and --lines do not change that grouping"),
+            use(BUCKET, BUCKET.meaning() + "; each lock's contended wait per bucket, after --min, --class and the "
+                    + "--idle split"),
             use(APP, APP.meaning() + ", in the sites each lock was waited for from. Where the holder held it "
                     + "from is not listed: JFR records no holder stack"),
             use(SITES, "sites each lock was waited for from, listed under it (default 4); the rest are summed on "
@@ -136,6 +144,7 @@ final class Options {
             List.of(
                     use(THREAD, "threads to watch (required; e.g. 'event-loop-*')"),
                     use(GAP),
+                    use(BUCKET, BUCKET.meaning() + "; each stalled thread's stalled time per bucket"),
                     use(IDLE, "comma-separated regexes that mean \"idle\", each matching a whole 'pkg.Class.method' "
                             + "(so no commas inside one); replaces the defaults (JDK selectors, Netty transports, "
                             + "park, Object.wait). A sleep, wait or park under a frame you name is idle too. 'none' "

@@ -25,6 +25,7 @@ import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.stalls.Holders;
 import dev.jfrq.core.stalls.IdleMatcher;
 import dev.jfrq.core.stalls.Perch;
@@ -181,8 +182,12 @@ public final class ContentionReport {
     private List<Wait> byDuration;
     /** What the place a thread waited from is called in {@link #waitSites(Wait.LockKey)}. */
     private final SiteKey siteKey;
+    /** The bucket width {@link #timeline(List)} was asked for. */
+    private final long bucketNanos;
     /** Every lock's waiting sites, computed once, when first asked for. */
     private Map<Wait.LockKey, List<WaitSite>> sitesByLock;
+    /** Every lock's reported waits, grouped once when a timeline is first asked for: one pass, not one per row. */
+    private Map<Wait.LockKey, List<Wait>> waitsByLock;
     /** Every thread's waits, filters or not, so that a convoy can be followed into any thread. */
     private final ObjObjHashMap<ThreadRef, Waits> byWaiter = new ObjObjHashMap<>(256);
 
@@ -201,7 +206,8 @@ public final class ContentionReport {
         this(info, waits, 0, _ -> true);
     }
 
-    public ContentionReport(final RecordingInfo info, final List<Wait> waits, final long minNanos, final Predicate<String> waiterFilter) {
+    public ContentionReport(final RecordingInfo info, final List<Wait> waits, final long minNanos,
+                            final Predicate<String> waiterFilter) {
         this(info, waits, minNanos, waiterFilter, IdleMatcher.forWorkWaits());
     }
 
@@ -244,8 +250,17 @@ public final class ContentionReport {
                             final Predicate<String> waiterFilter, final IdleMatcher workWaits,
                             final Predicate<Wait.LockKey> lockFilter, final LongList gcPauses,
                             final SiteKey siteKey) {
+        this(info, waits, minNanos, waiterFilter, workWaits, lockFilter, gcPauses, siteKey, Series.AUTO);
+    }
+
+    /** @param bucketNanos the resolution of {@link #timeline(List)}, positive, or {@link Series#AUTO} */
+    public ContentionReport(final RecordingInfo info, final List<Wait> waits, final long minNanos,
+                            final Predicate<String> waiterFilter, final IdleMatcher workWaits,
+                            final Predicate<Wait.LockKey> lockFilter, final LongList gcPauses,
+                            final SiteKey siteKey, final long bucketNanos) {
         this.info = info;
         this.siteKey = siteKey;
+        this.bucketNanos = bucketNanos;
         final ObjList<Wait> sorted = new ObjList<>(waits.size());
         for (int i = 0, n = waits.size(); i < n; i++) {
             sorted.add(waits.get(i));
@@ -679,6 +694,27 @@ public final class ContentionReport {
             sitesByLock = sitesByLock(waits, siteKey);
         }
         return sitesByLock.getOrDefault(lock, List.of());
+    }
+
+    /**
+     * The contended wait on {@code locks} per {@code --bucket} over the window: their reported
+     * waits, each split across the buckets it overlaps, so it adds up to the row's total in
+     * {@link #locks(int)} for one lock and in {@link #lockSites(int)} for a site's.
+     */
+    public Series timeline(final List<Wait.LockKey> locks) {
+        if (waitsByLock == null) {
+            waitsByLock = new HashMap<>();
+            for (final Wait w : waits) {
+                waitsByLock.computeIfAbsent(w.lock(), _ -> new ArrayList<>()).add(w);
+            }
+        }
+        final Series.Builder timeline = Series.over(info.span(), bucketNanos);
+        for (final Wait.LockKey lock : new LinkedHashSet<>(locks)) {
+            for (final Wait w : waitsByLock.getOrDefault(lock, List.of())) {
+                timeline.span(w.start(), w.interval().end());
+            }
+        }
+        return timeline.build();
     }
 
     /** What a lock's waiting sites are named by, in the words the report prints: {@link SiteKey#description()}. */
