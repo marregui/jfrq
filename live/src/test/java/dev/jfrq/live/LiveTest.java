@@ -611,6 +611,34 @@ class LiveTest {
         }
     }
 
+    /// `status --recording` lists that recording alone, by name or by id; one the JVM does not have is a failure that
+    /// names it, never the unfiltered list.
+    @Test
+    void statusListsOnlyTheRecordingAskedFor() throws Exception {
+        final String a = "status-a-" + System.nanoTime();
+        final String b = "status-b-" + System.nanoTime();
+        try (final Recording ra = new Recording(); final Recording rb = new Recording()) {
+            ra.setName(a);
+            rb.setName(b);
+            ra.start();
+            rb.start();
+            final Run byName = run(PID, "status", "--recording", a, "--state", dir.toString());
+            assertEquals(0, byName.status(), byName.err());
+            assertTrue(byName.out().contains(" " + a + " "), byName.out());
+            assertFalse(byName.out().contains(b), byName.out());
+            final Run byId = run(PID, "status", "--recording", Long.toString(rb.getId()), "--state", dir.toString());
+            assertEquals(0, byId.status(), byId.err());
+            assertTrue(byId.out().contains(" " + b + " "), byId.out());
+            assertFalse(byId.out().contains(a), byId.out());
+            final Run all = run(PID, "status", "--state", dir.toString());
+            assertTrue(all.out().contains(a) && all.out().contains(b), all.out());
+            final Run none = run(PID, "status", "--recording", "no-such-" + a, "--state", dir.toString());
+            assertEquals(1, none.status(), none.err());
+            assertTrue(none.err().contains("has no recording 'no-such-" + a + "'"), none.err());
+            assertEquals("", none.out());
+        }
+    }
+
     @Test
     void theLoop() throws Exception {
         final String name = "live-test-" + System.nanoTime();
@@ -626,7 +654,7 @@ class LiveTest {
         assertEquals(1, missing.status());
         assertTrue(missing.err().contains("has no recording '" + name + "'"), missing.err());
 
-        final Run start = run(PID, "start", "--name", name, "--max-age", "5m", "--state", dir.toString());
+        final Run start = run(PID, "start", "--name", name, "--max-age", "5m");
         assertEquals(0, start.status(), start.err());
         try {
             loop(name, pick, start);
@@ -636,6 +664,8 @@ class LiveTest {
     }
 
     private void loop(final String name, final String[] pick, final Run start) throws Exception {
+        // bound and stop keep no cursor and take no --state: they get the recording alone.
+        final String[] recording = {"--recording", name};
         assertTrue(start.out().contains(name + " "), start.out());
         assertTrue(start.out().contains("RUNNING"), start.out());
         assertTrue(start.out().contains("max-age 5m00s"), start.out());
@@ -643,7 +673,7 @@ class LiveTest {
         // What it configured, at the moment the operator can still act on it.
         assertTrue(start.out().contains("Settings   the JDK's 'profile' settings, then: thresholds "), start.out());
         // One name, one recording: --recording NAME must never be a guess.
-        final Run duplicate = run(PID, "start", "--name", name, "--state", dir.toString());
+        final Run duplicate = run(PID, "start", "--name", name);
         assertEquals(2, duplicate.status());
         assertTrue(duplicate.err().contains("already has a recording named '" + name + "'"), duplicate.err());
         assertTrue(start.out().contains("JavaMonitorEnter 1 ms"), start.out());
@@ -723,18 +753,18 @@ class LiveTest {
         assertEquals(1, protectedTarget.status());
         assertTrue(Files.isDirectory(existingTarget), "a failed dump removed the existing output target");
 
-        final Run rounded = run(concat(new String[] {PID, "bound", "--max-age", "1500ms"}, pick));
+        final Run rounded = run(concat(new String[] {PID, "bound", "--max-age", "1500ms"}, recording));
         assertEquals(0, rounded.status(), rounded.err());
         // JFR keeps whole seconds: 1.5 s is sent as 2 s, and the line says so.
         assertTrue(rounded.out().contains(", max-age 2"), rounded.out());
         assertTrue(rounded.out().contains("rounded up to"), rounded.out());
 
         // "infinity" keeps everything: the recorder's own "no bound", not a huge count of seconds.
-        final Run forever = run(concat(new String[] {PID, "bound", "--max-age", "infinity"}, pick));
+        final Run forever = run(concat(new String[] {PID, "bound", "--max-age", "infinity"}, recording));
         assertEquals(0, forever.status(), forever.err());
         assertFalse(forever.out().contains("max-age"), forever.out());
 
-        final Run bound = run(concat(new String[] {PID, "bound", "--max-age", "0", "--max-size", "64MB"}, pick));
+        final Run bound = run(concat(new String[] {PID, "bound", "--max-age", "0", "--max-size", "64MB"}, recording));
         assertEquals(0, bound.status(), bound.err());
         assertTrue(bound.out().contains("max-size 64.0 MB"), bound.out());
         assertFalse(bound.out().contains("max-age"), bound.out());
@@ -743,10 +773,10 @@ class LiveTest {
         assertTrue(after.out().contains("Cursor     next delta from"), after.out());
         assertTrue(after.out().contains(name), after.out());
 
-        final Run stop = run(concat(new String[] {PID, "stop"}, pick));
+        final Run stop = run(concat(new String[] {PID, "stop"}, recording));
         assertEquals(0, stop.status(), stop.err());
         assertTrue(stop.out().contains("Stopped"), stop.out());
-        final Run gone = run(concat(new String[] {PID, "stop"}, pick));
+        final Run gone = run(concat(new String[] {PID, "stop"}, recording));
         assertEquals(1, gone.status());
     }
 
@@ -762,12 +792,12 @@ class LiveTest {
             r.setName(name);
             r.setDestination(destination);
             r.start();
-            final Run stop = run(PID, "stop", "--recording", name, "--state", dir.toString());
+            final Run stop = run(PID, "stop", "--recording", name);
             assertEquals(0, stop.status(), stop.err());
             assertTrue(stop.out().contains("Stopped    " + r.getId() + "  " + name + "  and the JVM wrote it to "
                     + destination + " and closed it"), stop.out());
             assertTrue(Files.size(destination) > 0);
-            assertEquals(1, run(PID, "stop", "--recording", name, "--state", dir.toString()).status());
+            assertEquals(1, run(PID, "stop", "--recording", name).status());
         } finally {
             r.close();
         }
@@ -818,7 +848,7 @@ class LiveTest {
                   </event>
                 </configuration>
                 """);
-        final Run start = run(PID, "start", "--name", name, "--settings", jfc.toString(), "--state", dir.toString());
+        final Run start = run(PID, "start", "--name", name, "--settings", jfc.toString());
         assertEquals(0, start.status(), start.err());
         try {
             assertTrue(start.out().contains("WARNING    the recording has no bound"), start.out());
@@ -922,8 +952,8 @@ class LiveTest {
     void severalRunningRecordingsNeedAChoice() throws Exception {
         final String a = "live-a-" + System.nanoTime();
         final String b = "live-b-" + System.nanoTime();
-        assertEquals(0, run(PID, "start", "--name", a, "--max-size", "1MB", "--state", dir.toString()).status());
-        assertEquals(0, run(PID, "start", "--name", b, "--max-size", "1MB", "--state", dir.toString()).status());
+        assertEquals(0, run(PID, "start", "--name", a, "--max-size", "1MB").status());
+        assertEquals(0, run(PID, "start", "--name", b, "--max-size", "1MB").status());
         try {
             final Run ambiguous = run(PID, "full", "--state", dir.toString(), "--out", dir.resolve("x.jfr").toString());
             assertEquals(1, ambiguous.status());
