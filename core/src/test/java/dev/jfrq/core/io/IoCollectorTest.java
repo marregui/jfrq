@@ -26,6 +26,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.jfrq.core.jfr.JfrFixtures;
 import dev.jfrq.core.jfr.JfrReader;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interval;
@@ -97,6 +98,17 @@ class IoCollectorTest {
         c.finish(new RecordingInfo(Path.of("t.jfr"), new Interval(T0, T0 + SPAN_NANOS), 1, Map.of(), Map.of(),
                 Set.of(), List.of()));
         return c.report();
+    }
+
+    /// On a whole read an operation that began before the recording is cut at its start, and the note says so.
+    @Test
+    void aWholeReadSaysWhatItCountsOfAnOperationThatBeganBefore() {
+        final IoCollector c = new IoCollector(Glob.any(), SiteKey.culpritMethod(), 0, Series.AUTO);
+        socket(c, IoReport.Kind.SOCKET_READ, new ThreadRef(1, "worker"), "peer", 1, T0 - 100 * MS, T0 + 20 * MS, 5,
+                stack("com.app.Net.read"));
+        final IoReport r = finish(c);
+        assertEquals("1 operation began before the recording; the time before its start is not counted, and its bytes"
+                + " whole", r.clippedNote());
     }
 
     /// The same span, as a window of a file that runs a minute further on each side.
@@ -194,7 +206,8 @@ class IoCollectorTest {
         assertEquals(20 * MS, peer.totalNanos());
         assertEquals(20 * MS, peer.maxNanos());
         assertEquals(5, peer.bytes());
-        assertTrue(r.clippedNote().startsWith("1 operation began before"), r.clippedNote());
+        assertEquals("1 operation began before the window or outlived it; only the part inside the window is counted,"
+                + " and its bytes whole", r.clippedNote());
         // The timeline holds the same clipped part, so its buckets add up to the target's total.
         assertEquals(20 * MS, peer.timeline().sum());
 
@@ -446,8 +459,8 @@ class IoCollectorTest {
                 + "jdk.SocketRead#throttle=off,jdk.SocketWrite#throttle=off records every one."), r.noOperations());
         assertEquals("", r.sampledNote());
 
-        final IoReport read = new IoReport(r.info(), r.siteKey(), 0, 4, 0, r.totals(), List.of(), List.of(),
-                List.of());
+        final IoReport read = new IoReport(r.info(), r.siteKey(), 0, 4, 0, OutsideSpan.NONE, r.totals(), List.of(),
+                List.of(), List.of());
         assertTrue(read.noOperations().contains("4 events were read, and --thread and --min leave none"),
                 read.noOperations());
     }

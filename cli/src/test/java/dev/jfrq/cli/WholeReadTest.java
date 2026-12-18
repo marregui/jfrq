@@ -30,6 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.jfrq.core.io.IoReport;
 import dev.jfrq.core.jfr.Chunks;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.report.JsonParser;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -366,5 +367,149 @@ class WholeReadTest {
         assertEquals((long) waits.size(), doc.get("waits"), doc.toString());
         assertEquals(crossing(waits), doc.get("clippedWaits"), doc.toString());
         assertEquals(countedNanos(waits), doc.get("blockedNanos"), doc.toString());
+    }
+
+    /// The four reads of the outside-span tests: both bounds at the span's edges, one of them, none.
+    private static final List<List<String>> READS = List.of(
+            List.of("--from", "+0s", "--to", "-0s"),
+            List.of("--from", "+0s"),
+            List.of("--to", "-0s"),
+            List.of());
+
+    /// The events each command reports, by type.
+    private static List<RecordedEvent> reported(final String command) {
+        final List<RecordedEvent> out = new ArrayList<>();
+        final List<String> types = switch (command) {
+            case "io" -> IoReport.TYPES;
+            case "waits" -> List.of("jdk.ThreadPark", "jdk.JavaMonitorWait");
+            case "locks" -> List.of("jdk.JavaMonitorEnter", "jdk.ThreadPark");
+            default -> throw new IllegalArgumentException(command);
+        };
+        for (final String type : types) {
+            out.addAll(of(type));
+        }
+        return out;
+    }
+
+    /// What a whole read counts outside the span, as `[before, beforeNanos, after, afterNanos]`: an event wholly
+    /// before the start lies all of its time before it; one that crosses the start is cut there, so none of it does;
+    /// one that ends past the end extends its time past it, all of it when it starts there.
+    private static long[] expectedOutside(final List<RecordedEvent> list) {
+        final long[] out = new long[4];
+        for (final RecordedEvent e : list) {
+            final long to = nanos(e.getEndTime());
+            final long start = nanos(e.getStartTime());
+            final long from = to <= startNanos ? start : Math.max(start, startNanos);
+            if (from < startNanos) {
+                out[0]++;
+                out[1] += Math.min(to, startNanos) - from;
+            }
+            if (to > endNanos) {
+                out[2]++;
+                out[3] += to - Math.max(from, endNanos);
+            }
+        }
+        return out;
+    }
+
+    /// What the stalls a whole read reports hold outside the span, from the stalls themselves, as `expectedOutside`.
+    private static long[] stallsOutside(final Map<String, Object> doc) {
+        final Map<?, ?> window = (Map<?, ?>) doc.get("window");
+        final long start = (Long) window.get("startOffsetNanos");
+        final long end = (Long) window.get("endOffsetNanos");
+        final long[] out = new long[4];
+        for (final Map<?, ?> s : maps(doc.get("stalls"))) {
+            final long from = (Long) s.get("offsetNanos");
+            final long to = from + (Long) s.get("durationNanos");
+            if (from < start) {
+                out[0]++;
+                out[1] += Math.min(to, start) - from;
+            }
+            if (to > end) {
+                out[2]++;
+                out[3] += to - Math.max(from, end);
+            }
+        }
+        return out;
+    }
+
+    private static List<String> argv(final String command, final List<String> read, final boolean asJson) {
+        final List<String> argv = new ArrayList<>(List.of(command, recording.toString()));
+        if (command.equals("stalls")) {
+            argv.addAll(List.of("--thread", "edge-worker", "--gap", "1ms", "--bucket", "15ms", "--top", "1000"));
+        } else {
+            argv.addAll(List.of("--thread", "edge-*"));
+        }
+        argv.addAll(read);
+        if (asJson) {
+            argv.add("--json");
+        }
+        return argv;
+    }
+
+    private static long[] outsideSpan(final Map<String, Object> doc) {
+        final Map<?, ?> o = (Map<?, ?>) doc.get("outsideSpan");
+        assertTrue(o != null, "no outsideSpan in " + doc);
+        return new long[] {(Long) o.get("beforeStart"), (Long) o.get("beforeStartNanos"), (Long) o.get("pastEnd"),
+                (Long) o.get("pastEndNanos")};
+    }
+
+    /// Each of `io`, `waits`, `locks` and `stalls` over the four reads: only the read with neither `--from` nor `--to`
+    /// counts events outside the span, says so in one note with their count and time at each edge, and puts the same
+    /// numbers in `outsideSpan` and the HTML page; a read with either bound, even one equal to the span, is a window,
+    /// cuts every event to it, prints no note and has zeros there. Every command reports some event past the end, and
+    /// all but `stalls` one before the start.
+    @Test
+    void theOutsideNoteIsOnlyOnTheWholeRead() throws IOException {
+        final Map<String, String> nouns = Map.of("io", "operation", "waits", "wait", "locks", "wait",
+                "stalls", "stall");
+        for (final String command : List.of("io", "waits", "locks", "stalls")) {
+            for (final List<String> read : READS) {
+                final String what = command + " " + read;
+                final Map<String, Object> doc = json(argv(command, read, true).toArray(String[]::new));
+                final MainTest.Run text = MainTest.run(argv(command, read, false).toArray(String[]::new));
+                assertEquals(0, text.status(), text.err());
+                final String flat = text.out().replaceAll("\\s+", " ");
+                final long[] got = outsideSpan(doc);
+                if (!read.isEmpty()) {
+                    assertEquals(List.of(0L, 0L, 0L, 0L), List.of(got[0], got[1], got[2], got[3]), what);
+                    assertTrue(!flat.contains("the file states; that time is counted"), what + ": " + text.out());
+                    continue;
+                }
+                final long[] want = command.equals("stalls") ? stallsOutside(doc) : expectedOutside(reported(command));
+                assertEquals(List.of(want[0], want[1], want[2], want[3]), List.of(got[0], got[1], got[2], got[3]),
+                        what);
+                assertTrue(want[2] >= 1 && (command.equals("stalls") || want[0] >= 1), what + ": " + doc);
+                final String note = new OutsideSpan(got[0], got[1], got[2], got[3]).note(nouns.get(command));
+                assertTrue(flat.contains(note), what + ": no '" + note + "' in\n" + text.out());
+                final Path html = dir.resolve(command + ".html");
+                final List<String> withHtml = argv(command, read, false);
+                withHtml.addAll(List.of("--html", html.toString()));
+                assertEquals(0, MainTest.run(withHtml.toArray(String[]::new)).status(), what);
+                assertTrue(Files.readString(html).replaceAll("\\s+", " ").contains(note), what + ": no note in HTML");
+            }
+        }
+    }
+
+    /// `--from +0s --to -0s` resolves to the span the headers state, and is still a window: `waits` leaves out the
+    /// parks wholly outside it and cuts the one across the end at the end, where the whole read counts them.
+    @Test
+    void aWindowAsLongAsTheSpanClipsAtBothEdges() {
+        final List<RecordedEvent> parks = of("jdk.ThreadPark");
+        long inside = 0;
+        long insideNanos = 0;
+        for (final RecordedEvent e : parks) {
+            final long from = Math.max(nanos(e.getStartTime()), startNanos);
+            final long to = Math.min(nanos(e.getEndTime()), endNanos);
+            if (to > from) {
+                inside++;
+                insideNanos += to - from;
+            }
+        }
+        assertTrue(inside < parks.size(), "every park lies inside the span");
+        final Map<String, Object> doc = json("waits", recording.toString(), "--thread", "edge-*", "--from", "+0s",
+                "--to", "-0s", "--json");
+        assertEquals(inside, doc.get("waits"), doc.toString());
+        assertEquals(insideNanos, doc.get("totalNanos"), doc.toString());
     }
 }

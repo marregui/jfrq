@@ -19,6 +19,7 @@ import java.util.function.Predicate;
 import dev.jfrq.core.coll.LongList;
 import dev.jfrq.core.coll.ObjList;
 import dev.jfrq.core.coll.ObjObjHashMap;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.jfr.ThreadFilter;
 import dev.jfrq.core.model.Interval;
@@ -164,6 +165,8 @@ public final class ContentionReport {
     private final int filteredOutCount;
     /** How many reported waits were cut down to the recording's span. */
     private final int clippedCount;
+    /** The reported waits a whole read counted with time outside the span the file states. */
+    private final OutsideSpan outside;
     /**
      * How many of the locks under {@link #workWaits} were set aside by their shape alone: no
      * listed park on them was recognised by a frame in the idle list.
@@ -342,6 +345,7 @@ public final class ContentionReport {
         long movedTotal = 0;
 
         int clipped = 0;
+        final OutsideSpan.Counter outsideSpan = new OutsideSpan.Counter(info);
         int filteredOut = 0;
         final Set<Wait.LockKey> byShape = new HashSet<>();
         final Set<Wait.LockKey> byName = new HashSet<>();
@@ -373,6 +377,7 @@ public final class ContentionReport {
                 if (inside.duration() < w.duration()) {
                     clipped++;
                 }
+                outsideSpan.add(inside.interval());
                 final Perch.Move move = movedOf.get(w.lock());
                 if (move != null) {
                     movedAcc.computeIfAbsent(move, _ -> new MovedAcc()).add(inside);
@@ -386,6 +391,7 @@ public final class ContentionReport {
         this.unfilteredCount = sorted.size();
         this.filteredOutCount = filteredOut;
         this.clippedCount = clipped;
+        this.outside = outsideSpan.done();
         this.perchCount = byShape.size();
         final List<MovedLock> movedLocks = new ArrayList<>(movedAcc.size());
         movedAcc.forEach((move, acc) -> movedLocks.add(new MovedLock(move.place().waiter(), acc.lockClass,
@@ -529,6 +535,11 @@ public final class ContentionReport {
      */
     public int clippedCount() {
         return clippedCount;
+    }
+
+    /** The reported waits a whole read counted with time outside the span the file states. */
+    public OutsideSpan outside() {
+        return outside;
     }
 
     public RecordingInfo info() {

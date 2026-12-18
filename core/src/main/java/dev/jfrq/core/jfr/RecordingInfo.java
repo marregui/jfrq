@@ -52,7 +52,9 @@ import dev.jfrq.core.util.TestOnly;
  *                    order and kept only where its value changed: a setting can change between chunks,
  *                    which {@code settings} (the last value) hides. Every read below answers from it, and
  *                    from {@code settings} for a setting it does not hold. A value of {@code null} marks
- *                    a setting unknown from then on: the chunks before the first that wrote it
+ *                    a setting unknown from then on, as in a run's chunks before the first that wrote it
+ * @param windowed    whether {@code --from} or {@code --to} was given: then {@code span} is a window, cut
+ *                    at both edges, even where its bounds resolve to the whole file
  */
 public record RecordingInfo(
         Path file,
@@ -63,7 +65,8 @@ public record RecordingInfo(
         Set<ThreadRef> threads,
         List<String> warnings,
         Interval fileSpan,
-        Map<String, List<Setting>> settingHistory) {
+        Map<String, List<Setting>> settingHistory,
+        boolean windowed) {
 
     /**
      * The copies iterate in a fixed order (see the parameters) and stay hashed for lookups:
@@ -113,12 +116,29 @@ public record RecordingInfo(
         this(file, span, chunks, eventCounts, settings, threads, warnings, span, Map.of());
     }
 
+    /** A recording read in a window wherever {@code span} is less than {@code fileSpan}. */
+    @TestOnly
+    public RecordingInfo(
+            final Path file,
+            final Interval span,
+            final int chunks,
+            final Map<String, Long> eventCounts,
+            final Map<String, Map<String, String>> settings,
+            final Set<ThreadRef> threads,
+            final List<String> warnings,
+            final Interval fileSpan,
+            final Map<String, List<Setting>> settingHistory
+    ) {
+        this(file, span, chunks, eventCounts, settings, threads, warnings, fileSpan, settingHistory,
+                !span.equals(fileSpan));
+    }
+
     /**
-     * Whether {@code --from}/{@code --to} chose a part of the file: {@link #span} is then less
-     * than {@link #fileSpan}.
+     * Whether {@code --from} or {@code --to} was given, whatever the bounds resolve to: a window
+     * equal to {@link #fileSpan} is still a window, cut at both edges.
      */
     public boolean isWindowed() {
-        return !span.equals(fileSpan);
+        return windowed;
     }
 
     /**
@@ -156,6 +176,11 @@ public record RecordingInfo(
     /** What the events {@link #clip} cut did, in the words the notes print: a window cuts at both edges. */
     public String clippedWhat() {
         return isWindowed() ? "began before the window or outlived it" : "began before the recording";
+    }
+
+    /** What the answer counts of the events {@link #clip} cut, in the words the notes print after {@link #clippedWhat}. */
+    public String clippedRule() {
+        return isWindowed() ? "only the part inside the window is counted" : "the time before its start is not counted";
     }
 
     private static <V> Map<String, V> sorted(final Map<String, V> map) {

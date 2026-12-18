@@ -171,8 +171,8 @@ class WaitCollectorTest {
         final WaitReport whole = reports[1];
         assertEquals(5, whole.waits());
         assertEquals(1, whole.clipped());
-        assertTrue(whole.clippedNote().startsWith("1 wait began before the recording; only the part inside the "
-                + "recording is counted"), whole.clippedNote());
+        assertTrue(whole.clippedNote().startsWith("1 wait began before the recording; the time before its start is "
+                + "not counted"), whole.clippedNote());
         assertEquals((10 + 55 + 20 + 40 + 5) * MS, whole.totalNanos());
         assertEquals(55 * MS, monitor(whole, "java.lang.Object").maxNanos());
         assertEquals(125 * MS, monitor(whole, "java.lang.Object").totalNanos());

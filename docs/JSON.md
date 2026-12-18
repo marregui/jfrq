@@ -54,6 +54,21 @@ the text report.
 
 A report includes change fields when a setting takes more than one applicable value in the window. An entry has a raw JFR `value` string or `null` and an `atOffsetNanos` measured from the start of the file. A `null` value marks the setting as unknown from that point. On joined recordings, one JVM run’s setting does not stand in for another run that did not record it. The starting entry is placed at the start of the window or where the event was first enabled, whichever is later. Period, threshold and throttle histories only include values in force while the event was enabled. A change at the exclusive end is outside the window. The grouped change fields are JSON objects keyed by event type, each holding an array of entries. Info groups its entries by event row and adds the `setting` name to each entry.
 
+## Outside the header span
+
+Waits, locks, I/O and stalls include an `outsideSpan` object.
+
+| Field | Meaning |
+|---|---|
+| `beforeStart` | Number of counted intervals with time before the header start. |
+| `beforeStartNanos` | Counted time before the header start, in nanoseconds. |
+| `pastEnd` | Number of counted intervals with time past the header end. |
+| `pastEndNanos` | Counted time past the header end, in nanoseconds. |
+
+All four fields are zero for an explicit window or a whole read without counted
+time outside the header span. See [Recording windows](USAGE.md#recording-windows)
+for which durations are counted. The `recording` and `window` objects keep their original bounds.
+
 ## Bucketed series
 
 A ranked row can include a `series` object for its [time buckets](USAGE.md#time-buckets).

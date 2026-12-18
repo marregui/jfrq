@@ -23,6 +23,7 @@ import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.hot.HotReport;
 import dev.jfrq.core.io.IoReport;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.locks.Wait;
@@ -84,6 +85,7 @@ public final class Html {
         if (headline != null) {
             p.kv("Unseen", report.unseen().isEmpty() ? headline : headline + " (why: the last section)");
         }
+        outsideKv(p, report.outside(), "stall");
         p.warnings(report.warnings());
         p.kv("Evidence", "event: exact to the event's timestamps; samples: as good as the sampling density; "
                 + "silence: an absence of samples explained by what covered it");
@@ -254,8 +256,9 @@ public final class Html {
                 + (report.waits().size() == 1 ? " wait" : " waits"));
         if (report.clippedCount() > 0) {
             p.kv("Clipped", report.clippedCount() + (report.clippedCount() == 1 ? " wait " : " waits ")
-                    + report.info().clippedWhat() + ", and count only for the part inside " + report.info().spanName());
+                    + report.info().clippedWhat() + "; " + report.info().clippedRule());
         }
+        outsideKv(p, report.outside(), "wait");
         if (!report.moved().isEmpty()) {
             p.kv("Moved by the collector", Durations.format(report.movedNanos()) + " of it on locks the collector "
                     + "probably moved from under " + report.moved().size()
@@ -566,6 +569,7 @@ public final class Html {
         if (r.clipped() > 0) {
             p.kv("Note", r.clippedNote());
         }
+        outsideKv(p, r.outside(), "wait");
         p.kv("Sites", Listing.sites(r.siteKey()));
         p.h2("By class waited on");
         p.tableStart("Event", "Class", "Total", "Waits", "Max", "Site", "Site total", "Site waits", "Below");
@@ -619,7 +623,8 @@ public final class Html {
         }
         p.kv("Recorded", r.totalsLine());
         p.kv("Note", r.recordedNote() + (r.sampledNote().isEmpty() ? "" : ". " + r.sampledNote())
-                + (r.clipped() > 0 ? ". " + r.clippedNote() : ""));
+                + (r.clipped() > 0 ? ". " + r.clippedNote() : "")
+                + (r.outside().isEmpty() ? "" : ". " + r.outside().note("operation")));
         p.kv("Sites", "a site is " + r.siteKey());
         p.h2("By target");
         p.tableStart("Kind", "Target", "Total", "Ops", "Bytes", "Longest", "Threads", "Site", "Site total",
@@ -1085,6 +1090,13 @@ public final class Html {
         final String settings = RecordingSummary.settings(info, types);
         if (!settings.isEmpty()) {
             p.kv(label, settings);
+        }
+    }
+
+    /** The note on what a whole read counted outside the span, {@code noun} naming one event; left out when none. */
+    private static void outsideKv(final Page p, final OutsideSpan outside, final String noun) {
+        if (!outside.isEmpty()) {
+            p.kv("Note", outside.note(noun));
         }
     }
 

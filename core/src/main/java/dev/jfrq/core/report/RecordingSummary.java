@@ -76,8 +76,11 @@ public final class RecordingSummary {
     /**
      * The setting in force for each of {@code types} that has one, as
      * {@code ExecutionSample 10.0 ms, NativeMethodSample 10.0 ms}: its threshold, else its
-     * period, else its throttle. Empty when none of them has any, and when the recording
-     * holds no settings at all ({@link RecordingInfo#hasSettings()} tells the two apart).
+     * period, else its throttle. A type the settings say was disabled in all of the span is
+     * {@code off}; one turned on or off inside it has where each state starts after its value,
+     * {@code ExecutionSample 10.0 ms (on from +0.000s, off from +5.000s)}. Empty when none of
+     * them has any, and when the recording holds no settings at all
+     * ({@link RecordingInfo#hasSettings()} tells the two apart).
      */
     public static String settings(final RecordingInfo info, final String... types) {
         return list(info, false, types);
@@ -96,14 +99,28 @@ public final class RecordingSummary {
         final StringBuilder sb = new StringBuilder();
         for (final String t : types) {
             final String value;
+            final List<RecordingInfo.Setting> enabled = info.settingOver(t, "enabled");
             if (throttles) {
                 value = info.isThrottledAnywhere(t) ? settingCell(info, t, "throttle") : "";
-            } else if (info.threshold(t).isPresent() || isChanged(info, t, "threshold")) {
-                value = settingCell(info, t, "threshold");
-            } else if (info.period(t).isPresent() || isChanged(info, t, "period")) {
-                value = settingCell(info, t, "period");
+            } else if (!enabled.isEmpty() && !info.isEnabledAnywhere(t)) {
+                // The settings say the type was disabled: that is an answer, unlike a type with none.
+                value = "off";
             } else {
-                value = info.setting(t, "throttle").orElse("");
+                final String inForce;
+                if (info.threshold(t).isPresent() || isChanged(info, t, "threshold")) {
+                    inForce = settingCell(info, t, "threshold");
+                } else if (info.period(t).isPresent() || isChanged(info, t, "period")) {
+                    inForce = settingCell(info, t, "period");
+                } else {
+                    // A throttle of "off" lets every event through: said as such, it would read as a disabled type.
+                    inForce = info.setting(t, "throttle").map(v -> v.equals("off") ? "no limit" : v).orElse("");
+                }
+                if (enabled.size() > 1) {
+                    final String onOff = info.inWords(enabled, v -> Boolean.parseBoolean(v) ? "on" : "off");
+                    value = inForce.isEmpty() ? onOff : inForce + " (" + onOff + ")";
+                } else {
+                    value = inForce;
+                }
             }
             if (value.isEmpty()) {
                 continue;
