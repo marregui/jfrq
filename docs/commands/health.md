@@ -20,16 +20,16 @@ Read the time span and findings first. In the GC section, compare pause time and
 
 | Option | What it does |
 |---|---|
-| `--app PREFIX` | name a throwable's site by the innermost frame under one of these comma-separated class or package prefixes below the throwable's own construction, instead of the first frame there outside the JDK; a constructor of the application's own exception class is construction, never the site; a humongous allocation's site and a creating path's first frame too |
-| `--throwable GLOB` | list the code paths that created throwables of these classes, by JVM name or as printed (e.g. 'java.io.*', '*TimeoutException'), below their construction as by site, the most frequent first, each as a short stack; one recording only |
-| `--sites N` | humongous allocation sites, and creating paths per --throwable class, listed (default 4); the rest are summed on one line. --top still cuts every table, the classes with creating paths included; one recording only |
-| `--lines` | name a throwable's site with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number keeps its plain name; in humongous sites and creating paths too |
+| `--app PREFIX` | Choose the innermost method under one of these comma-separated package or class prefixes outside the exception or error's construction, including its own constructors. The default uses the first non-JDK frame there. The same prefixes name humongous allocation sites and the first frame of each creation path. |
+| `--throwable GLOB` | Show the most frequent call paths that created exceptions or errors of matching classes, for example '*TimeoutException'. Match JVM names or the names in the report. Each short stack begins outside the throwable's construction, as for sites. Use with one recording. |
+| `--sites N` | Show N humongous allocation sites and N creation paths per --throwable class (default 4). Combine remaining rows in one line. --top still limits every table, including the classes with creation paths. Use with one recording. |
+| `--lines` | Show source line numbers where JFR recorded them, for example 'com.example.Handler.run:123'. Frames without a recorded line keep their plain names. This applies to throwable sites, humongous allocation sites and creation paths. |
 | `--top N` | Limit ranked tables to N rows (default 15). A shortened table shows how many rows it had before the limit. |
 | `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. Either --from or --to makes the read a window, even one as long as the recording: a duration event contributes only its time inside it. |
-| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from, and a window as it says |
-| `--html FILE` | also write a self-contained HTML report (never over a recording read) |
+| `--to TIME` | End the window just before TIME. Use the same time formats as --from. |
+| `--html FILE` | Also save a self-contained HTML report to FILE. Choose an output file separate from the input recordings. |
 | `--json` | Print JSON instead of text. The schema field is 2. Field names carry units and timestamps use UTC (docs/JSON.md). |
-| `--timing` | print how long reading and analysing took, to stderr |
+| `--timing` | Print reading and analysis times to standard error. |
 | `--help` | Show help and exit. Short form: -h. |
 | `--version` | print the version and exit |
 

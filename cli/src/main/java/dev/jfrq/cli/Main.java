@@ -266,6 +266,10 @@ public final class Main {
             }
             final String command = argv[0];
             final String[] rest = Arrays.copyOfRange(argv, 1, argv.length);
+            if (command.startsWith("--")) {
+                throw new Args.UsageException("Give a command before " + command
+                        + ". For example, run 'jfrq info FILE --json'.");
+            }
             final Args args = parse(command, rest);
             if (args.flag("help")) {
                 out.print(Options.usage(Options.command(command).orElseThrow(), VERSION));
@@ -320,7 +324,7 @@ public final class Main {
     /** {@code jfrq help [command]}: the whole help, or one command's. */
     private int help(final String[] argv) {
         if (argv.length > 2) {
-            throw new Args.UsageException("help takes one command at most");
+            throw new Args.UsageException("Choose one command, for example 'jfrq help hot'.");
         }
         if (argv.length == 1 || argv[1].equals("--help") || argv[1].equals("-h")) {
             out.print(Options.usage(VERSION));
@@ -503,7 +507,9 @@ public final class Main {
             // The comparison table has one row per recording and no place for sites or paths.
             for (final String option : List.of("throwable", "sites")) {
                 if (args.option(option).isPresent()) {
-                    throw new Args.UsageException("--" + option + " applies to one recording, not a comparison");
+                    throw new Args.UsageException("Use --" + option + " with one recording. "
+                            + "Remove the other file arguments to "
+                            + ("sites".equals(option) ? "see sites." : "see creation paths."));
                 }
             }
         }
@@ -694,7 +700,7 @@ public final class Main {
         try {
             return IdleMatcher.workWaits(spec);
         } catch (final IllegalArgumentException e) {
-            throw new Args.UsageException("--idle: " + e.getMessage());
+            throw new Args.UsageException("--idle has an invalid regular expression: " + e.getMessage());
         }
     }
 
@@ -714,7 +720,7 @@ public final class Main {
         try {
             idle = none ? IdleMatcher.none() : idleOption.map(IdleMatcher::of).orElse(IdleMatcher.defaults());
         } catch (final IllegalArgumentException e) {
-            throw new Args.UsageException("--idle: " + e.getMessage());
+            throw new Args.UsageException("--idle has an invalid regular expression: " + e.getMessage());
         }
         return new Stalls(recording, top, threads, gap, idle,
                 none ? IdleMatcher.none() : IdleMatcher.forWorkWaits(idle), siteKey(args), bucket(args),
@@ -874,10 +880,10 @@ public final class Main {
         // The newest chunk is the one the JVM was writing when it stopped: unfinished, and no reader,
         // the JDK's included, can read it; the ones before it are complete.
         final int n = chunks(jvm);
-        return "; if it is the repository of a JVM that ended without writing its recording (killed, crashed), its "
-                + "newest chunk is the one it was writing and cannot be read" + (n == 1 ? ", and it holds no other"
-                : ": join the " + n + " chunks with jfr assemble " + jvm + " out.jfr, and jfrq names the size to cut "
-                + "out.jfr to so that it holds only the finished ones") + more;
+        return ". If this is a stopped JVM's recording repository, its final chunk is unfinished."
+                + (n == 1 ? " The directory holds no other chunk."
+                : " Join the " + n + " chunks with jfr assemble " + jvm + " out.jfr. jfrq reports "
+                        + "the size to cut out.jfr to for reading only the finished chunks.") + more;
     }
 
     /** How many chunks a directory holds, by their names: a JFR repository holds the chunks of one recording. */

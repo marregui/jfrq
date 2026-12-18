@@ -91,7 +91,7 @@ public final class Args {
                 }
                 a.put(name, value);
             } else if (notes.containsKey(name)) {
-                throw new UsageException("--" + name + " is now " + notes.get(name));
+                throw new UsageException("Use " + notes.get(name) + " in place of --" + name + ".");
             } else if (elsewhere.contains(name)) {
                 throw new UsageException(command + " does not accept --" + name + ".");
             } else {
@@ -112,7 +112,7 @@ public final class Args {
     /** {@code --name <problem>}, with the option's note when a release changed what its value means. */
     private UsageException valueError(final String name, final String problem) {
         final String note = notes.get(name);
-        return new UsageException("--" + name + " " + problem + (note == null ? "" : "; " + note));
+        return new UsageException("--" + name + " " + problem + (note == null ? "" : ". " + note));
     }
 
     private void put(final String name, final String value) {
@@ -203,11 +203,11 @@ public final class Args {
         final String v = options.getOrDefault(name, fallback);
         if (!v.equals(v.strip())) {
             // The parser would forgive the space and read the rest; a quoted "50 " is a slip, not a value.
-            throw new UsageException("--" + name + " has spaces around it: '" + v + "'");
+            throw new UsageException("Remove spaces around --" + name + " [value=" + v + "]");
         }
         if (Character.isDigit(v.charAt(v.length() - 1)) && !v.equals("0")) {
             // A bare number would be nanoseconds, which nobody means on a command line.
-            throw new UsageException("--" + name + " needs a unit: " + v + "ms, " + v + "s ...");
+            throw new UsageException("--" + name + " needs a unit. For example, use " + v + "ms or " + v + "s.");
         }
         try {
             final long nanos = Durations.parseNanos(v);

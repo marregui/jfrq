@@ -88,7 +88,7 @@ class OptionsTest {
             case "PREFIX" -> "dev.jfrq";
             case "REGEX" -> "none";
             case "FILE" -> dir.resolve("out.html").toString();
-            case "F" -> baseline.toString();
+            case "RECORDING" -> baseline.toString();
             default -> throw new IllegalArgumentException(o.valueOrNull());
         };
     }
@@ -150,7 +150,8 @@ class OptionsTest {
                 final MainTest.Run r = MainTest.run(q.toArray(new String[0]));
                 assertEquals(2, r.status(), q.toString());
                 final boolean takesClass = c.valued().contains(Options.CLASS.name());
-                assertEquals(takesClass, r.err().contains("--" + moved.getKey() + " is now " + moved.getValue()),
+                assertEquals(takesClass,
+                        r.err().contains("Use " + moved.getValue() + " in place of --" + moved.getKey() + "."),
                         r.err());
                 assertEquals(!takesClass, r.err().startsWith("jfrq: unknown option --" + moved.getKey()), r.err());
             }
@@ -169,7 +170,7 @@ class OptionsTest {
     }
 
     /// `jfrq <command> --help` and `jfrq help <command>` print the same text, listing that command's
-    /// options and the common ones and no other; the whole help lists every option.
+    /// options and the common ones and no other; the overview lists the common options.
     @Test
     void eachCommandsHelpListsExactlyItsOptions() {
         for (final Options.Command c : Options.COMMANDS) {
@@ -183,10 +184,11 @@ class OptionsTest {
             assertEquals(Options.usage(c, Main.VERSION), viaFlag.out());
             assertEquals(viaFlag.out(), MainTest.run("help", c.name()).out());
         }
-        final Set<String> all = optionLines(Options.usage("test"));
-        for (final Options.Option o : everyOption()) {
-            assertTrue(all.contains("--" + o.name()), o.name());
+        final Set<String> common = new LinkedHashSet<>();
+        for (final Options.Use u : Options.COMMON) {
+            common.add("--" + u.option().name());
         }
+        assertEquals(common, optionLines(Options.usage("test")));
         // help of help is the whole help, as every other form of it.
         assertEquals(Options.usage(Main.VERSION), MainTest.run("help", "--help").out());
         assertEquals(0, MainTest.run("help", "-h").status());
@@ -200,8 +202,8 @@ class OptionsTest {
             }
         }
         // The margin a timed wait is held to is stated once, in the stalls help alone.
-        final String margin = "% short of that timeout (the --json field timerMargin).";
-        assertTrue(oneLine(Options.usage(Options.STALLS, Main.VERSION)).contains("1 " + margin),
+        final String margin = "% short counts as reaching the timeout.";
+        assertTrue(oneLine(Options.usage(Options.STALLS, Main.VERSION)).contains("1" + margin),
                 Options.usage(Options.STALLS, Main.VERSION));
         assertFalse(oneLine(Options.usage(Main.VERSION)).contains(margin), Options.usage(Main.VERSION));
         for (final Options.Command c : Options.COMMANDS) {

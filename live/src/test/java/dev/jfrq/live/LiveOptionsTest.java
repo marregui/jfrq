@@ -247,7 +247,8 @@ class LiveOptionsTest {
                 watch);
     }
 
-    /// An option given twice is a usage error, except `--ask`, which repeats; every help screen says both.
+    /// An option given twice is a usage error, except `--ask`, which the overview
+    /// and watch help say can repeat.
     @Test
     void onlyAskIsTakenTwice() {
         final List<String[]> asks = new ArrayList<>();
@@ -258,10 +259,14 @@ class LiveOptionsTest {
         assertEquals(2, twice.status(), twice.err());
         assertTrue(twice.err().startsWith("jfrq-live: --every given twice\n"), twice.err());
         assertEquals("", twice.out());
-        final String said = "as is one given twice (but --ask, which repeats)";
-        assertTrue(LiveOptions.usage(Main.VERSION).replaceAll("\\s+", " ").contains(said));
+        final String once = "Give each option once.";
+        final String repeats = "Repeat --ask to run more than one question per window.";
+        final String overview = LiveOptions.usage(Main.VERSION);
+        assertTrue(overview.contains(once) && overview.contains(repeats));
         for (final LiveOptions.Command c : LiveOptions.COMMANDS) {
-            assertTrue(LiveOptions.usage(c, Main.VERSION).replaceAll("\\s+", " ").contains(said), c.name());
+            final String help = LiveOptions.usage(c, Main.VERSION);
+            assertTrue(help.contains(once), c.name());
+            assertEquals(c == LiveOptions.WATCH, help.contains(repeats), c.name());
         }
     }
 
