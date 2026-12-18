@@ -22,19 +22,19 @@ Start with the locks ranked by total wait time. A lock's sites show where waiter
 |---|---|
 | `--min D` | Keep waits of at least D (default 0, e.g. 10ms). With a window, compare only the time inside it. A duration crossing the recording's start counts from the start. Time past the recording's end still counts. |
 | `--thread GLOB` | only waits by threads matching GLOB (e.g. 'event-loop-*,worker-?') |
-| `--idle REGEX` | comma-separated regexes naming the frame of a pool waiting for work; those parks are reported apart from contention, as is any lock one thread sits on for most of the recording with nobody holding it. 'none' reports every park as contention (default: the JDK pools, Netty, logback) |
+| `--idle REGEX` | Name methods that wait for work with comma-separated regular expressions. The report separates parks under those methods and repeated parks on an unheld lock where one thread spends most of the window. By default the patterns cover JDK pools, Netty and logback. Use 'none' to include both groups with contention. |
 | `--class GLOB` | Filter by class, for example '*Registry', or copy a lock's printed CLASS@ADDRESS to select that instance. |
 | `--by-site` | Group lock instances by the recorded waiter stack. --app and --lines leave this grouping unchanged. |
-| `--bucket D\|auto` | the timeline's resolution (default auto: the window over 24, rounded up to the next of 1s 2s 5s 10s 30s 1m 2m 5m 10m 30m 1h, at most 1h). Buckets start at the window's start (--from, else the recording's), the last one cut short by its end and marked so; a width that would make more than 1,000 buckets is widened to the smallest multiple of it that does not, and the report says the width it used. An event that spans buckets counts in each for its part; each lock's contended wait per bucket, after --min, --class and the --idle split |
-| `--app PREFIX` | name each site by the innermost frame under one of these comma-separated class or package prefixes, e.g. 'com.example,org.example', instead of the innermost frame outside the JDK; a prefix ends at a '.' or '$', so 'io.nett' is not 'io.netty' and 'com.x.Handler' covers 'com.x.Handler$Inner', in the sites each lock was waited for from. Where the holder held it from is not listed: JFR records no holder stack |
+| `--bucket D\|auto` | Group the window into intervals of D, for example 10s. The default auto divides the window length by 24 and rounds up to a standard width: 1s 2s 5s 10s 30s 1m 2m 5m 10m 30m 1h, capped at 1h. The intervals start at the window's start, and the report marks a shorter final interval. If the width makes more than 1,000 intervals, the report uses its smallest multiple that fits and shows the width used. A duration contributes its overlap to each interval. Show each lock's contended wait time after --min, --class and the --idle split. |
+| `--app PREFIX` | Choose the innermost method in one of these comma-separated packages or classes, for example 'com.example,org.example'. A prefix matches a whole package or class name and its subpackages or nested classes. By default, use the innermost method outside the JDK. JFR supplies the waiter's stack for each site. |
 | `--sites N` | Show N waiter sites per lock in text and HTML (default 4). Combine remaining sites in one row. JSON limits sites with --top, which also ranks the locks. |
-| `--lines` | name each frame a site is named by with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name, in the sites each lock was waited for from |
+| `--lines` | Show source line numbers where JFR recorded them, for example 'com.example.Handler.run:123'. Frames without a recorded line keep their plain names. This applies to waiter sites. |
 | `--top N` | Limit ranked tables to N rows (default 15). A shortened table shows how many rows it had before the limit. |
 | `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. Either --from or --to makes the read a window, even one as long as the recording: a duration event contributes only its time inside it. |
-| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from, and a window as it says |
-| `--html FILE` | also write a self-contained HTML report (never over a recording read) |
+| `--to TIME` | End the window just before TIME. Use the same time formats as --from. |
+| `--html FILE` | Also save a self-contained HTML report to FILE. Choose an output file separate from the input recordings. |
 | `--json` | Print JSON instead of text. The schema field is 2. Field names carry units and timestamps use UTC (docs/JSON.md). |
-| `--timing` | print how long reading and analysing took, to stderr |
+| `--timing` | Print reading and analysis times to standard error. |
 | `--help` | Show help and exit. Short form: -h. |
 | `--version` | print the version and exit |
 

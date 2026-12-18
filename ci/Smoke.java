@@ -127,13 +127,14 @@ public final class Smoke {
             expect(run(JFRQ, "info", "--top", "3", a.toString()), 0);
             final Run monitor = run(JFRQ, "waits", a.toString(), "--monitor", "*");
             expect(monitor, 2);
-            check(monitor.err().contains("--monitor is now --class"), "waits --monitor names --class");
+            check(monitor.err().contains("Use --class GLOB in place of --monitor"), "waits --monitor names --class");
             final Run lock = run(JFRQ, "locks", a.toString(), "--lock", "*");
             expect(lock, 2);
-            check(lock.err().contains("--lock is now --class"), "locks --lock names --class");
+            check(lock.err().contains("Use --class GLOB in place of --lock"), "locks --lock names --class");
             final Run sites = run(JFRQ, "alloc", a.toString(), "--sites");
             expect(sites, 2);
-            check(sites.err().contains("--sites takes the number of sites"), "alloc --sites without a number says why");
+            check(sites.err().contains("Give a site limit, for example --sites 4"),
+                    "alloc --sites without a number says why");
             final Run help = run(JFRQ, "help", "locks");
             expect(help, 0);
             check(help.out().contains("--class GLOB") && !help.out().contains("--gap"), "help locks is locks' alone");

@@ -290,6 +290,12 @@ class MainTest {
     void helpAndVersion() {
         assertEquals(0, run().status());
         assertTrue(run().out().contains("usage: jfrq"));
+        // A first argument that starts with "--" asks for a command, except these.
+        for (final String top : new String[] {"--help", "-h", "help", "--version"}) {
+            final Run r = run(top);
+            assertEquals(0, r.status(), top + ": " + r.err());
+            assertTrue(r.out().startsWith("jfrq " + Main.VERSION), top + ": " + r.out());
+        }
         assertTrue(run("--help").out().contains("stalls"));
         assertTrue(run("-h").out().contains("locks"));
         assertTrue(run("help").out().contains("alloc"));
@@ -345,7 +351,7 @@ class MainTest {
         for (final String[] option : List.of(new String[] {"--throwable", "java.*"}, new String[] {"--sites", "2"})) {
             final Run compared = run("health", recording.toString(), other.toString(), option[0], option[1]);
             assertEquals(2, compared.status(), compared.err());
-            assertTrue(compared.err().contains(option[0] + " applies to one recording, not a comparison"),
+            assertTrue(compared.err().contains("Use " + option[0] + " with one recording."),
                     compared.err());
         }
         final Run paths = run("health", recording.toString(), "--throwable", "java.*", "--sites", "2");
@@ -391,7 +397,7 @@ class MainTest {
         // A quoted "50 " is a slip, not 50 of anything.
         final Run spaced = run("stalls", recording.toString(), "--thread", "x", "--gap", "50ms ");
         assertEquals(2, spaced.status());
-        assertTrue(spaced.err().contains("spaces around it"), spaced.err());
+        assertTrue(spaced.err().contains("Remove spaces around --gap [value=50ms ]"), spaced.err());
         // A single-dash token is a mistyped option, not a recording that does not exist.
         final Run dash = run("info", "-x", recording.toString());
         assertEquals(2, dash.status());
@@ -703,7 +709,7 @@ class MainTest {
         // 0.2.1's flag spelling is refused with what the option now takes.
         final Run flag = run("alloc", recording.toString(), "--sites");
         assertEquals(2, flag.status());
-        assertTrue(flag.err().contains("--sites needs a value; since jfrq 0.3 --sites takes the number of sites"),
+        assertTrue(flag.err().contains("--sites needs a value. Give a site limit"),
                 flag.err());
 
         // --app attributes each stack to the test's own frames instead of to the JDK method
@@ -967,8 +973,9 @@ class MainTest {
         assertEquals(2, run("waits", recording.toString(), "--class", "--json").status());
         final Run moved = run("waits", recording.toString(), "--monitor", "*Flusher");
         assertEquals(2, moved.status());
-        assertTrue(moved.err().contains("--monitor is now --class GLOB"), moved.err());
-        assertTrue(run("locks", recording.toString(), "--lock", "x").err().contains("--lock is now --class GLOB"));
+        assertTrue(moved.err().contains("Use --class GLOB in place of --monitor."), moved.err());
+        assertTrue(run("locks", recording.toString(), "--lock", "x").err()
+                .contains("Use --class GLOB in place of --lock."));
         assertEquals(2, run("waits", recording.toString(), "--sites", "0").status());
         assertEquals(0, run("waits", recording.toString(), "--bucket", "1s").status());
     }
@@ -1530,11 +1537,10 @@ class MainTest {
         final Run r = run("health", repository.toString());
         assertEquals(2, r.status());
         // One chunk: the one the JVM was writing, which nothing can read.
-        assertTrue(r.err().contains("its newest chunk is the one it was writing and cannot be read, and it holds no "
-                + "other"), r.err());
+        assertTrue(r.err().contains("its final chunk is unfinished. The directory holds no other chunk."), r.err());
         Files.copy(recording, repository.resolve("2026_10_01_12_05_00.jfr"));
         final Run two = run("health", repository.toString());
-        assertTrue(two.err().contains("join the 2 chunks with jfr assemble " + repository + " out.jfr"), two.err());
+        assertTrue(two.err().contains("Join the 2 chunks with jfr assemble " + repository + " out.jfr"), two.err());
         // The repository a recording was told to use holds one such directory per JVM.
         final Path configured = Files.createDirectories(dir.resolve("repo"));
         final Path older = Files.createDirectories(configured.resolve("2026_10_01_11_00_00_4241"));
@@ -1543,7 +1549,8 @@ class MainTest {
         Files.copy(recording, configured.resolve("2026_10_01_12_00_00_4242").resolve("2026_10_01_12_00_00.jfr"));
         final Run nested = run("info", configured.toString());
         assertEquals(2, nested.status());
-        assertTrue(nested.err().contains("and it holds no other (it holds 2 JVMs' directories; that is the last by "
+        assertTrue(nested.err().contains("The directory holds no other chunk. "
+                + "(it holds 2 JVMs' directories; that is the last by "
                 + "name)"), nested.err());
         Files.copy(recording, older.resolve("2026_10_01_11_05_00.jfr"));
         final Run olderOne = run("info", older.toString());
