@@ -4,7 +4,9 @@
 package dev.jfrq.core.jfr;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,10 +14,12 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import javax.management.ObjectName;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordedEvent;
 
@@ -392,6 +396,124 @@ class ChunksTest {
         }
         assertTrue(copy, "no flushed header copy in the cut chunk");
         return cut;
+    }
+
+    /// A first chunk cut anywhere around its middle, with the rest of its recording joined behind it, is damage at
+    /// byte 0 and never a chunk, and every whole chunk after it is still found where it now sits. Where the cut chunk's
+    /// header says its last constant pool is, the joined chunk's event bytes sit, and at about one cut in a hundred
+    /// they read as a pool event: only the chain of pools behind it tells the two apart.
+    @Test
+    void aFirstChunkCutAnywhereAroundItsMiddleIsNeverIntact() throws Exception {
+        final Path file = multiChunk(false, 0);
+        final byte[] whole = Files.readAllBytes(file);
+        final List<Chunks.Header> headers = Chunks.scan(file).headers();
+        assertTrue(headers.size() >= 3, headers.toString());
+        final Chunks.Header first = headers.getFirst();
+        final long second = headers.get(1).offset();
+        final byte[] rest = Arrays.copyOfRange(whole, (int) second, whole.length);
+        final Path cut = dir.resolve("cut-first.jfr");
+        final int middle = (int) (first.size() / 2);
+        final List<Integer> taken = new ArrayList<>();
+        int cuts = 0;
+        for (int at = middle - 1500; at <= middle + 1500; at++) {
+            cuts++;
+            try (final FileChannel ch = FileChannel.open(cut, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING)) {
+                ch.write(new ByteBuffer[] {ByteBuffer.wrap(whole, 0, at), ByteBuffer.wrap(rest)});
+            }
+            final Chunks chunks = Chunks.scan(cut);
+            if (chunks.damaged().isEmpty() || chunks.damaged().getFirst().offset() != 0) {
+                taken.add(at);
+                continue;
+            }
+            assertEquals(at, chunks.damaged().getFirst().length(), "cut at " + at);
+            assertEquals(headers.size() - 1, chunks.count(), "cut at " + at);
+            for (int i = 1; i < headers.size(); i++) {
+                final Chunks.Header h = headers.get(i);
+                assertEquals(new Chunks.Header(h.offset() - second + at, h.size(), h.startNanos(), h.durationNanos(),
+                        h.fileState()), chunks.headers().get(i - 1), "cut at " + at);
+            }
+        }
+        assertEquals(List.of(), taken, taken.size() + " of " + cuts + " cuts read as an intact first chunk");
+    }
+
+    /// Chunks flushed many times hold a chain of constant pools, one per flush, and every chunk is intact.
+    @Test
+    void chunksWithManyFlushesAreIntact() throws Exception {
+        final Path file = multiChunk(true, 200);
+        final byte[] whole = Files.readAllBytes(file);
+        final Chunks chunks = Chunks.scan(file);
+        assertFalse(chunks.isTruncated(), chunks.toString());
+        assertTrue(chunks.count() >= 5, chunks.toString());
+        long sum = 0;
+        int chained = 0;
+        for (final Chunks.Header h : chunks.headers()) {
+            assertEquals(sum, h.offset());
+            sum += h.size();
+            // A last pool whose delta is not 0 leads to an earlier one: the chain is longer than one pool.
+            final ByteBuffer pool = ByteBuffer.wrap(whole, (int) (h.offset()
+                    + ByteBuffer.wrap(whole).getLong((int) h.offset() + 16)), 45);
+            for (int i = 0; i < 4; i++) {
+                leb128(pool);
+            }
+            if (leb128(pool) != 0) {
+                chained++;
+            }
+        }
+        assertEquals(whole.length, sum);
+        assertTrue(chained >= 2, chained + " chunks hold more than one constant pool");
+    }
+
+    /// A recording to a file, ended twice by a second recording that starts and stops while it runs, with a sleep of
+    /// `sleepMillis` before each start and stop and before the end. With `flushOften`, the second recording asks for a
+    /// flush every 10 ms, which the recorder then does for every recording, so the chunks it spans are flushed many
+    /// times; the interval is a setting of the diagnostic command alone.
+    private Path multiChunk(final boolean flushOften, final long sleepMillis) throws Exception {
+        final Path file = Files.createTempFile(dir, "multi", ".jfr");
+        try (final Recording outer = new Recording()) {
+            outer.enable("jdk.ThreadSleep").withThreshold(Duration.ZERO);
+            outer.setDestination(file);
+            outer.start();
+            for (int i = 0; i < 2; i++) {
+                JfrFixtures.sleep(sleepMillis);
+                if (flushOften) {
+                    final String name = "name=chunks-flush-" + i;
+                    diagnosticCommand("jfrStart", name, "flush-interval=10ms");
+                    JfrFixtures.sleep(sleepMillis);
+                    diagnosticCommand("jfrStop", name);
+                } else {
+                    try (final Recording rotate = new Recording()) {
+                        rotate.start();
+                        rotate.stop();
+                    }
+                }
+            }
+            JfrFixtures.sleep(sleepMillis);
+            outer.stop();
+        }
+        return file;
+    }
+
+    /// Runs a diagnostic command of this JVM, as `jcmd` would.
+    private static void diagnosticCommand(final String operation, final String... arguments) throws Exception {
+        ManagementFactory.getPlatformMBeanServer().invoke(new ObjectName("com.sun.management:type=DiagnosticCommand"),
+                operation, new Object[] {arguments}, new String[] {String[].class.getName()});
+    }
+
+    /// JFR's compressed integer, as the chunk writes it: seven bits per byte, low first, all eight in a ninth.
+    private static long leb128(final ByteBuffer buf) {
+        long value = 0;
+        for (int i = 0; i < 9; i++) {
+            final int b = buf.get() & 0xff;
+            if (i == 8) {
+                return value | ((long) b << 56);
+            }
+            value |= (long) (b & 0x7f) << (7 * i);
+            if ((b & 0x80) == 0) {
+                break;
+            }
+        }
+        return value;
     }
 
     @Test
