@@ -103,7 +103,7 @@ class ArgsTest {
 
     @Test
     void slipsThatUsedToPassAreUsageErrors() {
-        assertEquals("--gap has spaces around it: '50ms '",
+        assertEquals("Remove spaces around --gap [value=50ms ]",
                 assertThrows(Args.UsageException.class, () -> parse("--gap", "50ms ").durationOption("gap", "1s", false))
                         .getMessage());
         assertThrows(Args.UsageException.class, () -> parse("--gap", " 50ms").durationOption("gap", "1s", false));

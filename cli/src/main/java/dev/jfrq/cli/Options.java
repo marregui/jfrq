@@ -31,31 +31,30 @@ public final class Options {
             + "starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as "
             + "2026-09-22T15:15:00Z. Either --from or --to makes the read a window, even one as long as the "
             + "recording: a duration event contributes only its time inside it.");
-    static final Option TO = new Option("to", "TIME", "answer for the recording up to TIME, not included; the same "
-            + "forms as --from, and a window as it says");
+    static final Option TO = new Option("to", "TIME", "End the window just before TIME. "
+            + "Use the same time formats as --from.");
     static final Option HTML = new Option("html", "FILE",
-            "also write a self-contained HTML report (never over a recording read)");
+            "Also save a self-contained HTML report to FILE. "
+            + "Choose an output file separate from the input recordings.");
     static final Option JSON = new Option("json", null, "Print JSON instead of text. The schema field is 2. "
             + "Field names carry units and timestamps use UTC (docs/JSON.md).");
-    static final Option TIMING = new Option("timing", null, "print how long reading and analysing took, to stderr");
+    static final Option TIMING = new Option("timing", null, "Print reading and analysis times to standard error.");
     public static final Option HELP = new Option("help", null, "Show help and exit. Short form: -h.");
     public static final Option VERSION = new Option("version", null, "print the version and exit");
     static final Option THREAD = new Option("thread", "GLOB", "only threads whose names match GLOB");
     static final Option CLASS = new Option("class", "GLOB", "only events on objects of these classes");
-    static final Option APP = new Option("app", "PREFIX", "name each site by the innermost frame under one of these "
-            + "comma-separated class or package prefixes, e.g. 'com.example,org.example', instead of the innermost "
-            + "frame outside the JDK; a prefix ends at a '.' or '$', so 'io.nett' is not 'io.netty' and "
-            + "'com.x.Handler' covers 'com.x.Handler$Inner'");
-    static final Option LINES = new Option("lines", null, "name each frame a site is named by with its line number, "
-            + "e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name");
+    static final Option APP = new Option("app", "PREFIX", "Choose the innermost method in one of these comma-separated "
+            + "packages or classes, for example 'com.example,org.example'. A prefix matches a whole package or class "
+            + "name and its subpackages or nested classes. By default, use the innermost method outside the JDK.");
+    static final Option LINES = new Option("lines", null, "Show source line numbers where JFR recorded them, for "
+            + "example 'com.example.Handler.run:123'. Frames without a recorded line keep their plain names.");
     static final Option SITES = new Option("sites", "N", "sites listed per row (default 4); the rest are summed on one "
             + "line");
-    static final Option BUCKET = new Option("bucket", "D|auto", "the timeline's resolution (default auto: the "
-            + "window over 24, rounded up to the next of 1s 2s 5s 10s 30s 1m 2m 5m 10m 30m 1h, at most 1h). Buckets "
-            + "start at the window's start (--from, else the recording's), the last one cut short by its end and "
-            + "marked so; a width that would make more than 1,000 buckets is widened to the smallest multiple of it "
-            + "that does not, and the report says the width it used. An event that spans buckets counts in each for "
-            + "its part");
+    static final Option BUCKET = new Option("bucket", "D|auto", "Group the window into intervals of D, for example "
+            + "10s. The default auto divides the window length by 24 and rounds up to a standard width: 1s 2s 5s 10s "
+            + "30s 1m 2m 5m 10m 30m 1h, capped at 1h. The intervals start at the window's start, and the report marks "
+            + "a shorter final interval. If the width makes more than 1,000 intervals, the report uses its smallest "
+            + "multiple that fits and shows the width used. A duration contributes its overlap to each interval.");
     static final Option MIN = new Option("min", "D", "Keep waits of at least D (default 0, e.g. 10ms). With a window, "
             + "compare only the time inside it. A duration crossing the recording's start counts from the start. "
             + "Time past the recording's end still counts.");
@@ -67,10 +66,11 @@ public final class Options {
             + "idle rule");
     static final Option BY_SITE = new Option("by-site", null, "Group lock instances by the recorded waiter "
             + "stack. --app and --lines leave this grouping unchanged.");
-    static final Option THROWABLE = new Option("throwable", "GLOB", "list the code paths that created throwables of "
-            + "these classes, by JVM name or as printed (e.g. 'java.io.*', '*TimeoutException')");
-    static final Option BASELINE = new Option("baseline", "F", "compare against recording F (rates, so lengths may "
-            + "differ)");
+    static final Option THROWABLE = new Option("throwable", "GLOB", "Show the most frequent call paths that created "
+            + "exceptions or errors of matching classes, for example '*TimeoutException'. Match JVM names or the names "
+            + "in the report.");
+    static final Option BASELINE = new Option("baseline", "RECORDING", "Compare allocation rates with that recording. "
+            + "The recordings can have different lengths.");
     static final Option NATIVE = new Option("native", null, "Count native-code stack samples instead of Java samples, "
             + "from jdk.NativeMethodSample. A sample can show a thread blocked in a native call. The innermost "
             + "method is the native method JFR observed.");
@@ -85,51 +85,52 @@ public final class Options {
 
     /** 0.2.1 spellings that 0.3 renamed: the usage error names the new one rather than "unknown option". */
     static final Map<String, String> MOVED = Map.of(
-            "monitor", "--class GLOB: jfrq 0.3 names the object filter --class on waits, locks and alloc",
-            "lock", "--class GLOB: jfrq 0.3 names the object filter --class on waits, locks and alloc");
+            "monitor", "--class GLOB",
+            "lock", "--class GLOB");
 
     static final Command INFO = new Command("info", "Show recording times, thread families, measured CPU use, event "
             + "counts and recording settings. A setting missing from its run is unknown. JSON uses null. --top "
             + "limits event types, thread families and the code that started threads.", List.of(
-            use(THREAD, "also say how the matching threads were started: how many, the most in 100 ms and in 1 s, "
-                    + "and the code that started them")));
+            use(THREAD, "For matching threads, show how many started, the busiest 100 ms and 1 s stretches, and "
+                    + "the code that started them. Show recorded native attaches separately.")));
 
     static final Command HOT = new Command("hot", "Count Java stack samples by thread family and method. Show the "
             + "most sampled call sites, innermost methods and when the samples occurred.", List.of(
-            use(APP, APP.meaning() + "; under each site, the outermost frame outside the JDK below it says what a "
-                    + "container dispatched to"),
+            use(APP, APP.meaning() + " Below each chosen site, show the outermost non-JDK method beneath it on "
+                    + "the sampled path."),
             use(BUCKET),
             use(SITES, "Show N sites per family in text and HTML (default 4). Combine remaining sites in one row. "
                     + "JSON limits sites with --top, which also ranks the families."),
             use(THREAD, "Keep samples from threads matching GLOB. " + FAMILY_PATTERN),
-            use(LINES, LINES.meaning() + "; the code below a site and the leaf methods too"),
+            use(LINES, LINES.meaning() + " This includes calls below the chosen site and the innermost sampled "
+                    + "method."),
             use(NATIVE)));
 
-    static final Command PROCS = new Command("procs", "which processes the JVM started: by command, thread family "
-            + "and site, per minute", List.of(
+    static final Command PROCS = new Command("procs", "Count child processes started by the JVM. Group launches by "
+            + "command, thread family and the code that started them. Show rates per minute.", List.of(
             use(APP),
             use(THREAD, "Keep launches by threads matching GLOB. " + FAMILY_PATTERN),
             use(SITES, "Show N sites per command in text and HTML (default 4). Combine remaining sites in one row. "
                     + "JSON limits sites with --top, which also ranks commands and families."),
             use(LINES)));
 
-    static final Command WAITS = new Command("waits", "what threads waited on in Object.wait and LockSupport.park: "
-            + "by class waited on, site and the code below it, from the waiting thread's side", List.of(
+    static final Command WAITS = new Command("waits", "Find where threads called Object.wait or LockSupport.park. "
+            + "Group the waiting time by object class and the recorded calls on the waiting thread.", List.of(
             use(THREAD, "only waits by threads matching GLOB (e.g. 'AWT-EventQueue-*')"),
             use(CLASS, "Filter by the class of the object on which the thread called Object.wait or by the recorded "
                     + "blocker class for a park, for example '*ReentrantLock*'. Parks with no recorded object appear "
                     + "as '(no blocker object)'."),
-            use(APP, APP.meaning() + ". Below-site rows come from the recorded wait stacks."),
+            use(APP, APP.meaning() + " Below-site rows come from the recorded wait stacks."),
             use(SITES, "Show N sites per class in text and HTML (default 4). Combine remaining sites in one row. "
                     + "JSON limits sites with --top, which also ranks the classes."),
             use(MIN),
-            use(BUCKET, BUCKET.meaning() + "; each class's wait time per bucket"),
-            use(LINES, LINES.meaning() + "; the code below a site too")));
+            use(BUCKET, BUCKET.meaning() + " Show each class's wait time per interval."),
+            use(LINES, LINES.meaning() + " This includes calls below the chosen site.")));
 
-    static final Command IO = new Command("io", "which files and sockets threads read and wrote: time, operations "
-            + "and bytes by target, thread family and site, of the operations the events' thresholds and throttles "
-            + "let through. An operation that crosses a window edge contributes only its time inside the window. "
-            + "Its recorded byte count is kept whole.",
+    static final Command IO = new Command("io", "Find which recorded file and socket reads and writes took the most "
+            + "time. Show elapsed time, operations and bytes by target, thread family and call site. The recording's "
+            + "thresholds and throttles limit which operations appear. An operation that crosses a window edge "
+            + "contributes only its time inside the window. Its recorded byte count is kept whole.",
             List.of(
                     use(THREAD, "Keep operations by threads matching GLOB. " + FAMILY_PATTERN),
                     use(APP),
@@ -137,7 +138,7 @@ public final class Options {
                             + "row. --top limits targets per operation kind, families and JSON sites."),
                     use(MIN, "Keep operations of at least D (default 0, e.g. 10ms). With a window, compare only the "
                             + "time inside it."),
-                    use(BUCKET, BUCKET.meaning() + "; each target's I/O time per bucket"),
+                    use(BUCKET, BUCKET.meaning() + " Show each target's I/O time per interval."),
                     use(LINES)));
 
     static final Command ALLOC = new Command("alloc", "Estimate Java object allocation by thread, class and allocating "
@@ -145,31 +146,30 @@ public final class Options {
             use(BASELINE),
             use(SITES, "Show N allocating methods with their stacks in text and HTML (default 4). Sum all paths "
                     + "through each method. JSON limits sites with --top."),
-            use(APP, APP.meaning() + "; the report names the packages it saw"),
-            use(THREAD, "only allocation by threads matching GLOB, in the estimate and in the JVM's counters"),
-            use(CLASS, "only objects of these classes, by JVM name or as printed (e.g. 'byte[]', "
-                    + "'java.lang.String'); the JVM's counters are per thread and cover every class, so they are "
-                    + "not shown"),
+            use(APP, APP.meaning() + " The report lists the main packages seen in the selected allocation stacks."),
+            use(THREAD, "Restrict the allocation estimate and recorded byte totals to matching threads."),
+            use(CLASS, "Keep matching classes by JVM name or as printed, for example 'java.lang.String' or "
+                    + "'byte[]'. The estimate is filtered. Per-thread byte totals include every class and are "
+                    + "omitted."),
             use(LINES)));
 
     static final Command LOCKS = new Command("locks", "Find which locks threads waited to acquire, who held them and "
             + "whether waiters formed a chain.", List.of(
             use(MIN),
             use(THREAD, "only waits by threads matching GLOB (e.g. 'event-loop-*,worker-?')"),
-            use(IDLE, "comma-separated regexes naming the frame of a pool waiting for work; those parks are reported "
-                    + "apart from contention, as is any lock one thread sits on for most of the recording with "
-                    + "nobody holding it. 'none' reports every park as contention (default: the JDK pools, Netty, "
-                    + "logback)"),
+            use(IDLE, "Name methods that wait for work with comma-separated regular expressions. The report "
+                    + "separates parks under those methods and repeated parks on an unheld lock where one thread "
+                    + "spends most of the window. By default the patterns cover JDK pools, Netty and logback. "
+                    + "Use 'none' to include both groups with contention."),
             use(CLASS, "Filter by class, for example '*Registry', or copy a lock's printed CLASS@ADDRESS to select "
                     + "that instance."),
             use(BY_SITE),
-            use(BUCKET, BUCKET.meaning() + "; each lock's contended wait per bucket, after --min, --class and the "
-                    + "--idle split"),
-            use(APP, APP.meaning() + ", in the sites each lock was waited for from. Where the holder held it "
-                    + "from is not listed: JFR records no holder stack"),
+            use(BUCKET, BUCKET.meaning() + " Show each lock's contended wait time after --min, --class and "
+                    + "the --idle split."),
+            use(APP, APP.meaning() + " JFR supplies the waiter's stack for each site."),
             use(SITES, "Show N waiter sites per lock in text and HTML (default 4). Combine remaining sites in one "
                     + "row. JSON limits sites with --top, which also ranks the locks."),
-            use(LINES, LINES.meaning() + ", in the sites each lock was waited for from")));
+            use(LINES, LINES.meaning() + " This applies to waiter sites.")));
 
     static final Command STALLS = new Command("stalls", "Show delays in a selected thread before it waited for more "
             + "work, with the recorded evidence for each delay.",
@@ -177,12 +177,13 @@ public final class Options {
                     use(THREAD, "Watch threads whose names match GLOB (required). Run 'jfrq info FILE' to find a "
                             + "thread or family pattern."),
                     use(GAP),
-                    use(BUCKET, BUCKET.meaning() + "; each stalled thread's stalled time per bucket"),
-                    use(IDLE, "comma-separated regexes that mean \"idle\", each matching a whole 'pkg.Class.method' "
-                            + "(so no commas inside one); replaces the defaults (JDK selectors, Netty transports, "
-                            + "park, Object.wait). A sleep, wait or park under a frame you name is idle too. Workers "
-                            + "waiting for their own queue (thread pools, the AWT event thread) and timer loops "
-                            + "waiting out their own timeout stay apart whatever you name; 'none' turns that off too"),
+                    use(BUCKET, BUCKET.meaning() + " Show each stalled thread's stalled time per interval."),
+                    use(IDLE, "Set the methods that count as waiting for work. Give comma-separated regular "
+                            + "expressions matching whole class and method names. Each expression must be free "
+                            + "of commas. These replace the defaults for JDK selectors, Netty transports, park "
+                            + "and Object.wait. A sleep, wait or park beneath a match counts as idle. Worker "
+                            + "queue waits, AWT event waits and completed timer waits stay separate with any "
+                            + "patterns. Use 'none' to turn off all these rules."),
                     use(APP, "Choose the innermost method under one of these comma-separated package or class "
                             + "prefixes to name busy work. The default uses the innermost method outside the JDK."),
                     use(LINES, "name a busy thread's culprit frame with its line number, e.g. "
@@ -191,17 +192,17 @@ public final class Options {
     static final Command HEALTH = new Command("health", "Show garbage collection, heap, memory, CPU and thread trends, "
             + "JVM operations, and where exceptions and errors were created. Pass several recordings for a "
             + "comparison table.", List.of(
-            use(APP, "name a throwable's site by the innermost frame under one of these comma-separated class or "
-                    + "package prefixes below the throwable's own construction, instead of the first frame there "
-                    + "outside the JDK; a constructor of the application's own exception class is construction, "
-                    + "never the site; a humongous allocation's site and a creating path's first frame too"),
-            use(THROWABLE, THROWABLE.meaning() + ", below their construction as by site, the most frequent first, "
-                    + "each as a short stack; one recording only"),
-            use(SITES, "humongous allocation sites, and creating paths per --throwable class, listed (default 4); "
-                    + "the rest are summed on one line. --top still cuts every table, the classes with creating paths "
-                    + "included; one recording only"),
-            use(LINES, "name a throwable's site with its line number, e.g. 'com.example.Handler.run:123'; a frame "
-                    + "with no line number keeps its plain name; in humongous sites and creating paths too")));
+            use(APP, "Choose the innermost method under one of these comma-separated package or class prefixes "
+                    + "outside the exception or error's construction, including its own constructors. The default "
+                    + "uses the first non-JDK frame there. The same prefixes name humongous allocation sites "
+                    + "and the first frame of each creation path."),
+            use(THROWABLE, THROWABLE.meaning() + " Each short stack begins outside the throwable's construction, as "
+                    + "for sites. Use with one recording."),
+            use(SITES, "Show N humongous allocation sites and N creation paths per --throwable class (default 4). "
+                    + "Combine remaining rows in one line. --top still limits every table, including the classes "
+                    + "with creation paths. Use with one recording."),
+            use(LINES, LINES.meaning() + " This applies to throwable sites, humongous allocation sites and creation "
+                    + "paths.")));
 
     /** In the order {@code --help} lists them. */
     static final List<Command> COMMANDS = List.of(INFO, HOT, PROCS, WAITS, IO, ALLOC, LOCKS, STALLS, HEALTH);
@@ -215,17 +216,16 @@ public final class Options {
             A GLOB matches names: '*' matches any number of characters and '?' matches
             one. Separate patterns with commas and quote the list, for example
             'worker-*,io-?'.
-            durations take a unit: 50ms, 1.5s, 2m. Options belong to their command; a
-            stalls option on locks is an error, as is an option given twice, so a typo
-            never passes silently.
-            exit status: 0 ok, 1 could not read the recording, write the HTML report or
-            write to standard output, 2 usage error (a directory for the recording, an
-            --html target that cannot be written or is a recording being read)
+            D is a duration such as 50ms, 1.5s or 2m.
+            Use only the options listed for your command. Give each option once.
+            Exit status: 0 success. 1 recording read or output failure.
+            2 invalid command, option or argument, including an invalid input or output
+            path.
             """;
     /** The margin {@code stalls} holds a timed wait to, stated once, in its own help. */
-    private static final String TIMER_MARGIN = "A sleep or timed park counts as a timer waiting out its own "
-            + "timeout unless JFR's clock read it more than " + 100 / StallCollector.TIMER_MARGIN_PARTS
-            + " % short of that timeout (the --json field timerMargin).";
+    private static final String TIMER_MARGIN = "For a sleep or park with a relative timeout, a recorded duration up to "
+            + 100 / StallCollector.TIMER_MARGIN_PARTS + "% short counts as reaching the timeout. "
+            + "The JSON field timerMargin gives this fraction.";
 
     private Options() {
     }
@@ -266,8 +266,8 @@ public final class Options {
             return Map.of();
         }
         final Map<String, String> notes = new HashMap<>(MOVED);
-        notes.put("sites", "since jfrq 0.3 --sites takes the number of sites to list (default 4), and the site "
-                + "table is always shown");
+        notes.put("sites", "Give a site limit, for example --sites 4. Omit --sites for the default limit. "
+                + "The site table is shown either way.");
         return notes;
     }
 
@@ -295,7 +295,9 @@ public final class Options {
                 + "allocation and JVM health.", 2);
         sb.append('\n');
         sb.append("usage: jfrq <command> <recording.jfr> [options]\n");
-        sb.append("       jfrq <command> --help, jfrq help <command>: one command and its options\n\n");
+        sb.append("       jfrq <command> --help\n");
+        sb.append("       jfrq help <command>\n\n");
+        sb.append("For a first recording, run 'jfrq info my.jfr'.\n\n");
         sb.append("commands:\n");
         for (final Command c : COMMANDS) {
             wrap(sb, "  " + pad(c.name(), COMMAND_COLUMN - 3), c.summary(), COMMAND_COLUMN);
@@ -304,14 +306,7 @@ public final class Options {
         for (final Use u : COMMON) {
             option(sb, u);
         }
-        for (final Command c : COMMANDS) {
-            if (!c.options().isEmpty()) {
-                sb.append('\n').append(c.name()).append(":\n");
-                for (final Use u : c.options()) {
-                    option(sb, u);
-                }
-            }
-        }
+        sb.append("\nRun 'jfrq help <command>' for its options.\n");
         sb.append('\n').append(FOOTER);
         return sb.toString();
     }

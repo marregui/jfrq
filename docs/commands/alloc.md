@@ -20,18 +20,18 @@ Check the allocation source before interpreting the estimate. Then read the thre
 
 | Option | What it does |
 |---|---|
-| `--baseline F` | compare against recording F (rates, so lengths may differ) |
+| `--baseline RECORDING` | Compare allocation rates with that recording. The recordings can have different lengths. |
 | `--sites N` | Show N allocating methods with their stacks in text and HTML (default 4). Sum all paths through each method. JSON limits sites with --top. |
-| `--app PREFIX` | name each site by the innermost frame under one of these comma-separated class or package prefixes, e.g. 'com.example,org.example', instead of the innermost frame outside the JDK; a prefix ends at a '.' or '$', so 'io.nett' is not 'io.netty' and 'com.x.Handler' covers 'com.x.Handler$Inner'; the report names the packages it saw |
-| `--thread GLOB` | only allocation by threads matching GLOB, in the estimate and in the JVM's counters |
-| `--class GLOB` | only objects of these classes, by JVM name or as printed (e.g. 'byte[]', 'java.lang.String'); the JVM's counters are per thread and cover every class, so they are not shown |
-| `--lines` | name each frame a site is named by with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name |
+| `--app PREFIX` | Choose the innermost method in one of these comma-separated packages or classes, for example 'com.example,org.example'. A prefix matches a whole package or class name and its subpackages or nested classes. By default, use the innermost method outside the JDK. The report lists the main packages seen in the selected allocation stacks. |
+| `--thread GLOB` | Restrict the allocation estimate and recorded byte totals to matching threads. |
+| `--class GLOB` | Keep matching classes by JVM name or as printed, for example 'java.lang.String' or 'byte[]'. The estimate is filtered. Per-thread byte totals include every class and are omitted. |
+| `--lines` | Show source line numbers where JFR recorded them, for example 'com.example.Handler.run:123'. Frames without a recorded line keep their plain names. |
 | `--top N` | Limit ranked tables to N rows (default 15). A shortened table shows how many rows it had before the limit. |
 | `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. Either --from or --to makes the read a window, even one as long as the recording: a duration event contributes only its time inside it. |
-| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from, and a window as it says |
-| `--html FILE` | also write a self-contained HTML report (never over a recording read) |
+| `--to TIME` | End the window just before TIME. Use the same time formats as --from. |
+| `--html FILE` | Also save a self-contained HTML report to FILE. Choose an output file separate from the input recordings. |
 | `--json` | Print JSON instead of text. The schema field is 2. Field names carry units and timestamps use UTC (docs/JSON.md). |
-| `--timing` | print how long reading and analysing took, to stderr |
+| `--timing` | Print reading and analysis times to standard error. |
 | `--help` | Show help and exit. Short form: -h. |
 | `--version` | print the version and exit |
 

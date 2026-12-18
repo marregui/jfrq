@@ -62,9 +62,10 @@ final class LiveOptions {
 
     private static final String QUESTION_AFTER = """
             after --: a jfrq command and its options, run on the dump; the file is inserted
-            for you, and the question is checked before anything is dumped or the cursor
-            moves. jfrq's own options apply there (--from, --to, --json, --html):
+            for you, and the question is checked for valid options before the
+            dump. jfrq's own options apply there (--from, --to, --json, --html):
               jfrq-live 4242 delta -- stalls --thread 'event-loop-*'
+              jfrq-live 4242 full --out t1.jfr
               jfrq-live 4242 delta --out t2.jfr -- alloc --baseline t1.jfr
 
             every dump prints its actual span next to the window asked for: dumps are
@@ -72,10 +73,13 @@ final class LiveOptions {
             comes back shorter than asked.
             """;
 
-    static final Command STATUS = new Command("status", "<pid> status [options]", "the JVM's recordings (state, "
-            + "bounds) and this tool's cursor for it", List.of(
-            use(RECORDING, "only this recording, by id or by a name one recording has; one the JVM does not have "
-                    + "is an error"),
+    private static final String REPEATED_QUESTIONS = "Repeat --ask to run more than one question per window.\n";
+
+    static final Command STATUS = new Command("status", "<pid> status [options]",
+            "List the JVM's recordings with their state and bounds, and show the dump cursor. "
+            + "Use --recording to list one.", List.of(
+            use(RECORDING, "List only this recording by id or name. If two recordings share a name, use the id. "
+                    + "An unknown recording exits 1."),
             use(STATE, STATE.meaning() + "; the cursor shown is the one kept there")), Map.of(), "");
 
     static final Command START = new Command("start", "<pid> start [options]", "start a recording in the JVM: the "
@@ -87,13 +91,14 @@ final class LiveOptions {
             use(SET),
             use(NAME)), Map.of(
             RECORDING, "it makes a new recording, named by --name",
-            STATE, NO_CURSOR), "");
+            STATE, NO_CURSOR),
+            "Use --name to name the new recording. start refuses --recording and --state.\n");
 
     static final Command BOUND = new Command("bound", "<pid> bound --max-age D and/or --max-size SIZE [options]",
             "set --max-age and/or --max-size on the running recording", List.of(
             use(MAX_AGE),
             use(MAX_SIZE),
-            use(RECORDING)), Map.of(STATE, NO_CURSOR), "");
+            use(RECORDING)), Map.of(STATE, NO_CURSOR), "This command keeps no cursor and refuses --state.\n");
 
     static final Command FULL = new Command("full", "<pid> full [options] [-- <jfrq command> [jfrq options]]",
             "dump everything the recording holds; the cursor moves to the dump's end", dumpOptions(MOVES), Map.of(),
@@ -107,7 +112,7 @@ final class LiveOptions {
             "dump the previous window once more; the cursor stays", dumpOptions(STAYS), Map.of(), QUESTION_AFTER);
 
     static final Command STOP = new Command("stop", "<pid> stop [options]", "stop and close the recording", List.of(
-            use(RECORDING)), Map.of(STATE, NO_CURSOR), "");
+            use(RECORDING)), Map.of(STATE, NO_CURSOR), "This command keeps no cursor and refuses --state.\n");
 
     static final Command WATCH = new Command("watch", "<pid> watch --every D --for D [options]", "follow the JVM "
             + "for --for: a delta window every --every with each --ask question run on it, a sample of its MBeans "
@@ -121,7 +126,7 @@ final class LiveOptions {
             use(OUT_DIR, "the watch's directory, new or empty, where every window, answer, sample and histogram "
                     + "goes (default watch-<pid>-<yyyyMMdd-HHmm> here, UTC)"),
             use(RECORDING),
-            use(STATE, STATE.meaning() + "; each window moves the cursor kept there")), Map.of(), "");
+            use(STATE, STATE.meaning() + "; each window moves the cursor kept there")), Map.of(), REPEATED_QUESTIONS);
 
     static final Command HISTO_COMMAND = new Command("histo", "<pid> histo [options]", "the JVM's class histogram, "
             + "as jcmd GC.class_histogram prints it (a full GC first)", List.of(
@@ -139,10 +144,9 @@ final class LiveOptions {
             HISTO_COMMAND, GROWTH);
 
     private static final String FOOTER = """
-            durations take a unit: 30s, 10m, 1h. Options belong to their command; an
-            option another command takes is an error here, as is one given twice (but
-            --ask, which repeats), so a typo never passes silently.
-            exit status: 0 ok, 1 the JVM, the dump or a histogram file failed, 2 usage error
+            D is a duration such as 30s, 10m or 1h.
+            Use only the options listed for your command. Give each option once.
+            Exit status: 0 success. 1 JVM, dump or histogram failure. 2 usage error.
             """;
 
     private LiveOptions() {
@@ -178,6 +182,9 @@ final class LiveOptions {
         for (final Use u : COMMON) {
             Options.option(sb, u);
         }
+        sb.append("\n--state is for status, full, delta, again and watch.\n");
+        sb.append("Use --name on start to name a new recording.\n");
+        sb.append('\n').append(REPEATED_QUESTIONS);
         sb.append('\n').append(QUESTION_AFTER).append('\n').append(FOOTER);
         return sb.toString();
     }
