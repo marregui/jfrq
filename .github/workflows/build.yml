@@ -63,8 +63,10 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          # The last one listed is JAVA_HOME; the other is JAVA_HOME_21_X64.
+          # The last one listed is JAVA_HOME; each other is JAVA_HOME_<version>_X64.
           java-version: |
+            11
+            17
             21
             25
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
@@ -75,9 +77,23 @@ jobs:
           "$JAVA_HOME_21_X64/bin/java" -XX:StartFlightRecording=settings=profile,filename=build/jdk21.jfr ci/Workload.java 25
       - name: Read it with jfrq
         run: java -cp core/build/libs/core-*-test-fixtures.jar ci/Smoke.java offline build/jdk21.jfr --jdk21
+      # Where a JVM writes a chunk's first constant pool differs by JDK (JDK 11 can write it far
+      # into the chunk), and the chunk scan must find every chunk each of them writes.
+      - name: Record rotated chunks with JDK 11, 17, 21 and 25
+        run: |
+          "$JAVA_HOME_11_X64/bin/java" ci/Rotate.java build/rotate11.jfr
+          "$JAVA_HOME_17_X64/bin/java" ci/Rotate.java build/rotate17.jfr
+          "$JAVA_HOME_21_X64/bin/java" ci/Rotate.java build/rotate21.jfr
+          java ci/Rotate.java build/rotate25.jfr
+      - name: Read every chunk with jfrq
+        run: >-
+          java -cp core/build/libs/core-*-test-fixtures.jar ci/Smoke.java chunks
+          build/rotate11.jfr build/rotate17.jfr build/rotate21.jfr build/rotate25.jfr
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: jdk21-recording
-          path: build/jdk21.jfr
+          path: |
+            build/jdk21.jfr
+            build/rotate*.jfr
           if-no-files-found: ignore
