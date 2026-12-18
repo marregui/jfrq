@@ -12,6 +12,12 @@ Use this to investigate a long contended acquisition or many short waits accumul
 
 ## 2. Run it and read the answer
 
+Use `info` to find the waiting thread or family. Replace the quoted selector with yours.
+
+```sh
+jfrq locks my.jfr --thread 'event-loop-*-*' --lines --sites 2 --bucket 1s --top 4
+```
+
 <!-- Final-build capture: locks and locks-buckets. -->
 
 Start with the locks ranked by total wait time. A lock's sites show where waiters tried to acquire it. Use `--app` to choose an application frame and `--lines` to distinguish waits from different lines of one method. Use `--by-site` to group instances whose longest waits share a printed stack. Read the longest waits and convoys next.

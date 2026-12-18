@@ -1,5 +1,11 @@
 # Design: `hot`
 
+![Java or native stack samples are grouped by thread and attributed to methods, with counts over time.](../images/jfrq-design-hot.svg)
+
+## In one paragraph
+
+`hot` groups Java or native stack samples by thread family and attributes them to methods. Sample counts show where the sampler found threads running and when it found them there.
+
 Part of the [design](README.md). How `hot` turns execution samples into where the CPU went:
 families, sites, the frame below a site, leaf methods and a timeline.
 
@@ -59,3 +65,9 @@ alignment, width and the last bucket.
 **Checked against.** A separate count of `jdk.ExecutionSample` events from `jfr print`
 matched the 2,168 total samples and the event-dispatch thread's 1,808 samples (83.4%).
 The script's per-site counts moved samples only where it skipped lambda frames.
+
+## Where next
+
+- [Run `hot`](../commands/hot.md)
+- [See how blocking and samples explain stalls](stalls.md)
+- [Design index](README.md)

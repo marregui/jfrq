@@ -257,6 +257,19 @@ within sampling error.
 
 `--top` limits the ranked lists. A clipped operation contributes its recorded bytes in full.
 
+## `timeline`
+
+| Field | Meaning |
+|---|---|
+| `bucketNanos`, `lastPartial` | Width used and whether the final bucket is shorter. |
+| `buckets[]` | Each row has `start` (a UTC instant), `offsetNanos` (from the recording start), `durationNanos` and `lastPartial`. |
+| `cpuSamples`, `gcPauseNanos`, `allocationBytes`, `lockWaitNanos` | The four series. Each has a `values` array of numbers or `null` and a parallel `partial` array of booleans. Both arrays follow `buckets[]`. `total` is the sum of available values, or `null` when none are available. `totalPartial` says whether the series has partial evidence or estimated GC placement. |
+| `gcPauseJvmWide` | Whether the GC column covers the whole JVM while `--thread` filters the other columns. |
+| `notes[]` | Explanations of partial event coverage or estimated GC pause placement. |
+
+Allocation apportions the estimate from the whole selected window across the buckets. See [the timeline command](commands/timeline.md) for each column's evidence.
+
+
 ## Where next
 
 - [Choose the output format](USAGE.md#4-output)

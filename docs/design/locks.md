@@ -1,5 +1,11 @@
 # Design: `locks`
 
+![Monitor enters and parks are grouped into contention by lock, with waiters, recorded holders and overlapping waits.](../images/jfrq-design-locks.svg)
+
+## In one paragraph
+
+`locks` uses contended monitor entries and thread parks to rank locks by wait time. It names holders where the recorded evidence allows and uses overlapping waits to identify chains.
+
 Part of the [design](README.md). How `locks` separates contention from waiting for work, names the thread that held a lock, follows convoys and labels locks the collector moved.
 
 **Events.** `jdk.JavaMonitorEnter` (a contended `synchronized` entry; carries the
@@ -192,3 +198,9 @@ intervals — who held a lock does not depend on where the window starts. `--min
 to the clipped duration, because it is the duration the report is about, and `LONGEST
 WAITS` ranks on it for the same reason; a line under the `Blocked` total says how many
 waits were cut. The same rule is applied to `stalls` in [stalls.md, section 5](stalls.md#5-merging-and-reporting).
+
+## Where next
+
+- [Run `locks`](../commands/locks.md)
+- [See how monitor waits and parks are grouped](waits.md)
+- [Design index](README.md)

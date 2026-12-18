@@ -19,6 +19,7 @@ Choose the command that answers your question, then check what its numbers rest 
 | What kept a thread from getting back to its idle point? | [`stalls`](commands/stalls.md) |
 | What did the JVM report about garbage collection, memory, CPU, exceptions and errors? | [`health`](commands/health.md) |
 | Which files and socket peers accounted for the most I/O time? | [`io`](commands/io.md) |
+| When did the recorded activity occur? | [`timeline`](commands/timeline.md) |
 
 ## 2. Follow a task
 

@@ -1,5 +1,11 @@
 # Design: `info`
 
+![Event counts, settings, chunk headers and thread events give the recording span and thread census.](../images/jfrq-design-info.svg)
+
+## In one paragraph
+
+`info` reads chunk headers, event counts, recorded settings and thread events. Its report shows the file span, which evidence is available and what the recording says about its threads.
+
 Part of the [design](README.md). What `info` reports about the file and its threads: settings, thread families and their census, attached threads, CPU per family, and thread starts.
 
 **Thresholds and throttles.** The thresholds and throttles it prints are derived from the settings in the
@@ -105,3 +111,9 @@ one file print the same list and fold the same pools when it is over the cap.
 On an Edge under overload, its cached pool's threads started 470 times in 100 ms, and 1 890 of
 1 891 starts came from `MoreExecutors$ListeningDecorator.execute`, a future listener
 dispatched to a pool that makes a thread whenever none is idle.
+
+## Where next
+
+- [Run `info`](../commands/info.md)
+- [Read about JVM findings and their evidence](health.md)
+- [Design index](README.md)
