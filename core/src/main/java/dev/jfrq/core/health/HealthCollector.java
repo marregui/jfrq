@@ -112,6 +112,8 @@ public final class HealthCollector implements JfrReader.Sink {
     private final LongList pauses = new LongList(256);
     /** Each top-level pause's start, end and GC id ({@code jdk.GCPhasePause}), three slots per pause. */
     private final LongList phasePauses = new LongList(128);
+    /** Where each run read starts in {@link #pauses} and {@link #phasePauses}, two slots per run. */
+    private final LongList runs = new LongList(2);
     private int gcTimeRatio = Nulls.INT_NULL;
     private long pauseTargetNanos = Nulls.LONG_NULL;
     private long maxHeapBytes = Nulls.LONG_NULL;
@@ -142,6 +144,10 @@ public final class HealthCollector implements JfrReader.Sink {
     private final ObjLongHashMap<String> errors = new ObjLongHashMap<>(8);
     /** When each {@code jdk.JavaErrorThrow} happened: each is one throwable the running total counted twice. */
     private final LongList errorTimes = new LongList(8);
+    /** The run of the file each of {@link #errorTimes} was read in. */
+    private final LongList errorRuns = new LongList(8);
+    /** The run of the file being read, as {@link #run} last announced it. */
+    private int currentRun;
     private long samples;
     /** Timed sleeps and parks that woke {@link #LATE_WAKEUP_NANOS} or more after their timeout. */
     private long lateWakeups;
@@ -205,6 +211,15 @@ public final class HealthCollector implements JfrReader.Sink {
     @Override
     public void begin(final Interner interner) {
         this.interner = interner;
+    }
+
+    @Override
+    public void run(final int run) {
+        addRun(runs, pauses, phasePauses);
+        currentRun = run;
+        // The running totals restart in each JVM; the other series are readings, not totals.
+        threadsStarted.run(run);
+        throwablesCreated.run(run);
     }
 
     @Override
@@ -294,6 +309,7 @@ public final class HealthCollector implements JfrReader.Sink {
                 final String cls = Events.className(e, Fields.THROWN_CLASS, interner);
                 errors.increment(cls == null ? "?" : cls, 1);
                 errorTimes.add(Events.startNanos(e));
+                errorRuns.add(currentRun);
             }
             // In the recording's own unit: nanoseconds on JDK 25, milliseconds on JDK 17.
             case EventKinds.THREAD_SLEEP ->
@@ -401,6 +417,17 @@ public final class HealthCollector implements JfrReader.Sink {
         phases.add(Events.startNanos(e));
         phases.add(Events.endNanos(e));
         phases.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
+    }
+
+    /**
+     * Appends where a run starts to {@code runs}, in the two slots {@link #pausedIn} reads: the next
+     * slot of {@code pauses} and of {@code phases}. Called as each run's events begin
+     * ({@link JfrReader.Sink#run}), so a run's collections and phase pauses are the slots up to the
+     * next run's.
+     */
+    public static void addRun(final LongList runs, final LongList pauses, final LongList phases) {
+        runs.add(pauses.size());
+        runs.add(phases.size());
     }
 
     /** A timed sleep or park that asked for {@code askedNanos}; one that woke far past it is counted. */
@@ -606,8 +633,9 @@ public final class HealthCollector implements JfrReader.Sink {
         final String throttle = info.settingOver(EventKinds.nameOf(EventKinds.JAVA_EXCEPTION_THROW), "throttle")
                 .stream().map(RecordingInfo.Setting::value).filter(RecordingInfo::isThrottle)
                 .reduce((a, b) -> b).orElse(null);
-        final Throwables throwables = new Throwables(created(), throwablesCreated.duration(), samples, throttle,
-                classRows(), siteRows(), sorted(errors), HealthReport.siteRule(key));
+        final Throwables throwables = new Throwables(created(throwablesCreated, errorTimes, errorRuns),
+                throwablesCreated.duration(), samples, throttle, classRows(), siteRows(), sorted(errors),
+                HealthReport.siteRule(key));
         final ThreadCpu.Result cpu = threadCpu.result(info);
         final List<String> warnings = new ArrayList<>(1);
         final String jvmCpuWarning = jvmCpuWarning(trends, cpu, osVersion, jvmVersion);
@@ -880,19 +908,32 @@ public final class HealthCollector implements JfrReader.Sink {
      * reading. The JDK's running total counts an {@code Error} twice, once in
      * {@code Throwable}'s constructor and once in {@code Error}'s ({@code OutOfMemoryError}
      * excepted, which the second skips), and {@code jdk.JavaErrorThrow} is emitted by the
-     * second: one fewer for each inside the stretch.
+     * second: one fewer for each inside the stretch. A file joined from several JVM runs adds
+     * each run's own count, and an error counts against its own run's stretch.
+     *
+     * @param counts     the {@code jdk.ExceptionStatistics} readings
+     * @param errorTimes when each {@code jdk.JavaErrorThrow} happened
+     * @param errorRuns  the run of the file each of {@code errorTimes} was read in
      */
-    private long created() {
-        final long span = throwablesCreated.span();
+    static long created(final Points counts, final LongList errorTimes, final LongList errorRuns) {
+        final long span = counts.span();
         if (span == Nulls.LONG_NULL) {
             return Nulls.LONG_NULL;
         }
-        final long from = throwablesCreated.firstTime();
-        final long to = throwablesCreated.lastTime();
+        final int runCount = counts.runCount();
+        final long[] from = new long[runCount];
+        final long[] to = new long[runCount];
+        for (int r = 0; r < runCount; r++) {
+            from[r] = counts.firstTime(r);
+            to[r] = counts.lastTime(r);
+        }
         long twice = 0;
         for (int i = 0, n = errorTimes.size(); i < n; i++) {
-            final long t = errorTimes.getQuick(i);
-            twice += t > from && t <= to ? 1 : 0;
+            final int run = (int) errorRuns.getQuick(i);
+            if (run < runCount) {
+                final long t = errorTimes.getQuick(i);
+                twice += t > from[run] && t <= to[run] ? 1 : 0;
+            }
         }
         return span - twice;
     }
@@ -909,8 +950,8 @@ public final class HealthCollector implements JfrReader.Sink {
      * {@code timeline} of the same span adds up to it.
      */
     private long paused(final RecordingInfo info, final boolean longest) {
-        return pausedIn(pauses, phasePauses, info.isWindowed() || !longest ? info.span() : null, phaseTimed(info),
-                longest);
+        return pausedIn(pauses, phasePauses, runs, info.isWindowed() || !longest ? info.span() : null,
+                phaseTimed(info), longest);
     }
 
     /**
@@ -924,8 +965,40 @@ public final class HealthCollector implements JfrReader.Sink {
     }
 
     /**
-     * {@link #paused} over {@code pauses} (five slots per collection: start, end, sum of pauses,
-     * longest pause, GC id) and {@code phases} (three slots per pause: start, end, GC id).
+     * {@link #pausedIn(LongList, LongList, Interval, LongPredicate, boolean)} of each run on its own,
+     * {@code runs} holding where each starts ({@link #addRun}; empty for one run): the sum of the
+     * runs' figures, or the longest. Each JVM of a joined file paused on its own, so an estimate
+     * takes its time only from its own run's pauses, and a phase pause belongs only to a collection
+     * of its own run, GC ids restarting in each JVM.
+     */
+    static long pausedIn(final LongList pauses, final LongList phases, final LongList runs,
+            final Interval windowOrNull, final LongPredicate phaseTimedAt, final boolean longest) {
+        if (runs.size() <= 2) {
+            return pausedIn(pauses, phases, windowOrNull, phaseTimedAt, longest);
+        }
+        long nanos = 0;
+        for (int r = 0, n = runs.size() / 2; r < n; r++) {
+            final long runNanos = pausedIn(ofRun(pauses, runs, r, 0), ofRun(phases, runs, r, 1), windowOrNull,
+                    phaseTimedAt, longest);
+            nanos = longest ? Math.max(nanos, runNanos) : nanos + runNanos;
+        }
+        return nanos;
+    }
+
+    /** Run {@code r}'s slots of {@code list}, whose runs start at slot {@code column} of each pair in {@code runs}. */
+    private static LongList ofRun(final LongList list, final LongList runs, final int r, final int column) {
+        final int from = (int) runs.getQuick(r * 2 + column);
+        final int to = r * 2 + 2 < runs.size() ? (int) runs.getQuick(r * 2 + 2 + column) : list.size();
+        final LongList out = new LongList(Math.max(1, to - from));
+        for (int i = from; i < to; i++) {
+            out.add(list.getQuick(i));
+        }
+        return out;
+    }
+
+    /**
+     * {@link #paused} of one run over {@code pauses} (five slots per collection: start, end, sum of
+     * pauses, longest pause, GC id) and {@code phases} (three slots per pause: start, end, GC id).
      * {@code windowOrNull} is {@code null} for no bound: the longest is then each collection's
      * own, and the sum is placed as {@link #pausedPerBucket} places it, over all time;
      * {@code phaseTimedAt} says whether a collection starting at a time had its phase pauses
@@ -970,6 +1043,20 @@ public final class HealthCollector implements JfrReader.Sink {
      */
     static long[] phaseShares(final LongList pauses, final LongList phases, final Interval window) {
         return phaseShares(pauses, phases, window, null);
+    }
+
+    /** {@link #phaseShares(LongList, LongList, Interval)} of each run on its own, in the runs' order. */
+    private static long[] phaseShares(final LongList pauses, final LongList phases, final LongList runs,
+            final Interval window) {
+        if (runs.size() <= 2) {
+            return phaseShares(pauses, phases, window);
+        }
+        final long[] shares = new long[pauses.size() / 5 * 4];
+        for (int r = 0, n = runs.size() / 2; r < n; r++) {
+            final long[] run = phaseShares(ofRun(pauses, runs, r, 0), ofRun(phases, runs, r, 1), window);
+            System.arraycopy(run, 0, shares, (int) runs.getQuick(r * 2) / 5 * 4, run.length);
+        }
+        return shares;
     }
 
     /** {@link #phaseShares}, adding each counted phase pause's part inside {@code window} to {@code insideOrNull}. */
@@ -1022,14 +1109,25 @@ public final class HealthCollector implements JfrReader.Sink {
      * window's start and bucket {@code b} ending at {@code bucketEnds[b]}: each bucket gets the
      * pause time {@link #place} puts inside it, and the buckets an estimate's span covers are set
      * in {@code estimated}. The buckets add up to the window's figure whatever their width, and no
-     * bucket holds more than its length unless two JVMs joined in one file paused at once.
+     * bucket holds more than its length unless two JVMs joined in one file paused at once. Each run
+     * of {@code runs} ({@link #addRun}; empty for one run) is placed on its own and the runs' parts
+     * added up, as {@link #pausedIn(LongList, LongList, LongList, Interval, LongPredicate, boolean)}
+     * adds them.
      *
      * @return the pause per bucket
      */
-    public static long[] pausedPerBucket(final LongList pauses, final LongList phases, final Interval window,
-            final LongPredicate phaseTimedAt, final long[] bucketEnds, final boolean[] estimated) {
+    public static long[] pausedPerBucket(final LongList pauses, final LongList phases, final LongList runs,
+            final Interval window, final LongPredicate phaseTimedAt, final long[] bucketEnds,
+            final boolean[] estimated) {
         final long[] paused = new long[bucketEnds.length];
-        place(pauses, phases, window, phaseTimedAt, bucketEnds, paused, estimated);
+        if (runs.size() <= 2) {
+            place(pauses, phases, window, phaseTimedAt, bucketEnds, paused, estimated);
+            return paused;
+        }
+        for (int r = 0, n = runs.size() / 2; r < n; r++) {
+            place(ofRun(pauses, runs, r, 0), ofRun(phases, runs, r, 1), window, phaseTimedAt, bucketEnds, paused,
+                    estimated);
+        }
         return paused;
     }
 
@@ -1250,8 +1348,9 @@ public final class HealthCollector implements JfrReader.Sink {
             }
         }
         if (gc.pauseTargetNanos() != Nulls.LONG_NULL) {
-            final LongList over = overTarget(pauses, info.isWindowed() ? phaseShares(pauses, phasePauses, info.span())
-                    : null, phaseTimed(info), gc.pauseTargetNanos());
+            final LongList over = overTarget(pauses, info.isWindowed()
+                    ? phaseShares(pauses, phasePauses, runs, info.span()) : null, phaseTimed(info),
+                    gc.pauseTargetNanos());
             long longestOverNanos = 0;
             for (int i = 0, n = over.size(); i < n; i += 2) {
                 longestOverNanos = Math.max(longestOverNanos, over.getQuick(i));
@@ -1374,10 +1473,18 @@ public final class HealthCollector implements JfrReader.Sink {
      * Timestamped values, flat until the end and sorted there: delivery is file order, not
      * time order. Doubles are kept as their bits so one list type serves every series.
      */
-    private static final class Points {
+    static final class Points {
         private final LongList times = new LongList(256);
         private final LongList values = new LongList(256);
+        /** The run of the file each reading was read in, numbered as {@link #run} was told. */
+        private final LongList runs = new LongList(256);
         private final ObjList<double[]> sorted = new ObjList<>(1);
+        private int run;
+
+        /** The readings added from here on are of this run of the file. */
+        void run(final int run) {
+            this.run = run;
+        }
 
         void add(final long time, final long value) {
             add(time, (double) value);
@@ -1386,6 +1493,7 @@ public final class HealthCollector implements JfrReader.Sink {
         void add(final long time, final double value) {
             times.add(time);
             values.add(Double.doubleToRawLongBits(value));
+            runs.add(run);
             sorted.clear();
         }
 
@@ -1404,32 +1512,76 @@ public final class HealthCollector implements JfrReader.Sink {
             return out;
         }
 
-        /** The last value minus the first, for a running total; {@code Nulls.LONG_NULL} under two. */
+        /**
+         * The last value minus the first, for a running total, added up over the runs of the file:
+         * each JVM's total starts again. {@code Nulls.LONG_NULL} when no run has two readings.
+         */
         long span() {
             if (times.size() < 2) {
                 return Nulls.LONG_NULL;
             }
-            final double[] v = inOrder();
-            return (long) (v[v.length - 1] - v[0]);
+            final int runCount = runCount();
+            final int[] order = Sorts.order(times);
+            final double[] first = new double[runCount];
+            final double[] last = new double[runCount];
+            final int[] readings = new int[runCount];
+            for (final int i : order) {
+                final int r = (int) runs.getQuick(i);
+                final double v = Double.longBitsToDouble(values.getQuick(i));
+                if (readings[r]++ == 0) {
+                    first[r] = v;
+                }
+                last[r] = v;
+            }
+            long sum = 0;
+            boolean any = false;
+            for (int r = 0; r < runCount; r++) {
+                if (readings[r] > 1) {
+                    sum += (long) (last[r] - first[r]);
+                    any = true;
+                }
+            }
+            return any ? sum : Nulls.LONG_NULL;
         }
 
-        /** The time between the first reading and the last; 0 under two. */
+        /** The time between each run's first reading and its last, added up; 0 under two. */
         long duration() {
-            return times.size() < 2 ? 0 : lastTime() - firstTime();
+            long sum = 0;
+            for (int r = 0, n = runCount(); r < n; r++) {
+                final long from = firstTime(r);
+                final long to = lastTime(r);
+                sum += to > from ? to - from : 0;
+            }
+            return sum;
         }
 
-        long firstTime() {
+        /** One more than the highest run read; 0 with no readings. */
+        int runCount() {
+            long max = -1;
+            for (int i = 0, n = runs.size(); i < n; i++) {
+                max = Math.max(max, runs.getQuick(i));
+            }
+            return (int) max + 1;
+        }
+
+        /** The run's first reading time; {@code Long.MAX_VALUE} when it has none. */
+        long firstTime(final int run) {
             long min = Long.MAX_VALUE;
             for (int i = 0, n = times.size(); i < n; i++) {
-                min = Math.min(min, times.getQuick(i));
+                if (runs.getQuick(i) == run) {
+                    min = Math.min(min, times.getQuick(i));
+                }
             }
             return min;
         }
 
-        long lastTime() {
+        /** The run's last reading time; {@code Long.MIN_VALUE} when it has none. */
+        long lastTime(final int run) {
             long max = Long.MIN_VALUE;
             for (int i = 0, n = times.size(); i < n; i++) {
-                max = Math.max(max, times.getQuick(i));
+                if (runs.getQuick(i) == run) {
+                    max = Math.max(max, times.getQuick(i));
+                }
             }
             return max;
         }

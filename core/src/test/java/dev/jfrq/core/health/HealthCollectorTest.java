@@ -1295,8 +1295,83 @@ class HealthCollectorTest {
         assertEquals(12 * ms, HealthCollector.pausedIn(pauses, phases, null, always, false));
         final boolean[] estimated = new boolean[2];
         assertArrayEquals(new long[] {6 * ms, 6 * ms}, HealthCollector.pausedPerBucket(pauses, phases,
-                new Interval(0, 10 * ms), always, new long[] {5 * ms, 10 * ms}, estimated));
+                new LongList(1), new Interval(0, 10 * ms), always, new long[] {5 * ms, 10 * ms}, estimated));
         assertArrayEquals(new boolean[] {true, true}, estimated);
+    }
+
+    /// A file joined from two JVMs that ran at the same time, neither with phase pauses where their
+    /// collections overlap: each run's estimates take time only from that run's own pauses, so the
+    /// joined figure is the two runs' figures added up, over all time, in a window and per bucket.
+    /// GC ids restart in each JVM: the first run's phase pause is not the second run's collection's.
+    @Test
+    void overlappingRunsEstimateEachAgainstItsOwnPauses() {
+        final long ms = 1_000_000L;
+        // Run a: [0, 10) ms paused 5 ms, no GC id; [20, 30) ms, id 1, paused [22, 24) ms by its phase.
+        final LongList a = longs(0, 10 * ms, 5 * ms, 5 * ms, Nulls.LONG_NULL, 20 * ms, 30 * ms, 2 * ms, 2 * ms, 1);
+        final LongList aPhases = longs(22 * ms, 24 * ms, 1);
+        // Run b: [0, 10) ms paused 6 ms, no GC id; [21, 29) ms, id 1, paused 3 ms with no phase recorded.
+        final LongList b = longs(0, 10 * ms, 6 * ms, 6 * ms, Nulls.LONG_NULL, 21 * ms, 29 * ms, 3 * ms, 3 * ms, 1);
+        final LongList bPhases = new LongList(1);
+        final LongPredicate never = _ -> false;
+        final Interval window = new Interval(0, 40 * ms);
+        final long aNanos = HealthCollector.pausedIn(a, aPhases, window, never, false);
+        final long bNanos = HealthCollector.pausedIn(b, bPhases, window, never, false);
+        assertEquals(7 * ms, aNanos);
+        assertEquals(9 * ms, bNanos);
+
+        final LongList pauses = new LongList(20);
+        final LongList phases = new LongList(3);
+        final LongList runs = new LongList(4);
+        HealthCollector.addRun(runs, pauses, phases);
+        append(pauses, a);
+        append(phases, aPhases);
+        HealthCollector.addRun(runs, pauses, phases);
+        append(pauses, b);
+        assertEquals(aNanos + bNanos, HealthCollector.pausedIn(pauses, phases, runs, window, never, false));
+        assertEquals(aNanos + bNanos, HealthCollector.pausedIn(pauses, phases, runs, null, never, false));
+        assertEquals(6 * ms, HealthCollector.pausedIn(pauses, phases, runs, null, never, true));
+        final long[] perBucket = HealthCollector.pausedPerBucket(pauses, phases, runs, window, never,
+                new long[] {10 * ms, 20 * ms, 30 * ms, 40 * ms}, new boolean[4]);
+        assertArrayEquals(new long[] {11 * ms, 0, 5 * ms, 0}, perBucket);
+    }
+
+    /// A file joined from two JVM runs that were recorded at the same time: each JVM's running total
+    /// of throwables starts again, so the joined count is the two runs' counts added up (20 + 30),
+    /// not the last reading minus the first across both. An error counts twice only inside its own
+    /// run's stretch: the second run's error falls after that run's last reading, though inside
+    /// the first run's.
+    @Test
+    void aJoinedFileAddsTheRunningTotalOfEachRun() {
+        final LongList noErrors = new LongList(1);
+        final HealthCollector.Points a = new HealthCollector.Points();
+        addReadings(a, 0, 100, 4, 300, 14, 500, 24);
+        assertEquals(20, HealthCollector.created(a, noErrors, noErrors));
+        assertEquals(400, a.duration());
+        final HealthCollector.Points b = new HealthCollector.Points();
+        addReadings(b, 0, 150, 4, 400, 34);
+        assertEquals(30, HealthCollector.created(b, longs(450), longs(0)));
+        assertEquals(250, b.duration());
+
+        final HealthCollector.Points joined = new HealthCollector.Points();
+        addReadings(joined, 0, 100, 4, 300, 14, 500, 24);
+        addReadings(joined, 1, 150, 4, 400, 34);
+        assertEquals(20 + 30, joined.span());
+        assertEquals(20 + 30, HealthCollector.created(joined, longs(450), longs(1)));
+        assertEquals(400 + 250, joined.duration());
+    }
+
+    /// Adds readings of one run, given as time and value pairs.
+    private static void addReadings(final HealthCollector.Points points, final int run, final long... timeValue) {
+        points.run(run);
+        for (int i = 0; i < timeValue.length; i += 2) {
+            points.add(timeValue[i], timeValue[i + 1]);
+        }
+    }
+
+    private static void append(final LongList to, final LongList from) {
+        for (int i = 0, n = from.size(); i < n; i++) {
+            to.add(from.getQuick(i));
+        }
     }
 
     /// A collection without phases takes its figure only from the time no other pause holds: inside

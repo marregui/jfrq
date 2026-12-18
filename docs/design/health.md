@@ -96,7 +96,8 @@ reading belongs to.
 
 **Throwables are counted exactly and ranked from a sample.** `jdk.ExceptionStatistics`
 carries the JVM's running total of throwables created. The difference between its first
-and last reading is exact, but it covers only that stretch, so on a short recording the
+and last reading is exact (in a file joined from several JVM runs, summed over the runs, since
+each JVM counts from its own start), but it covers only that stretch, so on a short recording the
 events can outnumber it: the demo recording has 650 events against 596 created in 14.1 s
 of its 15.2 s. An `Error` is traced twice in JDK 25, from `Throwable`'s constructor and
 again from `Error`'s (`OutOfMemoryError` excepted), each time adding one to the running

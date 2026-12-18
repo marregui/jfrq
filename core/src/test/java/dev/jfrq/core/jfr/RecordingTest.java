@@ -71,7 +71,7 @@ class RecordingTest {
 
             @Override
             public void accept(@Transient final RecordedEvent event) {
-                seen.add(ThreadRef.of(event.getThread()).name());
+                seen.add(ThreadRef.of(event.getThread(), 0).name());
             }
         };
         final int[] all = new int[1];
