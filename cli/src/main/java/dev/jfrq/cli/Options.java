@@ -13,6 +13,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 
+import dev.jfrq.core.stalls.StallCollector;
+
 /**
  * jfrq's commands and their options, each option declared once. The parser takes each
  * command's accepted names from here and both help screens are written from it, so help and
@@ -217,6 +219,10 @@ public final class Options {
             write to standard output, 2 usage error (a directory for the recording, an
             --html target that cannot be written or is a recording being read)
             """;
+    /** The margin {@code stalls} holds a timed wait to, stated once, in its own help. */
+    private static final String TIMER_MARGIN = "A sleep or timed park counts as a timer waiting out its own "
+            + "timeout unless JFR's clock read it more than " + 100 / StallCollector.TIMER_MARGIN_PARTS
+            + " % short of that timeout (the --json field timerMargin).";
 
     private Options() {
     }
@@ -319,6 +325,10 @@ public final class Options {
             for (final Use u : c.options()) {
                 option(sb, u);
             }
+        }
+        if (c == STALLS) {
+            sb.append('\n');
+            wrap(sb, "  ", TIMER_MARGIN, 3);
         }
         sb.append("\ncommon options:\n");
         for (final Use u : COMMON) {

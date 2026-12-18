@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -179,11 +180,24 @@ class OptionsTest {
                 assertTrue(line.length() <= 80, c.name() + ": " + line);
             }
         }
+        // The margin a timed wait is held to is stated once, in the stalls help alone.
+        final String margin = "% short of that timeout (the --json field timerMargin).";
+        assertTrue(oneLine(Options.usage(Options.STALLS, Main.VERSION)).contains("1 " + margin),
+                Options.usage(Options.STALLS, Main.VERSION));
+        assertFalse(oneLine(Options.usage(Main.VERSION)).contains(margin), Options.usage(Main.VERSION));
+        for (final Options.Command c : Options.COMMANDS) {
+            assertEquals(c == Options.STALLS, oneLine(Options.usage(c, Main.VERSION)).contains(margin), c.name());
+        }
         assertEquals("jfrq " + Main.VERSION + "\n", MainTest.run("hot", "--version").out());
         assertEquals("jfrq " + Main.VERSION + "\n", MainTest.run("help", "--version").out());
         final MainTest.Run unknown = MainTest.run("help", "lock");
         assertEquals(2, unknown.status());
         assertTrue(unknown.err().contains("did you mean 'locks'?"), unknown.err());
+    }
+
+    /// `help` with its wrapping undone, every run of white space one space.
+    private static String oneLine(final String help) {
+        return help.replaceAll("\\s+", " ");
     }
 
     /// Each command's page in `docs/commands` shows the registry's options table, row for row, in its
