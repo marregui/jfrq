@@ -22,6 +22,7 @@ import dev.jfrq.core.util.Glob;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// `waits`' analysis on hand-built waits and parks: filters, classes, sites, the frame below a site, clipping.
 class WaitCollectorTest {
@@ -52,6 +53,13 @@ class WaitCollectorTest {
     private static WaitReport finish(final WaitCollector c) {
         c.finish(new RecordingInfo(Path.of("t.jfr"), new Interval(T0, T0 + SPAN_NANOS), 1, Map.of(), Map.of(),
                 Set.of(), List.of()));
+        return c.report();
+    }
+
+    /// The same span, as a window of a file that runs a minute further on each side.
+    private static WaitReport finishWindowed(final WaitCollector c) {
+        c.finish(new RecordingInfo(Path.of("t.jfr"), new Interval(T0, T0 + SPAN_NANOS), 1, Map.of(), Map.of(),
+                Set.of(), List.of(), new Interval(T0 - SPAN_NANOS, T0 + 2 * SPAN_NANOS), Map.of()));
         return c.report();
     }
 
@@ -124,25 +132,57 @@ class WaitCollectorTest {
                 r.classes().getFirst().sites());
     }
 
-    /// A wait that crosses an end of the span counts only the part inside it and is counted as clipped; one
-    /// wholly outside is not reported.
+    /// A wait that crosses an end of the window counts only the part inside it and is counted as clipped; one
+    /// wholly outside is not reported. On a whole read, whose span is the chunk headers', one wholly outside is
+    /// still a wait the file holds (its time and the headers' come from different clocks) and counts whole; one
+    /// that crosses the start is cut at it, and one that crosses the end, a park by 3 ms among them, counts whole:
+    /// the last chunk holds it, so its time past the end is the clocks'. Each class's timeline holds what was
+    /// counted, so its buckets add up to the class's total.
     @Test
     void waitsAreClippedToTheSpan() {
-        final WaitCollector c = new WaitCollector(Glob.any(), Glob.any(), SiteKey.culpritMethod(), 0, Series.AUTO);
-        final ThreadRef t = new ThreadRef(1, "worker");
-        final Stack s = stack("java.lang.Object.wait", "com.app.Worker.run");
-        waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 - 40 * MS, T0 + 10 * MS, s);
-        waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 + SPAN_NANOS - 5 * MS, T0 + SPAN_NANOS + 50 * MS, s);
-        waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 + 10 * MS, T0 + 30 * MS, s);
-        waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 - 90 * MS, T0 - 50 * MS, s);
+        final WaitReport[] reports = new WaitReport[2];
+        for (int i = 0; i < reports.length; i++) {
+            final WaitCollector c = new WaitCollector(Glob.any(), Glob.any(), SiteKey.culpritMethod(), 0,
+                    Series.AUTO);
+            final ThreadRef t = new ThreadRef(1, "worker");
+            final Stack s = stack("java.lang.Object.wait", "com.app.Worker.run");
+            waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 - 40 * MS, T0 + 10 * MS, s);
+            waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 + SPAN_NANOS - 5 * MS,
+                    T0 + SPAN_NANOS + 50 * MS, s);
+            waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 + 10 * MS, T0 + 30 * MS, s);
+            waited(c, WaitReport.Kind.WAIT, t, "java.lang.Object", T0 - 90 * MS, T0 - 50 * MS, s);
+            waited(c, WaitReport.Kind.PARK, t, "com.app.Queue", T0 + SPAN_NANOS - 2 * MS, T0 + SPAN_NANOS + 3 * MS,
+                    s);
+            reports[i] = i == 0 ? finishWindowed(c) : finish(c);
+        }
 
-        final WaitReport r = finish(c);
-        assertEquals(3, r.waits());
-        assertEquals(2, r.clipped());
-        assertEquals(35 * MS, r.totalNanos());
-        assertEquals(20 * MS, r.classes().getFirst().maxNanos());
-        // The timeline counts the same clipped parts, so its buckets add up to the class's total.
-        assertEquals(35 * MS, r.classes().getFirst().timeline().sum());
+        final WaitReport r = reports[0];
+        assertEquals(4, r.waits());
+        assertEquals(3, r.clipped());
+        // A window cuts at both edges, and its note says both; a whole read's says only the start.
+        assertTrue(r.clippedNote().startsWith("3 waits began before the window or outlived it; only the part "
+                + "inside the window is counted"), r.clippedNote());
+        assertEquals(37 * MS, r.totalNanos());
+        assertEquals(20 * MS, monitor(r, "java.lang.Object").maxNanos());
+        assertEquals(35 * MS, monitor(r, "java.lang.Object").timeline().sum());
+        assertEquals(2 * MS, monitor(r, "com.app.Queue").totalNanos());
+        assertEquals(2 * MS, monitor(r, "com.app.Queue").timeline().sum());
+
+        final WaitReport whole = reports[1];
+        assertEquals(5, whole.waits());
+        assertEquals(1, whole.clipped());
+        assertTrue(whole.clippedNote().startsWith("1 wait began before the recording; only the part inside the "
+                + "recording is counted"), whole.clippedNote());
+        assertEquals((10 + 55 + 20 + 40 + 5) * MS, whole.totalNanos());
+        assertEquals(55 * MS, monitor(whole, "java.lang.Object").maxNanos());
+        assertEquals(125 * MS, monitor(whole, "java.lang.Object").totalNanos());
+        assertEquals(125 * MS, monitor(whole, "java.lang.Object").timeline().sum());
+        assertEquals(5 * MS, monitor(whole, "com.app.Queue").totalNanos());
+        assertEquals(5 * MS, monitor(whole, "com.app.Queue").timeline().sum());
+    }
+
+    private static WaitReport.Monitor monitor(final WaitReport r, final String cls) {
+        return r.classes().stream().filter(m -> m.className().equals(cls)).findFirst().orElseThrow();
     }
 
     /// An end read before its start, a clock step between the two reads, is a wait of no time, not an error.

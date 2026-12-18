@@ -109,7 +109,12 @@ public record Snapshot(Path file, long bytes, Instant stop) {
             options.put("startTime", window.begin().toString());
         }
         if (window.end() != null) {
-            options.put("endTime", window.end().toString());
+            // The JVM keeps a chunk that starts at or before endTime. The end is a stop instant in
+            // milliseconds, and the chunk the JVM started at that stop starts at it exactly when the
+            // stop fell on a millisecond; each chunk starts in a millisecond of its own
+            // (MetadataRepository.setOutput), so one nanosecond earlier keeps every chunk sealed by
+            // that stop and drops the one begun by it.
+            options.put("endTime", window.end().minusNanos(1).toString());
         }
         final long stream;
         try {

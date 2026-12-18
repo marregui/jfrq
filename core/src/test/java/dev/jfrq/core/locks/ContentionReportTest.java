@@ -228,16 +228,20 @@ class ContentionReportTest {
         assertTrue(r.convoys(1, 10).isEmpty());
     }
 
+    /// A `--from`/`--to` window cuts a wait at both its edges. A whole read cuts it only at the start
+    /// (`aWholeReadCutsAWaitOnlyAtTheStart`).
     @Test
     void waitsAreCountedOnlyForThePartInsideTheWindow() {
         // A one-second window: event-loop-1's wait began before it, event-loop-2's runs past
         // its end. Counted whole they put 2.3 s of blocking inside a 1 s window.
-        final RecordingInfo info = window(1_000, 2_000);
+        final RecordingInfo info = new RecordingInfo(Path.of("t.jfr"), new Interval(1_000 * MS, 2_000 * MS), 1,
+                Map.of(), Map.of(), Set.of(), List.of(), new Interval(0, 3_000 * MS), Map.of());
         final ContentionReport r = new ContentionReport(info, List.of(
                 wait(400, 1_900, LOOP1, REGISTRY, HOUSEKEEPER),
                 wait(1_800, 2_600, LOOP2, STORE, HOUSEKEEPER)));
 
         assertEquals(1_100 * MS, r.totalNanos());
+        assertEquals(1_100 * MS, r.timeline(List.of(REGISTRY, STORE)).sum());
         assertEquals(2, r.clippedCount());
         assertEquals(900 * MS, r.locks(10).getFirst().totalNanos());
         assertEquals(900 * MS, r.locks(10).getFirst().maxNanos());
@@ -254,13 +258,37 @@ class ContentionReportTest {
         assertEquals(2_000 * MS, r.longest(2).get(1).end());
     }
 
+    /// A wait wholly outside a `--from`/`--to` window is not reported. On a whole read, whose span is the chunk
+    /// headers', it is still a wait the file holds (its time and the headers' come from different clocks) and
+    /// counts whole.
     @Test
     void aWaitWhollyOutsideTheWindowIsNotReported() {
-        final ContentionReport r = new ContentionReport(window(1_000, 2_000), List.of(
-                wait(100, 900, LOOP1, REGISTRY, HOUSEKEEPER)));
+        final RecordingInfo window = new RecordingInfo(Path.of("t.jfr"), new Interval(1_000 * MS, 2_000 * MS), 1,
+                Map.of(), Map.of(), Set.of(), List.of(), new Interval(0, 3_000 * MS), Map.of());
+        final ContentionReport r = new ContentionReport(window, List.of(wait(100, 900, LOOP1, REGISTRY, HOUSEKEEPER)));
         assertTrue(r.isEmpty());
         assertEquals(0, r.totalNanos());
         assertEquals(0, r.clippedCount());
+
+        final ContentionReport whole = new ContentionReport(window(1_000, 2_000), List.of(
+                wait(100, 900, LOOP1, REGISTRY, HOUSEKEEPER)));
+        assertEquals(800 * MS, whole.totalNanos());
+        assertEquals(0, whole.clippedCount());
+        // Its timeline holds it too, in the first bucket, so the buckets add up to the lock's total.
+        assertEquals(800 * MS, whole.timeline(List.of(whole.locks(1).getFirst().lock())).sum());
+    }
+
+    /// On a whole read a wait that crosses the span's end counts whole, a few milliseconds past it included: the
+    /// last chunk holds it, so its time past the end is the clocks' disagreement. One that crosses the start is cut
+    /// at it. The lock's timeline holds both as counted, so its buckets add up to its total.
+    @Test
+    void aWholeReadCutsAWaitOnlyAtTheStart() {
+        final ContentionReport r = new ContentionReport(window(1_000, 2_000), List.of(
+                wait(900, 1_100, LOOP1, REGISTRY, HOUSEKEEPER),
+                wait(1_990, 2_003, LOOP1, REGISTRY, HOUSEKEEPER)));
+        assertEquals((100 + 13) * MS, r.totalNanos());
+        assertEquals(1, r.clippedCount());
+        assertEquals(113 * MS, r.timeline(List.of(r.locks(1).getFirst().lock())).sum());
     }
 
     @Test
