@@ -1,5 +1,7 @@
 # Usage
 
+![Choose a command by the question and the recorded evidence it uses.](images/questions.svg)
+
 ## In one paragraph
 
 Choose a command for your question, then give it a JFR recording and any options that

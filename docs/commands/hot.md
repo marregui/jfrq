@@ -22,17 +22,17 @@ Start with the family with the most samples. A site is the method chosen to name
 |---|---|
 | `--app PREFIX` | name each site by the innermost frame under one of these comma-separated class or package prefixes, e.g. 'com.example,org.example', instead of the innermost frame outside the JDK; a prefix ends at a '.' or '$', so 'io.nett' is not 'io.netty' and 'com.x.Handler' covers 'com.x.Handler$Inner'; under each site, the outermost frame outside the JDK below it says what a container dispatched to |
 | `--bucket D\|auto` | the timeline's resolution (default auto: the window over 24, rounded up to the next of 1s 2s 5s 10s 30s 1m 2m 5m 10m 30m 1h, at most 1h). Buckets start at the window's start (--from, else the recording's), the last one cut short by its end and marked so; a width that would make more than 1,000 buckets is widened to the smallest multiple of it that does not, and the report says the width it used. An event that spans buckets counts in each for its part |
-| `--sites N` | sites listed per family (default 4); the rest are summed on one line. --top ranks the families; --json lists --top sites |
-| `--thread GLOB` | only samples of threads matching GLOB (e.g. 'event-loop-*'); a family's name as printed selects that family |
+| `--sites N` | Show N sites per family in text and HTML (default 4). Combine remaining sites in one row. JSON limits sites with --top, which also ranks the families. |
+| `--thread GLOB` | Keep samples from threads matching GLOB. Copy a printed family pattern to select its threads. The report lists any other families the pattern also matches. |
 | `--lines` | name each frame a site is named by with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name; the code below a site and the leaf methods too |
-| `--native` | count native samples instead of Java samples: where threads were in native code, from jdk.NativeMethodSample; not CPU use. The rows are the same; a native sample's leaf is its native method |
-| `--top N` | rows per table (default 15); a table cut short says how many rows it has |
-| `--from TIME` | answer for the recording from TIME on: +D after its start, -D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses the edge counts for its part inside |
+| `--native` | Count native-code stack samples instead of Java samples, from jdk.NativeMethodSample. A sample can show a thread blocked in a native call. The innermost method is the native method JFR observed. |
+| `--top N` | Limit ranked tables to N rows (default 15). A shortened table shows how many rows it had before the limit. |
+| `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. When you give either bound, a duration event contributes only its time inside the window. |
 | `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from |
 | `--html FILE` | also write a self-contained HTML report (never over a recording read) |
-| `--json` | print the answer as one JSON document instead of text: stable field names, units in the names, UTC instants (docs/JSON.md) |
+| `--json` | Print JSON instead of text. The schema field is 2. Field names carry units and timestamps use UTC (docs/JSON.md). |
 | `--timing` | print how long reading and analysing took, to stderr |
-| `--help` | print this help and exit |
+| `--help` | Show help and exit. Short form: -h. |
 | `--version` | print the version and exit |
 
 ## 4. What the numbers rest on

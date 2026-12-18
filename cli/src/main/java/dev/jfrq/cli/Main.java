@@ -85,7 +85,7 @@ public final class Main {
     private static Args parse(final String command, final String[] rest) {
         final Options.Command c = Options.command(command)
                 .orElseThrow(() -> Args.unknownCommand(command, Options.names(), MEANT));
-        return Args.parse(rest, c.valued(), c.flags(), Options.notes(c));
+        return Args.parse(rest, c.valued(), c.flags(), Options.notes(c), command, Options.elsewhere(c));
     }
 
     private final PrintStream out;
@@ -176,8 +176,8 @@ public final class Main {
         // Before the rest: a recording that is the dump target would otherwise read as given twice.
         for (int i = 1; i < args.positional().size(); i++) {
             if (sameFile(Path.of(args.positional().get(i)), recording)) {
-                throw new Args.UsageException(args.positional().get(i)
-                        + " is the file the dump is written to; the dump would replace it");
+                throw new Args.UsageException("Choose a different dump output file. This path is also an input to the "
+                        + "question [file=" + args.positional().get(i) + "].");
             }
         }
         window(args, recording);
@@ -186,8 +186,8 @@ public final class Main {
         // would replace the file it is compared with before either is read.
         final Optional<String> baseline = args.option("baseline");
         if (baseline.isPresent() && sameFile(Path.of(baseline.orElseThrow()), recording)) {
-            throw new Args.UsageException("--baseline " + baseline.orElseThrow()
-                    + " is the file the dump is written to; the dump would replace it");
+            throw new Args.UsageException("Choose a different dump output file. This path is also an input to the "
+                    + "question [file=" + baseline.orElseThrow() + "].");
         }
     }
 
@@ -251,6 +251,7 @@ public final class Main {
     }
 
     private int answer(final String[] argv) {
+        final Optional<Options.Command> asked = argv.length == 0 ? Optional.empty() : Options.command(argv[0]);
         try {
             if (argv.length == 0 || argv[0].equals("--help") || argv[0].equals("-h")) {
                 out.print(Options.usage(VERSION));
@@ -296,7 +297,8 @@ public final class Main {
             };
         } catch (final Args.UsageException e) {
             line(err, "jfrq: " + e.getMessage());
-            line(err, "Run 'jfrq --help' for usage.");
+            line(err, asked.isPresent() ? "Run 'jfrq help " + argv[0] + "' for its options."
+                    : "Run 'jfrq --help' for usage.");
             return 2;
         } catch (final Window.Outside e) {
             line(err, "jfrq: " + e.getMessage());
@@ -343,9 +345,13 @@ public final class Main {
         final Window window = new Window(boundOrNull(args, "from"), boundOrNull(args, "to"));
         // Found here, an empty or inverted window costs jfrq-live no dump and no cursor move.
         if (window.missesEveryFile()) {
-            throw new Args.UsageException("--from and --to select nothing of any recording [from="
-                    + (window.fromOrNull() == null ? "(start)" : window.fromOrNull().text()) + ", to="
-                    + (window.toOrNull() == null ? "(end)" : window.toOrNull().text()) + ", file=" + recording + "]");
+            final Window.Bound empty = window.emptyEdgeOrNull();
+            if (empty != null) {
+                throw new Args.UsageException("--" + (empty == window.fromOrNull() ? "from " : "to ") + empty.text()
+                        + " selects no recording time [file=" + recording + "].");
+            }
+            throw new Args.UsageException("Set --from earlier than --to [from=" + window.fromOrNull().text()
+                    + ", to=" + window.toOrNull().text() + ", file=" + recording + "].");
         }
         return window;
     }
@@ -478,11 +484,11 @@ public final class Main {
             final Path other = existing(Path.of(positional.get(i)));
             // The same file twice is one row twice: a typo, most likely, and never a comparison.
             if (sameFile(other, recording)) {
-                throw new Args.UsageException(other + " is given twice");
+                throw new Args.UsageException(sameRecording(other, recording));
             }
             for (final Path earlier : others) {
                 if (sameFile(other, earlier)) {
-                    throw new Args.UsageException(other + " is given twice");
+                    throw new Args.UsageException(sameRecording(other, earlier));
                 }
             }
             others.add(other);
@@ -490,8 +496,7 @@ public final class Main {
         final Path html = htmlTarget(args, recording, null);
         for (final Path other : others) {
             if (html != null && sameFile(html, other)) {
-                throw new Args.UsageException("--html " + html
-                        + " is a recording being read; the report would replace it");
+                throw new Args.UsageException(htmlIsInput(html));
             }
         }
         if (!others.isEmpty()) {
@@ -668,7 +673,7 @@ public final class Main {
             }
         }
         if (prefixes.isEmpty()) {
-            throw new Args.UsageException("--app must name at least one package prefix");
+            throw new Args.UsageException("--app needs a package or class prefix, for example 'com.example'.");
         }
         return SiteKey.inPackages(List.copyOf(prefixes));
     }
@@ -696,7 +701,8 @@ public final class Main {
     private static Stalls stalls(final Args args, final Path recording) {
         final int top = args.top();
         final Glob threads = args.globs("thread")
-                .orElseThrow(() -> new Args.UsageException("stalls needs --thread GLOB (see 'jfrq info' for names)"));
+                .orElseThrow(() -> new Args.UsageException("stalls needs --thread GLOB. Run 'jfrq info FILE' to find a "
+                        + "thread name or family pattern."));
         final long gap = args.durationOption("gap", "50ms", false);
         final Optional<String> idleOption = args.option("idle");
         // Here --idle replaces the patterns that say a *sample* is at the thread's idle point,
@@ -812,7 +818,8 @@ public final class Main {
      */
     private static Path recordingPath(final String command, final Args args) {
         if (args.positional().size() > 1 && !command.equals("health")) {
-            throw new Args.UsageException("unexpected argument '" + args.positional().get(1) + "'");
+            throw new Args.UsageException(command + " takes one recording. Remove the extra file '"
+                    + args.positional().get(1) + "'.");
         }
         return Path.of(args.first("recording file"));
     }
@@ -899,20 +906,30 @@ public final class Main {
         }
         final Path target = Path.of(option.orElseThrow());
         if (Files.isDirectory(target)) {
-            throw new Args.UsageException("--html " + target + " is a directory");
+            throw new Args.UsageException("Choose a file for --html. '" + target + "' is a directory.");
         }
         final Path parent = target.toAbsolutePath().getParent();
         if (parent == null || !Files.isDirectory(parent)) {
-            throw new Args.UsageException("--html " + target + ": no such directory " + parent);
+            throw new Args.UsageException("Create the HTML output directory '" + parent + "' or choose an existing "
+                    + "one [file=" + target + "].");
         }
         if (!Files.isWritable(parent)) {
-            throw new Args.UsageException("--html " + target + ": cannot write in " + parent);
+            throw new Args.UsageException("Choose an HTML output file in a writable directory [file=" + target
+                    + ", directory=" + parent + "].");
         }
         if (sameFile(target, recording) || (baseline != null && sameFile(target, baseline))) {
-            throw new Args.UsageException("--html " + target
-                    + " is a recording being read; the report would replace it");
+            throw new Args.UsageException(htmlIsInput(target));
         }
         return target;
+    }
+
+    /** The usage error for {@code later}, a name for the recording {@code earlier} already names. */
+    private static String sameRecording(final Path later, final Path earlier) {
+        return "'" + later + "' refers to the same recording as '" + earlier + "'. Supply each recording once.";
+    }
+
+    private static String htmlIsInput(final Path file) {
+        return "Choose a different HTML output file. This path is an input recording [file=" + file + "].";
     }
 
     private static boolean sameFile(final Path a, final Path b) {

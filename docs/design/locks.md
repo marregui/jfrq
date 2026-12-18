@@ -15,19 +15,7 @@ sleeps and pacing loops.
 
 How `locks` files each wait; the rules are explained in the paragraphs that follow:
 
-```mermaid
-flowchart TD
-    W["Wait event"] --> K{"Event type"}
-    K -->|"JavaMonitorWait"| X1["Excluded:<br/>a chosen wait"]
-    K -->|"ThreadPark,<br/>no blocker object"| X2["Excluded:<br/>a sleep or pacing loop"]
-    K -->|"JavaMonitorEnter, or<br/>ThreadPark with a blocker"| I{"A pool's idle frame, or an<br/>--idle frame, in the<br/>innermost ten frames?"}
-    I -->|yes| WW["WAITING FOR WORK"]
-    I -->|no| P{"Perch shape?<br/>one waiter, no holder seen,<br/>two parks or more,<br/>over half the window"}
-    P -->|yes| WS["WAITING FOR WORK<br/>recognised by shape"]
-    P -->|no| M{"Pieces of one lock<br/>the collector moved?"}
-    M -->|yes| MV["Contention, labelled<br/>MOVED BY THE COLLECTOR"]
-    M -->|no| C["Contention"]
-```
+![Classify monitor enters and parks with blockers as contention or waiting for work using stack and lock shape. A lock moved by GC keeps its contention label.](../images/jfrq-lock-kind.svg)
 
 **Waiting for work is not contention.** On a server most parks are workers sitting on
 their own empty queue. Ranked by duration they outrank every contended lock: in one 2m39s
@@ -82,19 +70,7 @@ queue on the registry while the housekeeper holds it; the housekeeper releases i
 event of `event-loop-3-1` names `event-loop-3-2` as the previous owner; the chain names the
 housekeeper:
 
-```mermaid
-sequenceDiagram
-    participant H as housekeeper
-    participant L2 as event-loop-3-2
-    participant L1 as event-loop-3-1
-    Note over H: holds SessionRegistry
-    L2->>H: blocks entering the monitor
-    L1->>H: blocks entering the monitor
-    H-->>L2: releases after about 170 ms
-    L2-->>L1: releases after microseconds
-    Note over L1: event: previousOwner = event-loop-3-2
-    Note over L1: jfrq: held by housekeeper,<br/>handed on through event-loop-3-2
-```
+![The housekeeper holds the monitor while two event loops wait. The previous owner was a brief intermediary; following its wait identifies the longer holder.](../images/jfrq-lock-handoff.svg)
 
 `--thread`, `--min` and `--class` apply *after* resolution, to what is listed, never to
 what is walked: the wait that names the real holder is usually a short one by a thread

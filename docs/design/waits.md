@@ -8,7 +8,7 @@ and everything built on it: `ReentrantLock`, `Condition`, the `java.util.concurr
 queues). Both are thresholded: `20 ms` in `default`, `10 ms` in `profile` (JDK 25's
 `lib/jfr/*.jfc`), so a wait shorter than its threshold is not in the file and the totals
 are those of the waits above it. The `Thresholds` line prints both as recorded;
-`run2/d-1257.jfr` was recorded at `10 ms` for waits and `1 ms` for parks. `locks` reads
+One desktop recording was made at `10 ms` for waits and `1 ms` for parks. `locks` reads
 neither the same way: it leaves monitor waits out (a thread in `wait()` chose to wait for a
 notification) and reads parks as contention for a lock, holder and all. `waits` asks
 another question, what the waiting thread was doing, so it reads both and never looks at
@@ -25,7 +25,7 @@ filter runs once per thread and once per class, not per event.
 use (the innermost frame outside the JDK, or under `--app`'s prefixes), and each site by the
 frame below it, by the rule `hot` uses (`SiteKey.below`): the outermost frame under the site
 that is outside the JDK, else the frame the site called. No rule names a toolkit: to split
-by a library's frames, `--app` names its package, a JDK package included. On `d-1257.jfr`,
+by a library's frames, `--app` names its package, a JDK package included. In that recording,
 the event thread's waits on the Metal render queue's flusher:
 
 | Command | Site | Time | Waits | Below |
@@ -51,10 +51,10 @@ with `--timing`, no filter, median of three runs, against `info` on the same fil
 
 | File | Size | Waits + parks | `waits` read + analyse | `info` read + analyse |
 |---|---|---|---|---|
-| `run2/d-1357.jfr` | 20 MB | 25,140 + 122,465 | 228 + 24.0 ms | 258 + 4.3 ms |
-| `jfrq-dogfood-3/exit-final.jfr` | 41 MB | 1,776 + 117,812 | 268 + 19.3 ms | 286 + 11.1 ms |
+| Desktop recording A | 20 MB | 25,140 + 122,465 | 228 + 24.0 ms | 258 + 4.3 ms |
+| Desktop recording B | 41 MB | 1,776 + 117,812 | 268 + 19.3 ms | 286 + 11.1 ms |
 
-**Checked against.** Two scripts over `jfr print --stack-depth 64` output of `d-1257.jfr`.
+**Checked against.** Two scripts over `jfr print --stack-depth 64` output from the first desktop recording discussed above.
 `edt_flush_ab.py` (waits on `MTLRenderQueue$QueueFlusher` by `AWT-EventQueue` threads):
 25.3 s in 1,137, under `CSSBorder` 19.0 s in 829, longest 57 ms; `jfrq waits --thread
 'AWT-EventQueue-*' --class '*QueueFlusher'` gives the same, the `CSSBorder` share under

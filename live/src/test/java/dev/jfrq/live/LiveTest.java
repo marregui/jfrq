@@ -342,7 +342,7 @@ class LiveTest {
         final Run overDump = run(PID, "full", "--out", file.toString(), "--state", state.toString(), "--", "info",
                 "--html", file.toString());
         assertEquals(2, overDump.status());
-        assertTrue(overDump.err().contains("is a recording being read"), overDump.err());
+        assertTrue(overDump.err().contains("This path is an input recording"), overDump.err());
         final Run noBaseline = run(PID, "full", "--out", file.toString(), "--state", state.toString(), "--", "alloc",
                 "--baseline", dir.resolve("t0.jfr").toString());
         assertEquals(1, noBaseline.status());
@@ -353,7 +353,7 @@ class LiveTest {
         final Run overBaseline = run(PID, "delta", "--out", t1.toString(), "--state", state.toString(), "--", "alloc",
                 "--baseline", t1.toString());
         assertEquals(2, overBaseline.status());
-        assertTrue(overBaseline.err().contains("is the file the dump is written to"), overBaseline.err());
+        assertTrue(overBaseline.err().contains("This path is also an input to the question"), overBaseline.err());
         assertEquals("an earlier dump", Files.readString(t1));
         // Nothing was dumped and no cursor was written.
         assertFalse(Files.exists(file));

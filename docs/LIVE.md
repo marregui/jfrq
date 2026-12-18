@@ -1,5 +1,9 @@
 # Asking a running JVM: `jfrq-live`
 
+![The JVM keeps recording while jfrq-live copies sealed chunks into a file that jfrq can read.](images/jfrq-live.svg)
+
+## In one paragraph
+
 `jfrq` reads a finished file. A JVM that is recording has no finished file: the recording
 ends in a chunk that is still open, the JDK parser blocks on that chunk indefinitely, and
 `jfrq` refuses it ([design, section 3](design/README.md#3-damaged-and-unusual-files)). To follow an application while it
@@ -405,3 +409,9 @@ jfrq-live $! stop
 The first `full` shows the `SessionRegistry` convoy that [TUTORIAL.md](TUTORIAL.md)
 walks through; each `delta` shows whether it is still there, in the window since the
 last look, without ever stopping the service or its recording.
+
+## Where next
+
+- [Start with an offline recording](USAGE.md#3-synopsis)
+- [Choose JVM recording settings](RECORDING.md#2-the-recommended-settings)
+- [Read the JSON answer](JSON.md)
