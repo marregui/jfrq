@@ -10,7 +10,7 @@ what the file holds against what was asked, and runs the `jfrq` question on it.
 ```
 jfrq-live 4242 start --max-age 10m                            # a recording in the JVM, bounded
 jfrq-live 4242 full  -- stalls --thread 'event-loop-*'         # everything so far
-jfrq-live 4242 delta -- stalls --thread 'event-loop-*'         # what happened since
+jfrq-live 4242 delta --out t1.jfr -- stalls --thread 'event-loop-*'  # what happened since
 jfrq-live 4242 delta --out t2.jfr -- alloc --baseline t1.jfr   # the rate change between two windows
 jfrq-live 4242 again -- locks                                  # the previous window, another question
 jfrq-live 4242 stop
@@ -101,8 +101,9 @@ This is what `jcmd <pid> JFR.dump` does, driven over JMX instead of a diagnostic
    goes to the clone. The newest events are therefore in a finished chunk, and the
    recording itself keeps running untouched.
 2. **Stream the clone's chunks that overlap the window** into the file, in 128 KiB blocks
-   over the local JMX connector. The JVM selects whole chunks: every chunk whose
-   `[start, end]` touches `[begin, end]` of the window. Events are never cut.
+   over the local JMX connector. A dump contains whole chunks. A chunk that
+   starts at the end of the requested window is excluded. To restrict events
+   within those chunks, use `--from` and `--to` on the offline question.
 3. **Close the clone.** Nothing is left behind in the JVM. A dump interrupted by Ctrl-C
    or `SIGTERM` leaves nothing either:
    - A shutdown hook, in place from before the clone exists until it is closed, removes
@@ -236,8 +237,11 @@ stderr, not a failure.
 
 ```
 jfrq-live 4242 watch --every 30m --for 2h --histo --ask health --ask "stalls --thread 'AWT-EventQueue-*'"
-jfrq-live 4242 histo --out before.txt                 # one class histogram
-jfrq-live growth before.txt after.txt later.txt       # the classes that grew from each to the next
+jfrq-live 4242 histo --out before.txt
+# Let the service run between captures.
+jfrq-live 4242 histo --out after.txt
+jfrq-live 4242 histo --out later.txt
+jfrq-live growth before.txt after.txt later.txt
 ```
 
 `watch` is the loop of section 1 run by one process for a set time. It attaches once and

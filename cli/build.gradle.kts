@@ -17,6 +17,8 @@ dependencies {
     implementation(project(":core"))
     testImplementation(libs.junit.jupiter)
     testImplementation(testFixtures(project(":core")))
+    testImplementation(libs.commonmark)
+    testImplementation(libs.commonmark.gfm.tables)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
@@ -30,6 +32,8 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.test {
     useJUnitPlatform()
     maxHeapSize = "1g"
+    // OptionsTest reads the command pages: a change to one reruns it.
+    inputs.dir(rootProject.file("docs")).withPropertyName("docs")
     testLogging {
         events("failed", "skipped")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
