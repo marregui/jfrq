@@ -17,7 +17,7 @@ the text report.
 ## Conventions
 
 - **Schema.** Every document starts with `tool` (`"jfrq"`), `version` (the tool's),
-  `schema` (an integer, now `1`) and `command`. A field may be added without changing
+  `schema` (an integer, `1` in 0.2.1 and `2` in 0.3) and `command`. A field may be added without changing
   `schema`; renaming or removing one, or changing what it means, changes `schema`. A fix
   that makes a field measure what this document already says it measures does not change
   `schema`.
@@ -48,7 +48,7 @@ the text report.
 
 ## Setting changes
 
-A report includes change fields when a setting takes more than one applicable value in the window. An entry has a raw JFR `value` string and an `atOffsetNanos` measured from the start of the file. The starting entry is placed at the start of the window or where the event was first enabled, whichever is later. Period, threshold and throttle histories only include values in force while the event was enabled. A change at the exclusive end is outside the window. The grouped change fields are JSON objects keyed by event type, each holding an array of entries. Info groups its entries by event row and adds the `setting` name to each entry.
+A report includes change fields when a setting takes more than one applicable value in the window. An entry has a raw JFR `value` string or `null` and an `atOffsetNanos` measured from the start of the file. A `null` value marks the setting as unknown from that point. On joined recordings, one JVM run’s setting does not stand in for another run that did not record it. The starting entry is placed at the start of the window or where the event was first enabled, whichever is later. Period, threshold and throttle histories only include values in force while the event was enabled. A change at the exclusive end is outside the window. The grouped change fields are JSON objects keyed by event type, each holding an array of entries. Info groups its entries by event row and adds the `setting` name to each entry.
 
 ## Bucketed series
 
@@ -82,8 +82,9 @@ A ranked row can include a `series` object for its [time buckets](USAGE.md#time-
 | `threadsAlive.atStart`, `.started`, `.ended`, `.atEnd` | the census of platform threads; alive at start plus started minus ended is alive at end |
 | `settingsKnown` | whether the file carries its settings (`jdk.ActiveSetting`) |
 | `thresholded`, `throttled` | the event types whose threshold suppresses something, and the throttled ones |
+| `eventTypesFound`, `threadFamiliesFound` | Event types and thread families before the `--top` limit. |
 | `eventTypes[]` | `type`, `count`, `enabled`, `thresholdNanos`, `period` (as recorded, e.g. `"10 ms"`, `"everyChunk"`), `periodNanos`, `throttle` |
-| `eventTypes[].changes[]` | For settings that changed in the window, each distinct value as `setting`, `atOffsetNanos`, `value`. The existing scalar fields describe the last applicable values. |
+| `eventTypes[].changes[]` | For settings that changed in the window, each distinct value as `setting`, `atOffsetNanos`, `value`. The scalar fields describe the last applicable values, with `null` when the setting is unknown there. |
 | `threadFamilies[]` | `family` (`pool-N-thread-N`), `glob` (a `--thread` value that matches every thread of the family; a family of one gets its name escaped, which matches only it, while a wildcard can also reach another family's thread: `Netty-worker-*` matches `Netty-worker-main`), `threads`, `seen`, `virtual` (how many are virtual threads: no census covers them, so their life counts are `null`), `aliveAtStart`, `started`, `ended`, `aliveAtEnd`, `attached` (how many native code attached to the JVM, whose starts carry no stack and no parent thread; `null` when the starts do not say), `cpuShare` (the family's share of the JVM's CPUs across the window, from `jdk.ThreadCPULoad`, without the readings `threadCpu.readingsLeftOut` counts; `null` when the recording has no readings or the family is outside them. The JVM's CPUs are its active processor count: the machine's, unless `-XX:ActiveProcessorCount`, a container limit or a CPU affinity mask sets fewer), `example`, `alsoMatches` (other family selectors this row’s glob also matches) |
 | `threadCpu` | `share` (every Java thread's, the same rule), `readings` (the readings counted), `readingsLeftOut` (two kinds, the VM's own `main` excepted. First, a reading whose stretch is not in the file: its thread has no start and no earlier reading in the file, and either the reading is at the first evaluation of a thread alive before the recording, or the recording has no `jdk.ThreadStart`. Second, the readings of a thread native code attached, up to and including its first below one core: they hold CPU the native thread used before the attach); `null` values without readings |
 | `starts` | `null` without `--thread`; with it: `glob`, `threads`, `starts`, `attached`, `first`, `firstOffsetNanos`, `last`, `lastOffsetNanos`, `peaks[]` (`windowNanos` of 100 ms and of 1 s, the most starts `count` in one window of that width, and when the first such window began: `start`, `offsetNanos`), `creatorsFound`, `creators[]` (`site`: the innermost frame outside the JDK in the starting thread's stack, or `<attached from native code>`, or `(no stack)`; `starts`, `share`, `parents`: the threads that started them; `stack`, from the site down) |

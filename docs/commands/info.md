@@ -36,6 +36,8 @@ Event counts are exact for the events in the selected span. `jdk.ActiveSetting` 
 
 ## 5. Limits
 
+When a joined run did not record a setting, info leaves it unknown for that run. It does not borrow a value from a neighbouring run. Counts still show the events present. Where a setting changes to an unknown value, text marks it as unknown and [JSON schema 2](../JSON.md#setting-changes) uses `null`.
+
 A worker parked throughout the window can appear in the census even if no activity event names it. Dashes in the census columns mean the evidence is missing. This includes virtual threads, which the platform-thread census cannot count.
 
 ## Where next

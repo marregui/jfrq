@@ -11,9 +11,9 @@ and the line now leaves those out and sorts by name, so two runs of the same fil
 the same line and two reports diff. The zeroes are still in the per-type table below,
 where they are a fact about one event type rather than a claim about the recording. The
 thread count is the threads *seen in events*, which is why it moves with the window's activity rather than matching a thread dump, and it is
-labelled as such; the `THREADS` section folds them into families by replacing each run
-of digits with `N`, because that is what a pool varies per worker and what a `--thread`
-glob has to match.
+labelled as such. Internally, family keys replace digit runs with `N`. The text
+`THREADS` table prints a selector accepted by `--thread`, and notes when the
+selector can also reach another family's threads.
 
 **The census.** Seen is not alive, and on a live node the difference read as a leak: one family was 28
 threads in one window and 42 in the next, another 39 then 64, while `jstack` a minute
