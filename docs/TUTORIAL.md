@@ -78,7 +78,7 @@ Chunks     1
 Sampling   ExecutionSample 10.0 ms, NativeMethodSample 10.0 ms
 Thresholds Compilation 100 ms, CompilerPhase 10.0 s, FileForce 10.0 ms, FileRead 1.00 ms, FileWrite 1.00 ms, JavaMonitorEnter 1.00 ms, JavaMonitorWait 1.00 ms, SocketRead 1.00 ms, SocketWrite 1.00 ms, ThreadPark 1.00 ms, ThreadSleep 1.00 ms, VirtualThreadPinned 20.0 ms, ZPageAllocation 1.00 ms
 Throttled  JavaExceptionThrow 300/s, ObjectAllocationSample 1000/s
-Allocation ObjectAllocationSample 1000/s
+Allocation ObjectAllocationSample 1000/s, ObjectAllocationInNewTLAB off
 
 Event type                      Count  Enabled  Threshold  Period
 jdk.ThreadPark                  16675  yes      1.00 ms    

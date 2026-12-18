@@ -188,6 +188,8 @@ public final class Smoke {
             check(expected.equals(actual), recording + ": jfrq info counts " + actual + " chunk(s), jfr summary "
                     + expected);
             check(!(info.out() + info.err()).contains("WARNING"), recording + ": jfrq info warns\n" + tail(info.out()));
+            check(!actual.matches("[01]"), recording + ": " + actual + " chunk(s): a rotated recording has at least 2");
+            System.out.println(recording + ": " + actual + " chunk(s), as jfr summary counts");
         }
     }
 
