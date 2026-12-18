@@ -407,6 +407,20 @@ public final class RecordingSummary {
     }
 
     /**
+     * Fills, per family glob of {@code familyThreads}, its threads in {@link ThreadRef#ORDER} into {@code members}
+     * and what {@code --thread} takes to select it ({@link #selector}) into {@code selectors}.
+     */
+    public static void selectors(final Map<String, Set<ThreadRef>> familyThreads,
+            final Map<String, List<ThreadRef>> members, final Map<String, String> selectors) {
+        for (final Map.Entry<String, Set<ThreadRef>> e : familyThreads.entrySet()) {
+            final List<ThreadRef> sorted = new ArrayList<>(e.getValue());
+            sorted.sort(ThreadRef.ORDER);
+            members.put(e.getKey(), sorted);
+            selectors.put(e.getKey(), selector(sorted.getFirst().name(), sorted.size()));
+        }
+    }
+
+    /**
      * What {@code --thread} takes to select a family of {@code count} threads whose first is
      * {@code example}: a family of one by its thread's name, a larger one by its glob
      * ({@code event-loop-*}). {@code info}, {@code hot} and {@code procs} print a family by it.
