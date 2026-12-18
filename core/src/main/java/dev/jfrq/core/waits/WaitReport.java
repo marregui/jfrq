@@ -25,7 +25,7 @@ import dev.jfrq.core.util.Durations;
  * @param minNanos   the shortest wait reported, by its time inside the span ({@code --min}); 0 reports all
  * @param totalNanos the time of every wait reported
  * @param waits      how many waits are reported
- * @param clipped    how many of them began before the span or ended after it, and count only the part inside
+ * @param clipped    how many of them {@link RecordingInfo#clip} cut, counted for the part it keeps
  * @param classes    the waits by event type and class waited on
  */
 public record WaitReport(RecordingInfo info, String siteKey, long minNanos, long totalNanos, long waits, long clipped,
@@ -53,8 +53,8 @@ public record WaitReport(RecordingInfo info, String siteKey, long minNanos, long
 
     /** What text and HTML say of the {@link #clipped} waits; only printed when there are any. */
     public String clippedNote() {
-        return clipped + (clipped == 1 ? " wait" : " waits") + " began before " + info.spanName()
-                + " or outlived it; only the part inside it is counted";
+        return clipped + (clipped == 1 ? " wait " : " waits ") + info.clippedWhat() + "; only the part inside "
+                + info.spanName() + " is counted";
     }
 
     /** The event a wait came from; JSON names it by the constant's name. */
@@ -79,7 +79,9 @@ public record WaitReport(RecordingInfo info, String siteKey, long minNanos, long
      * @param waits      how many
      * @param maxNanos   the longest single wait
      * @param sites      its waits by site
-     * @param timeline   its waits' time per {@code --bucket}, each wait split across the buckets it overlaps
+     * @param timeline   its waits' time per {@code --bucket}, the time each one counts split across the buckets
+     *                   it overlaps, any part outside the span in the bucket at that end: the buckets add up to
+     *                   {@code totalNanos}
      */
     public record Monitor(Kind kind, String className, long totalNanos, long waits, long maxNanos, List<Site> sites,
             Series timeline) {

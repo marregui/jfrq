@@ -41,7 +41,7 @@ import dev.jfrq.core.util.ClassNames;
  * <p>The thread and class filters run once per thread and once per class, not per event. A kept
  * wait is its start, its end and its interned stack appended to its class's lists; the span the
  * time is clipped to is known only in {@link #finish}, which clips each wait the way
- * {@code locks} does ({@link Interval#clampTo}) and resolves the site once per distinct stack.
+ * {@code locks} does ({@link RecordingInfo#clip}) and resolves the site once per distinct stack.
  * The notifier of a wait is not read: the question is what the waiting thread was doing.
  */
 public final class WaitCollector implements JfrReader.Sink {
@@ -138,23 +138,22 @@ public final class WaitCollector implements JfrReader.Sink {
 
     @Override
     public void finish(final RecordingInfo info) {
-        final Interval window = info.span();
         final List<WaitReport.Monitor> rows = new ArrayList<>();
         final long[] totals = new long[3];
-        monitors(WaitReport.Kind.WAIT, waits, window, rows, totals);
-        monitors(WaitReport.Kind.PARK, parks, window, rows, totals);
+        monitors(WaitReport.Kind.WAIT, waits, info, rows, totals);
+        monitors(WaitReport.Kind.PARK, parks, info, rows, totals);
         rows.sort(Comparator.comparingLong(WaitReport.Monitor::totalNanos).reversed()
                 .thenComparing(WaitReport.Monitor::className).thenComparing(WaitReport.Monitor::kind));
         report = new WaitReport(info, key.description(), minNanos, totals[0], totals[1], totals[2],
                 List.copyOf(rows));
     }
 
-    /** A row per class of {@code byClass} with time inside {@code window}; {@code totals}: time, waits, clipped. */
-    private void monitors(final WaitReport.Kind kind, final ObjObjHashMap<String, Waits> byClass, final Interval window,
-            final List<WaitReport.Monitor> rows, final long[] totals) {
+    /** A row per class of {@code byClass}, by {@link RecordingInfo#clip}; {@code totals}: time, waits, clipped. */
+    private void monitors(final WaitReport.Kind kind, final ObjObjHashMap<String, Waits> byClass,
+            final RecordingInfo info, final List<WaitReport.Monitor> rows, final long[] totals) {
         for (int s = 0, n = byClass.slots(); s < n; s++) {
             if (byClass.hasKeyAtSlot(s) && byClass.valueAtSlot(s) != null) {
-                final WaitReport.Monitor row = monitor(kind, byClass.keyAtSlot(s), byClass.valueAtSlot(s), window,
+                final WaitReport.Monitor row = monitor(kind, byClass.keyAtSlot(s), byClass.valueAtSlot(s), info,
                         totals);
                 if (row != null) {
                     rows.add(row);
@@ -164,13 +163,14 @@ public final class WaitCollector implements JfrReader.Sink {
     }
 
     private WaitReport.Monitor monitor(final WaitReport.Kind kind, final String cls, final Waits w,
-            final Interval window, final long[] totals) {
+            final RecordingInfo info, final long[] totals) {
         // Per distinct stack first: the site and the frame below it are resolved once per stack.
         final Map<Stack, Acc> byStack = new IdentityHashMap<>();
-        final Series.Builder timeline = Series.over(window, bucketNanos);
+        final Series.Builder timeline = Series.over(info.span(), bucketNanos);
         for (int i = 0, n = w.stacks.size(); i < n; i++) {
             final Interval whole = new Interval(w.startsNanos.getQuick(i), w.endsNanos.getQuick(i));
-            final long insideNanos = whole.clampTo(window).duration();
+            final Interval counted = info.clip(whole);
+            final long insideNanos = counted.duration();
             if (insideNanos <= 0 || insideNanos < minNanos) {
                 continue;
             }
@@ -178,7 +178,7 @@ public final class WaitCollector implements JfrReader.Sink {
                 totals[2]++;
             }
             byStack.computeIfAbsent(w.stacks.getQuick(i), _ -> new Acc()).add(insideNanos);
-            timeline.span(whole.start(), whole.end());
+            timeline.counted(counted.start(), counted.end());
         }
         if (byStack.isEmpty()) {
             return null;

@@ -646,9 +646,9 @@ final class Text {
         sb.append(String.format(Locale.ROOT, "%-10s %s across %d wait%s\n", "Blocked", Durations.format(r.totalNanos()),
                 r.waits().size(), r.waits().size() == 1 ? "" : "s"));
         if (r.clippedCount() > 0) {
-            sb.append(String.format(Locale.ROOT, "%-10s %d wait%s began before %s or outlived it; "
-                            + "only the part inside it is counted\n", "Note", r.clippedCount(),
-                    r.clippedCount() == 1 ? "" : "s", r.info().spanName()));
+            sb.append(String.format(Locale.ROOT, "%-10s %d wait%s %s; only the part inside %s is counted\n",
+                    "Note", r.clippedCount(), r.clippedCount() == 1 ? "" : "s", r.info().clippedWhat(),
+                    r.info().spanName()));
         }
         if (!r.moved().isEmpty()) {
             sb.append(String.format(Locale.ROOT, "%-10s %s of it on locks the collector probably moved from under "
