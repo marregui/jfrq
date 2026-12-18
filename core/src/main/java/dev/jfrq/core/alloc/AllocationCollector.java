@@ -26,6 +26,7 @@ import dev.jfrq.core.jfr.Transient;
 import dev.jfrq.core.model.Interner;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.util.ClassNames;
 import dev.jfrq.core.util.Glob;
 
@@ -128,6 +129,9 @@ public final class AllocationCollector implements JfrReader.Sink {
     /** What {@link #counted} returns when no thread has a counter's stretch: a sum of growths is never negative. */
     private static final long NOT_COUNTED = -1;
 
+    /** The bucket width that asks for no {@link #timeline}: a width is never negative. */
+    private static final long NO_TIMELINE = -1;
+
     /** {@code null} when {@code --thread} keeps every thread, so no event pays a probe for it. */
     private final ThreadFilter threads;
     /** Whether a sample or TLAB event that names no thread passes {@code --thread}, decided once. */
@@ -138,8 +142,10 @@ public final class AllocationCollector implements JfrReader.Sink {
     private final Accumulator tlab;
     private final ObjLongHashMap<ThreadRef> counterSlot = new ObjLongHashMap<>(256);
     private final LongList counters = new LongList(256 * COUNTER_STRIDE);
+    private final long timelineBucketNanos;
     private Interner interner = new Interner();
     private AllocationReport report;
+    private Series timeline;
 
     /**
      * @param threads which threads' allocation is estimated and counted, by name ({@code --thread}); an
@@ -149,11 +155,25 @@ public final class AllocationCollector implements JfrReader.Sink {
      *                report has none ({@link AllocationReport#NOT_BY_CLASS})
      */
     public AllocationCollector(final Predicate<String> threads, final Optional<Glob> classes) {
+        this(threads, classes, NO_TIMELINE);
+    }
+
+    /**
+     * As {@link #AllocationCollector(Predicate, Optional)}, also keeping the estimate's bytes per
+     * bucket of time ({@link #timeline}).
+     *
+     * @param timelineBucketNanos the bucket asked for, as {@link Series#over} takes it
+     *                            ({@link Series#AUTO} for {@code auto})
+     */
+    public AllocationCollector(final Predicate<String> threads, final Optional<Glob> classes,
+            final long timelineBucketNanos) {
         this.threads = threads instanceof final Glob g && g.isAny() ? null : new ThreadFilter(threads);
         this.noThreadPasses = threads.test(Absent.NO_THREAD);
         this.classFiltered = classes.isPresent();
-        this.sampled = new Accumulator(true, 1, classes.orElse(null));
-        this.tlab = new Accumulator(false, TLAB_BUCKET_NANOS, classes.orElse(null));
+        this.timelineBucketNanos = timelineBucketNanos;
+        final boolean timeline = timelineBucketNanos != NO_TIMELINE;
+        this.sampled = new Accumulator(true, 1, classes.orElse(null), timeline);
+        this.tlab = new Accumulator(false, TLAB_BUCKET_NANOS, classes.orElse(null), timeline);
     }
 
     @Override
@@ -335,6 +355,14 @@ public final class AllocationCollector implements JfrReader.Sink {
                 new AllocationReport.Dropped(chosen.virtualFirsts, chosen.virtualFirstBytes),
                 new AllocationReport.Dropped(chosen.carrierHistories, chosen.carrierHistoryBytes), estimated,
                 classFiltered, chosen.leftOut);
+        if (timelineBucketNanos != NO_TIMELINE) {
+            final Series.Builder builder = Series.over(info.span(), timelineBucketNanos);
+            final LongList times = chosen.times;
+            for (int i = 0, n = times == null ? 0 : times.size(); i < n; i += 2) {
+                builder.point(times.getQuick(i), times.getQuick(i + 1));
+            }
+            timeline = builder.build();
+        }
     }
 
     /**
@@ -404,6 +432,18 @@ public final class AllocationCollector implements JfrReader.Sink {
             throw new IllegalStateException("no recording has been read");
         }
         return report;
+    }
+
+    /**
+     * The report's estimate per bucket of the span read, each kept sample's weight (or TLAB
+     * event's size) at its own time: the buckets add up to {@link AllocationReport#totalBytes}.
+     * Available after {@link JfrReader#read}, from a collector built with a bucket.
+     */
+    public Series timeline() {
+        if (timeline == null) {
+            throw new IllegalStateException("no timeline: no bucket was asked for, or no recording has been read");
+        }
+        return timeline;
     }
 
     private static <K> Map<K, Long> toMap(final ObjLongHashMap<K> map) {
@@ -526,15 +566,23 @@ public final class AllocationCollector implements JfrReader.Sink {
         private final ObjLongHashMap<String> classVerdicts = new ObjLongHashMap<>(256);
         /** Whether a filter left out any event, so an empty result still answers from this family. */
         boolean leftOut;
+        /**
+         * What went into and out of {@link #total}, as (time, bytes) pairs, bytes negative for a
+         * sample taken back out, so the pairs add up to it; {@code null} when no timeline was asked
+         * for, or once {@link #untimed}.
+         */
+        LongList times;
 
         /**
          * @param classes which allocated classes are kept ({@code --class}), by JVM name or as printed;
          *                {@code null} keeps every class without asking
          */
-        Accumulator(final boolean dropFirstPerThread, final long bucketNanos, final Predicate<String> classes) {
+        Accumulator(final boolean dropFirstPerThread, final long bucketNanos, final Predicate<String> classes,
+                final boolean timeline) {
             this.dropFirstPerThread = dropFirstPerThread;
             this.bucketNanos = bucketNanos;
             this.classes = classes;
+            this.times = timeline ? new LongList(1024) : null;
         }
 
         /**
@@ -552,6 +600,10 @@ public final class AllocationCollector implements JfrReader.Sink {
             final boolean kept = keeps(className);
             if (kept) {
                 add(bytes, threadName, className, site, virtual && dropFirstPerThread);
+                if (times != null) {
+                    times.add(time);
+                    times.add(bytes);
+                }
                 if (virtual) {
                     keepIfHeavy(thread, time, bytes, threadName, className, site);
                 }
@@ -645,7 +697,7 @@ public final class AllocationCollector implements JfrReader.Sink {
                 }
                 carrierHistories++;
                 carrierHistoryBytes += h.bytes;
-                takeOut(h.threadName, h.cls, h.site, h.bytes, true);
+                takeOut(h.time, h.threadName, h.cls, h.site, h.bytes, true);
             }
             heavyCount = 0;
         }
@@ -678,6 +730,7 @@ public final class AllocationCollector implements JfrReader.Sink {
         /** Stops keeping time, and forgets what was kept. */
         void untimed() {
             timed = false;
+            times = null;
             for (int s = 0, n = firsts.slots(); s < n; s++) {
                 if (firsts.hasKeyAtSlot(s)) {
                     firsts.valueAtSlot(s).buckets = null;
@@ -756,15 +809,19 @@ public final class AllocationCollector implements JfrReader.Sink {
                     virtualFirsts++;
                     virtualFirstBytes += f.bytes;
                 }
-                takeOut(f.threadName, f.cls, f.site, f.bytes, virtual);
+                takeOut(f.time, f.threadName, f.cls, f.site, f.bytes, virtual);
             }
             firsts.clear();
         }
 
         /** Takes one sample back out of the totals and every breakdown. */
-        private void takeOut(final String threadName, final String cls, final Stack site, final long bytes,
-                             final boolean virtual) {
+        private void takeOut(final long time, final String threadName, final String cls, final Stack site,
+                final long bytes, final boolean virtual) {
             total -= bytes;
+            if (times != null) {
+                times.add(time);
+                times.add(-bytes);
+            }
             samples--;
             subtract(byThread, threadName, bytes);
             subtract(byClass, cls, bytes);
