@@ -16,15 +16,7 @@ them. On the 39-minute soak recording it takes 274 ms, against 327 ms for `info`
 The additional health tables use `jdk.ObjectAllocationOutsideTLAB`, the
 `G1HeapRegionSize` value of `jdk.UnsignedLongFlag`, and `jdk.ExecuteVMOperation`.
 
-```mermaid
-flowchart LR
-    G["Collector events<br/>GarbageCollection, EvacuationFailed,<br/>GCHeapSummary, GCConfiguration"] --> FI["Findings<br/>ranked, first and last time"]
-    G --> TR["Trends<br/>start, end, range, floors"]
-    ST["Once-a-second statistics<br/>CPULoad, ResidentSetSize,<br/>JavaThreadStatistics"] --> TR
-    EX["ExceptionStatistics,<br/>JavaExceptionThrow, JavaErrorThrow"] --> TC["Throwables<br/>exact total, by class and site"]
-    CPU["ThreadCPULoad"] --> TCPU["The threads' own CPU,<br/>checked against JVM CPU on macOS"]
-    NMT["NativeMemoryUsage<br/>with NMT on"] --> NM["Native memory<br/>by category"]
-```
+![Collector and JVM events support findings, trends, throwable counts, per-thread CPU and native memory evidence.](../images/jfrq-health-sources.svg)
 
 **Findings are only what the JVM reported.** Each is one of a fixed list, ranked in this
 order: an `OutOfMemoryError` created; a collection that failed to evacuate; a full
@@ -206,7 +198,7 @@ given: span, findings, GC time, the longest pause, heap after GC floors, residen
 live threads from first to last, threads started, the JVM's and the threads' CPU, and
 throwables per second, then each recording's warnings and findings under its name. A label
 is the file name, or as many directories above it as it takes to tell the recordings apart
-(`n1/run/node.jfr`), or its whole path when the same file is given twice, which is a usage
+(`node-1/capture.jfr`), or its whole path when the same file is given twice, which is a usage
 error. The JSON has a `reports` array, each element a `health` document's `recording` and
 fields without the envelope (`tool`, `version`, `schema`, `command`), which the comparison
 document carries once.
@@ -214,7 +206,7 @@ document carries once.
 A killed JVM leaves its repository directory of chunks rather than a recording. Given that directory, or
 the `repository=` directory that holds one per JVM (named by start time and pid), `jfrq`
 points at `jfr assemble`; directories are recognised by the names the JVM gives chunks
-(`2026_10_01_13_37_14.jfr`), so a directory of finished recordings is not mistaken for one.
+(`finished-capture.jfr`), so a directory of finished recordings is not mistaken for one.
 The newest chunk is the one the JVM was writing: unfinished, and unreadable by the JDK's own
 `jfr summary` too (it reports the stream stuck in a locked state). `jfrq` refuses the
 assembled file for it and names the size to cut it to, which keeps the finished chunks: on a

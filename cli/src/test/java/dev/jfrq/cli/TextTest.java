@@ -17,6 +17,7 @@ import dev.jfrq.core.coll.LongList;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.health.ThreadCpu;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.locks.Wait;
@@ -91,7 +92,9 @@ class TextTest {
         final String text = Text.locks(new ContentionReport(window(), List.of(blocked(400, 1_900))), 15, 4, false);
         // A whole read cuts a wait only at the start: the note says that much and no more.
         assertTrue(text.contains("Note       1 wait began before the recording; "
-                + "only the part inside the recording is counted\n"), text);
+                + "the time before its start is not counted\n"), text);
+        final String html = Html.locks(new ContentionReport(window(), List.of(blocked(400, 1_900))), 15, 4, false);
+        assertTrue(html.contains("1 wait began before the recording; the time before its start is not counted"), html);
         // The whole wait is 1.5 s; 900 ms of it is inside the window, and that is what is reported.
         assertTrue(text.contains("Blocked    900 ms across 1 wait\n"), text);
         assertTrue(text.contains("90.0%"), text);
@@ -287,6 +290,56 @@ class TextTest {
         final String row = text.lines().filter(l -> l.startsWith("jdk.GCPhasePause ")).findFirst().orElseThrow();
         assertTrue(row.contains("no from +0.000s, yes from +0.500s"), row);
         assertTrue(text.contains("Thresholds JavaMonitorEnter 20.0 ms from +0.000s, 0 ns from +0.500s\n"), text);
+    }
+
+    /// An event type the settings say was disabled is `off`, though the throttle it kept applied to nothing; one
+    /// enabled with no threshold, period or throttle is not listed, as before.
+    @Test
+    void infoSaysOffForATypeTheSettingsDisabled() {
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1_000 * MS), 1, Map.of(),
+                Map.of("jdk.ObjectAllocationSample", Map.of("enabled", "false", "throttle", "off"),
+                        "jdk.ObjectAllocationInNewTLAB", Map.of("enabled", "true"),
+                        "jdk.ExecutionSample", Map.of("enabled", "true", "period", "20 ms"),
+                        "jdk.NativeMethodSample", Map.of("enabled", "false", "period", "20 ms")),
+                Set.of(), List.of());
+        final String text = Text.info(info, ThreadCensus.Result.UNKNOWN);
+        assertTrue(text.contains("Allocation ObjectAllocationSample off\n"), text);
+        assertTrue(text.contains("Sampling   ExecutionSample 20.0 ms, NativeMethodSample off\n"), text);
+    }
+
+    /// An enabled type whose throttle is `off` is throttled by nothing: `no limit`, never `off`, which says the type
+    /// was disabled.
+    @Test
+    void infoSaysNoLimitForAnEnabledTypeWithItsThrottleOff() {
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1_000 * MS), 1, Map.of(),
+                Map.of("jdk.ObjectAllocationSample", Map.of("enabled", "true", "throttle", "off")), Set.of(),
+                List.of());
+        final String text = Text.info(info, ThreadCensus.Result.UNKNOWN);
+        assertTrue(text.contains("Allocation ObjectAllocationSample no limit\n"), text);
+    }
+
+    /// A recording with no settings cannot say whether a type was off: the line says it does not know.
+    @Test
+    void infoSaysUnknownWithoutSettings() {
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1_000 * MS), 1, Map.of(),
+                Map.of(), Set.of(), List.of());
+        final String text = Text.info(info, ThreadCensus.Result.UNKNOWN);
+        assertTrue(text.contains("Allocation unknown: the recording has no jdk.ActiveSetting events\n"), text);
+    }
+
+    /// A type turned off partway is a changed setting: its value, then where it is on and where off.
+    @Test
+    void infoShowsWhereATypeIsTurnedOff() {
+        final Interval span = new Interval(0, 1_000 * MS);
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), span, 2, Map.of(),
+                Map.of("jdk.ObjectAllocationSample", Map.of("enabled", "false", "throttle", "150/s")),
+                Set.of(), List.of(), span,
+                Map.of("jdk.ObjectAllocationSample", List.of(new RecordingInfo.Setting(14 * MS, "enabled", "true"),
+                        new RecordingInfo.Setting(14 * MS, "throttle", "150/s"),
+                        new RecordingInfo.Setting(500 * MS, "enabled", "false"))));
+        final String text = Text.info(info, ThreadCensus.Result.UNKNOWN);
+        assertTrue(text.contains("Allocation ObjectAllocationSample 150/s (on from +0.000s, off from +0.500s)\n"),
+                text);
     }
 
     @Test
@@ -846,6 +899,7 @@ class TextTest {
                 new WaitReport.Site("s.Two.run", 60 * MS, 2, 40 * MS, List.of()),
                 new WaitReport.Site("s.Three.run", 40 * MS, 1, 40 * MS, List.of()));
         final WaitReport r = new WaitReport(window(), "the innermost frame outside the JDK", 0, 200 * MS, 14, 0,
+                OutsideSpan.NONE,
                 List.of(new WaitReport.Monitor(WaitReport.Kind.WAIT, "q.Queue", 200 * MS, 14, 40 * MS, sites,
                         Series.over(window().span(), Series.AUTO).build())));
         final String text = Text.waits(r, 15, 1);

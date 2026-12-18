@@ -260,20 +260,86 @@ public final class Jvm implements Closeable {
      * @throws IOException what the call threw, or that the JVM did not answer {@code what} in time
      */
     static <T> T within(final Slow<T> call, final Duration timeout, final String what) throws IOException {
+        return within(call, timeout, what, new Gate());
+    }
+
+    /**
+     * {@link #within(Slow, Duration, String)} for a call whose last step must not happen once
+     * this caller has given up on it: the call passes {@code gate} before that step, and a call
+     * still short of it when the time is up is abandoned there. One already past it has only
+     * local work left, which is waited for, and its answer returned: an interrupt alone does not
+     * stop a remote call, so a call left running would otherwise take its last step after its
+     * caller reported it failed.
+     */
+    static <T> T within(final Slow<T> call, final Duration timeout, final String what, final Gate gate)
+            throws IOException {
         final FutureTask<T> task = new FutureTask<>(call::run);
         final Thread thread = Thread.ofVirtual().name("jfrq-live " + what).start(task);
         try {
             return task.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (final TimeoutException e) {
+            if (!gate.abandon()) {
+                return committed(task, what);
+            }
             thread.interrupt();
             throw new IOException("the JVM did not answer " + what + " in " + Durations.format(timeout),
                     e);
         } catch (final InterruptedException e) {
+            if (!gate.abandon()) {
+                try {
+                    return committed(task, what);
+                } finally {
+                    Thread.currentThread().interrupt();
+                }
+            }
             thread.interrupt();
             Thread.currentThread().interrupt();
             throw new IOException("interrupted while waiting for " + what, e);
         } catch (final ExecutionException e) {
             return rethrow(e.getCause());
+        }
+    }
+
+    /** The answer of a call past its {@link Gate}, whose remaining work is local. */
+    private static <T> T committed(final FutureTask<T> task, final String what) throws IOException {
+        try {
+            // Not bounded (G-7.6): past the gate only the local cursor save is left, the same write
+            // Live makes on its own thread with no bound, and no bound could be right, since a save
+            // cannot be undone once the caller has reported the call failed. The shutdown hook's
+            // interrupt of this thread is the wait's wake-up.
+            return task.get();
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted while waiting for " + what, e);
+        } catch (final ExecutionException e) {
+            return rethrow(e.getCause());
+        }
+    }
+
+    /**
+     * Where a call bounded by {@link #within(Slow, Duration, String, Gate)} commits to its last
+     * step: whichever of {@link #commit()}, by the call, and {@link #abandon()}, by its caller,
+     * comes first decides, and the other then returns false.
+     */
+    static final class Gate {
+
+        private boolean abandoned;
+        private boolean committed;
+
+        /** True when the call may take its last step; false once its caller has given up on it. */
+        synchronized boolean commit() {
+            if (!abandoned) {
+                committed = true;
+            }
+            return committed;
+        }
+
+        /** True when the call will not take its last step; false once it has committed to it. */
+        synchronized boolean abandon() {
+            if (!committed) {
+                abandoned = true;
+            }
+            return abandoned;
         }
     }
 

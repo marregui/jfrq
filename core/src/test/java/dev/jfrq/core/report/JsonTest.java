@@ -16,6 +16,7 @@ import dev.jfrq.core.alloc.AllocationReport;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.health.ThreadCpu;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.model.Frame;
@@ -126,6 +127,9 @@ class JsonTest {
         assertEquals(2_000 * MS, recording.get("durationNanos"));
         assertEquals(List.of("a file warning"), recording.get("warnings"));
         assertEquals(50 * MS, doc.get("gapNanos"));
+        // A sleep or park may read 1 % short of its timeout and still have waited it out; the
+        // recording's own clock error is not measured, so the margin says it is the fallback.
+        assertEquals(0.01, doc.get("timerMargin"));
         assertEquals(20 * MS, map(doc, "samplingPeriodNanos").get("native"));
         assertNull(map(doc, "samplingPeriodNanos").get("java"));
         assertEquals(10 * MS, map(doc, "thresholdNanos").get("jdk.JavaMonitorEnter"));
@@ -324,7 +328,8 @@ class JsonTest {
                                 new RecordingInfo.Setting(500 * MS, "threshold", "0 ns"))));
 
         final Map<String, Object> waits = JsonParser.object(Json.waits(
-                new WaitReport(info, SiteKey.culpritMethod().description(), 0, 0, 0, 0, List.of()), 5, "9.9.9"));
+                new WaitReport(info, SiteKey.culpritMethod().description(), 0, 0, 0, 0, OutsideSpan.NONE,
+                        List.of()), 5, "9.9.9"));
         assertEquals(List.of(Map.of("atOffsetNanos", 0L, "value", "20 ms"),
                 Map.of("atOffsetNanos", 500 * MS, "value", "0 ns")),
                 map(waits, "thresholdChanges").get("jdk.ThreadPark"));

@@ -646,10 +646,11 @@ final class Text {
         sb.append(String.format(Locale.ROOT, "%-10s %s across %d wait%s\n", "Blocked", Durations.format(r.totalNanos()),
                 r.waits().size(), r.waits().size() == 1 ? "" : "s"));
         if (r.clippedCount() > 0) {
-            sb.append(String.format(Locale.ROOT, "%-10s %d wait%s %s; only the part inside %s is counted\n",
+            sb.append(String.format(Locale.ROOT, "%-10s %d wait%s %s; %s\n",
                     "Note", r.clippedCount(), r.clippedCount() == 1 ? "" : "s", r.info().clippedWhat(),
-                    r.info().spanName()));
+                    r.info().clippedRule()));
         }
+        sb.append(line("Note", r.outside().note("wait")));
         if (!r.moved().isEmpty()) {
             sb.append(String.format(Locale.ROOT, "%-10s %s of it on locks the collector probably moved from under "
                             + "%d thread%s: see MOVED BY THE COLLECTOR\n", "Moved", Durations.format(r.movedNanos()),
@@ -1015,6 +1016,7 @@ final class Text {
         if (r.clipped() > 0) {
             sb.append(String.format(Locale.ROOT, "%-10s %s\n", "Note", r.clippedNote()));
         }
+        sb.append(line("Note", r.outside().note("wait")));
         sb.append(wrap(Listing.sites(r.siteKey()), String.format(Locale.ROOT, "%-10s ", "Sites"), " ".repeat(11)));
 
         sb.append("\nBY CLASS WAITED ON (wait: Object.wait on the monitor's class; park: LockSupport.park on the "
@@ -1083,6 +1085,7 @@ final class Text {
         if (r.clipped() > 0) {
             sb.append(wrap(r.clippedNote(), rest, rest));
         }
+        sb.append(wrap(r.outside().note("operation"), rest, rest));
         sb.append(wrap("a site is " + r.siteKey(), String.format(Locale.ROOT, "%-10s ", "Sites"), rest));
 
         for (final IoReport.Kind kind : IoReport.Kind.values()) {
@@ -1188,6 +1191,7 @@ final class Text {
             sb.append(String.format(Locale.ROOT, "%-10s %s%s\n", "Unseen", headline,
                     unseen.isEmpty() ? "" : " (UNSEEN below)"));
         }
+        sb.append(line("Note", r.outside().note("stall")));
         for (final String w : r.warnings()) {
             sb.append("WARNING    ").append(w).append('\n');
         }

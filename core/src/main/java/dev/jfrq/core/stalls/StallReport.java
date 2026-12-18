@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.report.Series;
@@ -128,6 +129,15 @@ public record StallReport(RecordingInfo info, long gapNanos, List<ThreadSummary>
     private static final long WIDE_SPREAD = 10;
     /** How many threads in Java the sampler takes per period. */
     private static final int JAVA_PER_PERIOD = 5;
+
+    /** The stalls a whole read counted with time outside the span the file states. */
+    public OutsideSpan outside() {
+        final OutsideSpan.Counter counter = new OutsideSpan.Counter(info);
+        for (final Stall s : stalls) {
+            counter.add(s.interval());
+        }
+        return counter.done();
+    }
 
     /**
      * The verdict on the question itself, before any stall: which of the watched threads this

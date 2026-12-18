@@ -28,20 +28,24 @@ public final class Args {
     private final Map<String, String> options = new LinkedHashMap<>();
     private final Set<String> flags;
     private final Map<String, String> notes;
+    private final String command;
+    private final Set<String> elsewhere;
 
     /** Parses {@code argv}; {@code valued} names options that take a value, {@code flags} those that do not. */
     public static Args parse(final String[] argv, final Set<String> valued, final Set<String> flags) {
-        return parse(argv, valued, flags, Map.of());
+        return parse(argv, valued, flags, Map.of(), null, Set.of());
     }
 
     /**
      * {@link #parse(String[], Set, Set)} with a note per option a release changed: for a name
      * the command no longer takes, the usage error is the note (its new spelling); for one it
-     * takes, the note ends any error about its value (what the value now means).
+     * takes, the note ends any error about its value (what the value now means). An option in
+     * {@code elsewhere}, one that other commands take, is said to be not accepted by {@code command}
+     * rather than unknown.
      */
     static Args parse(final String[] argv, final Set<String> valued, final Set<String> flags,
-            final Map<String, String> notes) {
-        final Args a = new Args(flags, notes);
+            final Map<String, String> notes, final String command, final Set<String> elsewhere) {
+        final Args a = new Args(flags, notes, command, elsewhere);
         for (int i = 0; i < argv.length; i++) {
             final String arg = argv[i];
             if (arg.equals("-h") && flags.contains("help")) {
@@ -77,8 +81,8 @@ public final class Args {
                         throw a.valueError(name, "needs a value");
                     }
                     if (argv[i + 1].startsWith("--") || argv[i + 1].equals("-h") && flags.contains("help")) {
-                        throw a.valueError(name, "needs a value (one that starts with -- or is -h is written --"
-                                + name + "=VALUE)");
+                        throw a.valueError(name, "needs a value before " + argv[i + 1] + ". If the value starts "
+                                + "with '--' or is '-h', write --" + name + "=VALUE.");
                     }
                     value = argv[++i];
                 }
@@ -88,6 +92,8 @@ public final class Args {
                 a.put(name, value);
             } else if (notes.containsKey(name)) {
                 throw new UsageException("--" + name + " is now " + notes.get(name));
+            } else if (elsewhere.contains(name)) {
+                throw new UsageException(command + " does not accept --" + name + ".");
             } else {
                 throw new UsageException("unknown option --" + name);
             }
@@ -95,9 +101,12 @@ public final class Args {
         return a;
     }
 
-    private Args(final Set<String> flags, final Map<String, String> notes) {
+    private Args(final Set<String> flags, final Map<String, String> notes, final String command,
+            final Set<String> elsewhere) {
         this.flags = flags;
         this.notes = notes;
+        this.command = command;
+        this.elsewhere = elsewhere;
     }
 
     /** {@code --name <problem>}, with the option's note when a release changed what its value means. */
@@ -150,7 +159,7 @@ public final class Args {
             }
             return n;
         } catch (final NumberFormatException e) {
-            throw valueError(name, "is not a number: " + v);
+            throw valueError(name, "needs a whole number from 1 to " + Integer.MAX_VALUE + " [value=" + v + "]");
         }
     }
 
@@ -165,9 +174,29 @@ public final class Args {
         }
         final Glob glob = Glob.of(v);
         if (glob.isEmpty()) {
-            throw new UsageException("--" + name + " must name at least one pattern");
+            throw new UsageException("--" + name + " needs at least one pattern, for example '" + example(name)
+                    + "'.");
         }
         return Optional.of(glob);
+    }
+
+    /** A pattern that shows the syntax of {@code --<name>}'s filter. */
+    private static String example(final String name) {
+        return switch (name) {
+            case "class" -> "*ReentrantLock*";
+            case "throwable" -> "*TimeoutException";
+            default -> "event-loop-*";
+        };
+    }
+
+    /** What {@code --<name>}'s duration must be, as its error says it; {@code null} where the name has none. */
+    private static String durationForm(final String name) {
+        return switch (name) {
+            case "min" -> "0 or a non-negative duration with a unit, for example 10ms";
+            case "bucket" -> "a positive duration such as 10ms or 'auto'";
+            case "gap" -> "a positive duration with a unit, for example 50ms";
+            default -> null;
+        };
     }
 
     public long durationOption(final String name, final String fallback, final boolean zeroAllowed) {
@@ -187,7 +216,13 @@ public final class Args {
             }
             return nanos;
         } catch (final IllegalArgumentException e) {
-            throw new UsageException("--" + name + ": " + e.getMessage());
+            final String form = durationForm(name);
+            if (form == null) {
+                throw new UsageException("--" + name + ": " + e.getMessage());
+            }
+            final String maximum = e instanceof Durations.OutOfRange
+                    ? " Maximum duration: about " + Durations.format(Durations.INFINITE - 1) + "." : "";
+            throw new UsageException("--" + name + " needs " + form + " [value=" + v + "]." + maximum);
         }
     }
 
@@ -201,7 +236,8 @@ public final class Args {
             final Map<String, String> meant) {
         final String head = "unknown command '" + word + "'";
         if (word.chars().anyMatch(Character::isWhitespace)) {
-            return new UsageException(head + ": the command and its options came as one argument; unquote them");
+            return new UsageException(head + ": pass the command, file and options as separate "
+                    + "arguments. Keep quotes around individual values that need them.");
         }
         final String hint = meant.get(word);
         if (hint != null) {

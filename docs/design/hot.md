@@ -30,34 +30,32 @@ frames it cannot parse (`jfr print` shows the address) attributes those samples 
 frame out instead.
 
 **Below a site.** The site says whose code was running; it does not say what that code was
-doing when it is a container. On comando's EDT (`run5/d-2059.jfr`), 776 samples have
-`MovableTabs.paint` as their innermost application frame, and the frame right below it is
+doing when it is a container. In a Swing desktop recording, 776 event-dispatch-thread samples have
+the tab strip's painting method as their innermost application frame, and the frame right below it is
 `JComponent.paint` in all 776: the immediate callee splits nothing. The frame `hot` reports
 below a site is the outermost one under it that is outside the JDK, which is the first code
 the container dispatched to that is not the JDK's own plumbing: `FlatTabbedPaneUI.update`
 358, `FlatTabbedPaneUI.paintTabArea` 323, `FlatButtonUI.update` 47 on that file. Where every
 frame below the site is JDK code, the frame the site called says what it asked the JDK for:
-`EdtWatchdog.post` calls `SwingUtilities.invokeLater` in 67 of its 69 samples, which the leaf
+a watchdog method calls `SwingUtilities.invokeLater` in 67 of its 69 samples, which the leaf
 (`HashMap.putVal`, `getNode`) would scatter; the leaf table has the leaves. Where the site is the leaf, the row says `(the site itself)`. The component being painted is
 not in the stack (a frame carries a method, not its receiver), so a class name is the
 closest the recording can come.
 
 **How many sites.** Text and HTML list four sites per family by default and sum the rest
-on one line that names `--sites N`; on `d-2059.jfr` with `--app dev.marregui`, 764 of the
+on one line that names `--sites N`; in the same recording with the application's package prefix, 764 of the
 EDT's 1,808 samples were on that line, in 257 more sites, and 601 in 253 with `--sites 8`.
 JSON lists `--top` of them, as it does every list. `waits` splits its sites by the same frame-below rule (`SiteKey.below`).
 
 **Cost.** The read keeps, per family, a count per distinct stack (stacks are interned, so
 the key is compared by identity first) and each sample's time; the site, the frame below it
-and the leaf are resolved once per distinct stack in `finish()`. On `d-2059.jfr` (30 min,
-2,168 samples, 15 MB) the analysis takes 14 ms of a 200 ms read.
+and the leaf are resolved once per distinct stack in `finish()`. In that 2,059 s recording (2,168 samples, 15 MB) the analysis takes 14 ms of a 200 ms read.
 
 **Timeline.** Each execution sample adds one to the bucket containing its timestamp.
 The total sums samples across families, including families outside the ranked list.
 Empty buckets keep a zero value. See [time buckets](../USAGE.md#time-buckets) for
 alignment, width and the last bucket.
 
-**Checked against.** `hotpaths.py` (a script over `jfr print --events jdk.ExecutionSample`
-output) on `run5/d-2059.jfr`: AWT-EventQueue-N 1,808 samples (83.4 %), watchdog 123
-(5.7 %), `claude-strand-Edge Project Manager` 52 (2.4 %), total 2,168, the same in both;
-the script's per-site counts are higher only where it skipped lambda frames.
+**Checked against.** A separate count of `jdk.ExecutionSample` events from `jfr print`
+matched the 2,168 total samples and the event-dispatch thread's 1,808 samples (83.4%).
+The script's per-site counts moved samples only where it skipped lambda frames.

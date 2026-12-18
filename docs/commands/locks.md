@@ -20,22 +20,22 @@ Start with the locks ranked by total wait time. A lock's sites show where waiter
 
 | Option | What it does |
 |---|---|
-| `--min D` | ignore waits shorter than D (default 0; e.g. 10ms); a wait that crosses an end of the recording counts only the part inside it |
+| `--min D` | Keep waits of at least D (default 0, e.g. 10ms). With a window, compare only the time inside it. A duration crossing the recording's start counts from the start. Time past the recording's end still counts. |
 | `--thread GLOB` | only waits by threads matching GLOB (e.g. 'event-loop-*,worker-?') |
 | `--idle REGEX` | comma-separated regexes naming the frame of a pool waiting for work; those parks are reported apart from contention, as is any lock one thread sits on for most of the recording with nobody holding it. 'none' reports every park as contention (default: the JDK pools, Netty, logback) |
-| `--class GLOB` | only these locks, by class or by one instance as 'CLASS@ADDRESS' (e.g. 'java.lang.Object@714697020', '*Registry') |
-| `--by-site` | rank one row per stack rather than per lock instance: fifteen queues of the same kind are one site with fifteen instances; --app and --lines do not change that grouping |
+| `--class GLOB` | Filter by class, for example '*Registry', or copy a lock's printed CLASS@ADDRESS to select that instance. |
+| `--by-site` | Group lock instances by the recorded waiter stack. --app and --lines leave this grouping unchanged. |
 | `--bucket D\|auto` | the timeline's resolution (default auto: the window over 24, rounded up to the next of 1s 2s 5s 10s 30s 1m 2m 5m 10m 30m 1h, at most 1h). Buckets start at the window's start (--from, else the recording's), the last one cut short by its end and marked so; a width that would make more than 1,000 buckets is widened to the smallest multiple of it that does not, and the report says the width it used. An event that spans buckets counts in each for its part; each lock's contended wait per bucket, after --min, --class and the --idle split |
 | `--app PREFIX` | name each site by the innermost frame under one of these comma-separated class or package prefixes, e.g. 'com.example,org.example', instead of the innermost frame outside the JDK; a prefix ends at a '.' or '$', so 'io.nett' is not 'io.netty' and 'com.x.Handler' covers 'com.x.Handler$Inner', in the sites each lock was waited for from. Where the holder held it from is not listed: JFR records no holder stack |
-| `--sites N` | sites each lock was waited for from, listed under it (default 4); the rest are summed on one line. --top ranks the locks; --json lists --top sites |
+| `--sites N` | Show N waiter sites per lock in text and HTML (default 4). Combine remaining sites in one row. JSON limits sites with --top, which also ranks the locks. |
 | `--lines` | name each frame a site is named by with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name, in the sites each lock was waited for from |
-| `--top N` | rows per table (default 15); a table cut short says how many rows it has |
-| `--from TIME` | answer for the recording from TIME on: +D after its start, -D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses the edge counts for its part inside |
-| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from |
+| `--top N` | Limit ranked tables to N rows (default 15). A shortened table shows how many rows it had before the limit. |
+| `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. Either --from or --to makes the read a window, even one as long as the recording: a duration event contributes only its time inside it. |
+| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from, and a window as it says |
 | `--html FILE` | also write a self-contained HTML report (never over a recording read) |
-| `--json` | print the answer as one JSON document instead of text: stable field names, units in the names, UTC instants (docs/JSON.md) |
+| `--json` | Print JSON instead of text. The schema field is 2. Field names carry units and timestamps use UTC (docs/JSON.md). |
 | `--timing` | print how long reading and analysing took, to stderr |
-| `--help` | print this help and exit |
+| `--help` | Show help and exit. Short form: -h. |
 | `--version` | print the version and exit |
 
 ## 4. What the numbers rest on

@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -34,6 +35,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// help forms list exactly the registry's options, and each command's page under
 /// `docs/commands/` has the registry's options table.
 class OptionsTest {
+
+    /// The options that write a file are the ones the registry spells `FILE`, and every command that takes one
+    /// reports it through `Main.writes`: a new file-writing option is either declared so, and then covered by every
+    /// caller that keeps files of its own (`jfrq-live`'s cursor), or this test names it.
+    @Test
+    void everyOptionThatWritesAFileIsReportedByMainWrites() {
+        final Set<String> writing = new LinkedHashSet<>();
+        for (final Options.Command c : Options.COMMANDS) {
+            for (final Options.Use u : c.all()) {
+                if (u.option().writes()) {
+                    writing.add(u.option().name());
+                    final List<String> q = List.of(c.name(), "--" + u.option().name(), "out.file");
+                    assertEquals(Map.of(u.option().name(), Path.of("out.file")), Main.writes(q.toArray(String[]::new)),
+                            c.name());
+                }
+            }
+        }
+        assertEquals(Set.of("html"), writing);
+    }
 
     @TempDir
     static Path dir;
@@ -102,7 +122,8 @@ class OptionsTest {
                 } else {
                     final MainTest.Run r = MainTest.run(withRecording(q));
                     assertEquals(2, r.status(), String.join(" ", q));
-                    assertTrue(r.err().startsWith("jfrq: unknown option --" + o.name()), r.err());
+                    assertTrue(r.err().startsWith("jfrq: " + c.name() + " does not accept --" + o.name() + "."),
+                            r.err());
                 }
             }
         }
@@ -178,11 +199,24 @@ class OptionsTest {
                 assertTrue(line.length() <= 80, c.name() + ": " + line);
             }
         }
+        // The margin a timed wait is held to is stated once, in the stalls help alone.
+        final String margin = "% short of that timeout (the --json field timerMargin).";
+        assertTrue(oneLine(Options.usage(Options.STALLS, Main.VERSION)).contains("1 " + margin),
+                Options.usage(Options.STALLS, Main.VERSION));
+        assertFalse(oneLine(Options.usage(Main.VERSION)).contains(margin), Options.usage(Main.VERSION));
+        for (final Options.Command c : Options.COMMANDS) {
+            assertEquals(c == Options.STALLS, oneLine(Options.usage(c, Main.VERSION)).contains(margin), c.name());
+        }
         assertEquals("jfrq " + Main.VERSION + "\n", MainTest.run("hot", "--version").out());
         assertEquals("jfrq " + Main.VERSION + "\n", MainTest.run("help", "--version").out());
         final MainTest.Run unknown = MainTest.run("help", "lock");
         assertEquals(2, unknown.status());
         assertTrue(unknown.err().contains("did you mean 'locks'?"), unknown.err());
+    }
+
+    /// `help` with its wrapping undone, every run of white space one space.
+    private static String oneLine(final String help) {
+        return help.replaceAll("\\s+", " ");
     }
 
     /// Each command's page in `docs/commands` shows the registry's options table, row for row, in its

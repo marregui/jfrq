@@ -336,10 +336,11 @@ class MainTest {
         assertTrue(zero.err().contains("--sites must be positive"), zero.err());
         final Run word = run("health", recording.toString(), "--sites", "two");
         assertEquals(2, word.status());
-        assertTrue(word.err().contains("--sites is not a number: two"), word.err());
+        assertTrue(word.err().contains("--sites needs a whole number from 1 to 2147483647 [value=two]"), word.err());
         final Run empty = run("health", recording.toString(), "--throwable", " ,");
         assertEquals(2, empty.status());
-        assertTrue(empty.err().contains("--throwable must name at least one pattern"), empty.err());
+        assertTrue(empty.err().contains("--throwable needs at least one pattern, for example "
+                + "'*TimeoutException'."), empty.err());
         final Path other = Files.copy(recording, dir.resolve("compared-copy.jfr"));
         for (final String[] option : List.of(new String[] {"--throwable", "java.*"}, new String[] {"--sites", "2"})) {
             final Run compared = run("health", recording.toString(), other.toString(), option[0], option[1]);
@@ -376,7 +377,7 @@ class MainTest {
         // Options belong to their command, and durations need a unit.
         final Run misplaced = run("locks", recording.toString(), "--gap", "1s");
         assertEquals(2, misplaced.status());
-        assertTrue(misplaced.err().contains("unknown option --gap"), misplaced.err());
+        assertTrue(misplaced.err().contains("locks does not accept --gap."), misplaced.err());
         assertEquals(0, run("info", recording.toString(), "--top", "3").status());
         assertEquals(2, run("stalls", recording.toString(), "--thread", "x", "--baseline", "y").status());
         final Run bare = run("stalls", recording.toString(), "--thread", "x", "--gap", "50");
@@ -413,7 +414,8 @@ class MainTest {
         final long size = Files.size(copy);
         final Run self = run("info", copy.toString(), "--html", copy.toString());
         assertEquals(2, self.status());
-        assertTrue(self.err().contains("is a recording being read"), self.err());
+        assertTrue(self.err().contains("Choose a different HTML output file. This path is an input recording"),
+                self.err());
         assertEquals(size, Files.size(copy));
         // The same file by another name is the same file.
         final Run dotted = run("locks", copy.toString(), "--html", dir.resolve(".").resolve("copy.jfr").toString());
@@ -465,7 +467,8 @@ class MainTest {
         Files.writeString(t1, "an earlier dump");
         final Args.UsageException overBaseline = assertThrows(Args.UsageException.class,
                 () -> Main.check(new String[] {"alloc", "--baseline", t1.toString()}, t1));
-        assertTrue(overBaseline.getMessage().contains("--baseline " + t1 + " is the file the dump is written to"),
+        assertTrue(overBaseline.getMessage().contains("Choose a different dump output file. "
+                + "This path is also an input to the question [file=" + t1),
                 overBaseline.getMessage());
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"alloc", "--baseline",
                 dir.resolve(".").resolve("t1.jfr").toString()}, t1));
@@ -543,7 +546,7 @@ class MainTest {
         final Run bad = run("locks", recording.toString(), "--html",
                 dir.resolve("no-such-dir").resolve("x.html").toString());
         assertEquals(2, bad.status());
-        assertTrue(bad.err().contains("no such directory"), bad.err());
+        assertTrue(bad.err().contains("Create the HTML output directory"), bad.err());
         assertEquals("", bad.out());
         assertEquals(2, run("locks", recording.toString(), "--html", dir.toString()).status());
         // A file that refuses the write fails at the write, and says it was the report.
@@ -780,7 +783,7 @@ class MainTest {
         assertFalse(text.out().contains("NativeMethodSample"), text.out());
         final Run waits = run("waits", recording.toString(), "--native");
         assertEquals(2, waits.status());
-        assertTrue(waits.err().startsWith("jfrq: unknown option --native"), waits.err());
+        assertTrue(waits.err().startsWith("jfrq: waits does not accept --native."), waits.err());
     }
 
     /// `hot --native` on a thread blocked in a socket read counts exactly the recording's
@@ -1266,7 +1269,7 @@ class MainTest {
 
         final Run outside = run("locks", recording.toString(), "--from", "+1h");
         assertEquals(2, outside.status());
-        assertTrue(outside.err().contains("outside the recording"), outside.err());
+        assertTrue(outside.err().contains("The selected times do not overlap this recording"), outside.err());
         final Run baseline = run("alloc", recording.toString(), "--baseline", recording.toString(), "--to", "-1h");
         assertEquals(2, baseline.status(), baseline.err());
         final Run inverted = run("info", recording.toString(), "--from", "+2s", "--to", "+1s");
@@ -1497,15 +1500,17 @@ class MainTest {
         assertEquals(1, run("health", recording.toString(), dir.resolve("gone.jfr").toString()).status());
         final Run over = run("health", recording.toString(), other.toString(), "--html", other.toString());
         assertEquals(2, over.status());
-        assertTrue(over.err().contains("is a recording being read"), over.err());
+        assertTrue(over.err().contains("Choose a different HTML output file. This path is an input recording"),
+                over.err());
         assertEquals(2, run("locks", recording.toString(), other.toString()).status());
         final Run twice = run("health", recording.toString(), dir.resolve(".").resolve("cli.jfr").toString());
         assertEquals(2, twice.status());
-        assertTrue(twice.err().contains("is given twice"), twice.err());
+        assertTrue(twice.err().contains("refers to the same recording as"), twice.err());
         // Twice among the others, not only the first again.
         final Run twiceAfter = run("health", recording.toString(), other.toString(), other.toString());
         assertEquals(2, twiceAfter.status());
-        assertTrue(twiceAfter.err().contains(other + " is given twice"), twiceAfter.err());
+        assertTrue(twiceAfter.err().contains("'" + other + "' refers to the same recording as '" + other + "'"),
+                twiceAfter.err());
         // Under jfrq-live, a recording that is the dump's own target is that, whether or not it exists yet.
         final Path t2 = dir.resolve("t2.jfr");
         Files.writeString(t2, "an earlier dump");
@@ -1513,7 +1518,7 @@ class MainTest {
         for (final Path target : List.of(t2, t3)) {
             final Args.UsageException dumped = assertThrows(Args.UsageException.class,
                     () -> Main.check(new String[] {"health", target.toString()}, target));
-            assertTrue(dumped.getMessage().contains("is the file the dump is written to"), dumped.getMessage());
+            assertTrue(dumped.getMessage().contains("Choose a different dump output file"), dumped.getMessage());
         }
         Main.check(new String[] {"health", recording.toString()}, t2);
     }

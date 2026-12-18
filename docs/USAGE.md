@@ -1,5 +1,7 @@
 # Usage
 
+![Choose a command by the question and the recorded evidence it uses.](images/questions.svg)
+
 ## In one paragraph
 
 Choose a command for your question, then give it a JFR recording and any options that
@@ -114,7 +116,9 @@ Omit a bound to use the corresponding edge of the recording.
 | `2026-09-22T15:15:00Z` | An absolute instant. |
 
 A point event at the lower bound counts. One at the upper bound is outside the window.
-A duration event that crosses an edge contributes the part inside the selected window.
+With either option, a duration event contributes only the part inside the selected
+window. This also applies when you explicitly select both file edges with
+`--from +0s --to -0s`.
 Rates use the selected span, clipped to what the recording holds. A range that misses
 a recording exits with status 2 and names the file. With several recordings, relative
 bounds are resolved against each file and absolute bounds apply to every file.
@@ -123,6 +127,12 @@ Text and HTML identify the selected window. JSON keeps `recording` as the file s
 and reports the selected span separately in `window`. Printed `+offsets` and JSON
 offsets use the file's start. A printed positive offset can be pasted as a lower bound.
 It is rounded down to millisecond precision. Use the JSON instant for exact edges.
+
+Without either option, jfrq reads the whole file. Chunk headers and event timestamps
+can disagree. A duration that crosses the header start contributes only its time from
+that start onwards. Durations entirely before the header start and time past the
+header end still count. Waits, locks, I/O and stalls identify the counted time outside
+the header span in text, HTML and JSON.
 
 For a live dump, the recording's boundaries come from the file written by `jfrq-live`.
 Put `--from` and `--to` on the question after `--` to narrow the answer within that file.
