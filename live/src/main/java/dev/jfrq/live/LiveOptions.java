@@ -130,7 +130,8 @@ final class LiveOptions {
     static final Command GROWTH = new Command("growth", "growth H1 H2 [H3 ...] [options]", "no pid, only saved "
             + "histograms, oldest first: the classes whose instances and bytes grew from each histogram to the "
             + "next, then those whose bytes grew at every step while their instances did not", List.of(
-            use(Options.TOP, Options.TOP.meaning() + ": the classes listed in each of the two tables")), Map.of(),
+            use(Options.TOP, "Limit each of the two tables to N classes (default 15). A shortened table shows how "
+                    + "many rows it had before the limit.")), Map.of(),
             "");
 
     /** In the order {@code --help} lists them. */

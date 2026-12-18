@@ -102,7 +102,8 @@ class OptionsTest {
                 } else {
                     final MainTest.Run r = MainTest.run(withRecording(q));
                     assertEquals(2, r.status(), String.join(" ", q));
-                    assertTrue(r.err().startsWith("jfrq: unknown option --" + o.name()), r.err());
+                    assertTrue(r.err().startsWith("jfrq: " + c.name() + " does not accept --" + o.name() + "."),
+                            r.err());
                 }
             }
         }
