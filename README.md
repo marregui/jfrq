@@ -1,143 +1,81 @@
 # jfrq
 
-**Ask a Java Flight Recorder recording one question. Get a verdict, with its evidence.**
-
 [![build](https://github.com/marregui/jfrq/actions/workflows/build.yml/badge.svg)](https://github.com/marregui/jfrq/actions/workflows/build.yml)
 [![license](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![JDK](https://img.shields.io/badge/JDK-25-orange)](docs/USAGE.md#1-requirements)
 
-```
-$ jfrq locks demo-lock.jfr --top 3
-Recording  demo-lock.jfr  15.3 s  starting 2026-12-18T02:26:26.652586Z
-Thresholds JavaMonitorEnter 1.00 ms, ThreadPark 1.00 ms
-Blocked    7.63 s across 75 waits
+Ask one question of a Java Flight Recorder (JFR) file. When a Java service slows down, `jfrq` can show who held a lock, which code allocated memory, or what delayed a thread. `jfrq-live` takes a dump from a running Java virtual machine (JVM) and asks the same question of that file.
 
-LOCKS BY TOTAL WAIT
-  Lock                                      Kind       Total  Waits      Max  Waiters                         Held by
-  dev.jfrq.demo.SessionRegistry@767ed51b20  monitor   7.38 s     47   191 ms  event-loop-3-2, event-loop-3-1  housekeeper, event-loop-3-1
-  dev.jfrq.demo.Persistence@767ed52a00      monitor   122 ms      6  33.1 ms  housekeeper                     persistence-flusher
-  java.lang.Object@767ecff8e0               monitor  87.8 ms      7  12.7 ms  load-client-* (7 threads)       load-client-2
+To run jfrq, install the Java Development Kit (JDK) version 25 or later. It supplies all of jfrq's runtime dependencies. jfrq reads recordings made on JDK 17 or later.
 
-WHERE THEY WAITED (the longest wait for each lock above)
-  dev.jfrq.demo.SessionRegistry@767ed51b20  191 ms
-    sites: dev.jfrq.demo.SessionRegistry.touch 7.38 s (47 waits)
-        at dev.jfrq.demo.SessionRegistry.touch(SessionRegistry.java:29)
-        at dev.jfrq.demo.RequestHandler.channelRead0(RequestHandler.java:49)
-        at dev.jfrq.demo.RequestHandler.channelRead0(RequestHandler.java:25)
-... [output elided]
-```
+[Quick start](#quick-start) · [Choose a command](docs/README.md#1-choose-a-question)
 
-The two event loops spent most of their blocked time waiting for the registry monitor.
-The report names `housekeeper` among its holders. The convoy section follows that thread
-into a wait on `persistence-flusher`. `--html` writes a self-contained report. This image
-shows `stalls` on a lock scenario:
+![Nine recording questions with the jfrq command and JFR evidence that answer each one.](docs/images/questions.svg)
 
-![The stalls HTML report: per-thread sampling cadence, stalls by verdict, and a timeline of 46 monitor stalls on two event loops](docs/images/stalls-report.png)
+## When it fits
 
-## Why
-
-JDK Mission Control shows the data; `jfr view` prints aggregate tables. Neither answers:
-
-| Question | Command |
+| jfrq fits when | Use something else when |
 |---|---|
-| Why did the event loop stop at 14:03:07: a lock, a blocking socket or file call, a sleep, a GC pause, or CPU-bound code? | `jfrq stalls` |
-| Which locks did threads wait for, who held them, and which holders were themselves blocked (convoys)? | `jfrq locks` |
-| Where did the CPU go: which thread families, which of my methods, what below them, and when? | `jfrq hot` |
-| Which processes did the JVM start, how many a minute, from which threads and which of my methods? | `jfrq procs` |
-| What did a thread wait on in `Object.wait` or `park`, for how long, and from which code? | `jfrq waits` |
-| Which threads, classes and sites allocate, in bytes per second, and what changed since the recording before the fix? | `jfrq alloc` |
-| What did the JVM report about itself that points at trouble: failed evacuations, full GCs, heap floors that climb, throwables by site? | `jfrq health` |
-| What is in the file: span, threads and their CPU, event counts, and the thresholds that limit what it can show? | `jfrq info` |
+| You want to know why a particular thread stalled or who held a monitor it was waiting for. | You want to browse individual events and their fields in [JDK Mission Control](https://docs.oracle.com/en/java/java-components/jdk-mission-control/9/user-guide/using-jdk-flight-recorder.html). |
+| You want an answer for one recording or one [time window](docs/USAGE.md#recording-windows), with the events or samples behind it. | You want a predefined aggregate table from [`jfr view`](https://docs.oracle.com/en/java/javase/25/docs/specs/man/jfr.html). |
+| You want a terminal answer, an HTML report you can share, or JSON your script can read. | You want to collect and chart fleet-wide metrics over weeks. |
 
-![Each command, the question it answers and the JFR events it reads; jfrq-live asks the same questions of a running JVM, once or for hours with watch](docs/images/questions.svg)
-
-- **One pass over the file.** A 40 MB recording is answered in about 0.25 s.
-- **No dependencies** beyond the JDK.
-- **Text, HTML or JSON.** Text for a terminal or a ticket, `--html` for a self-contained
-  report, `--json` for a program or an agent ([schema](docs/JSON.md)).
+jfrq makes one event pass per input recording to build its answer.
+<!-- Final build: add the measured recording size, command and read-plus-analysis timing from a generated fixture. -->
 
 ## Every number states its basis
 
-- A number that rests on sampling says so, and says how far the sampling can be trusted.
-  `stalls` opens by stating how long a stall no event explains can be and still go unseen.
-- The allocation estimate is printed next to the JVM's own counters.
-- Every stall names its evidence: a blocking event (exact), a run of samples, or a
-  silence explained by what covered it.
-- A truncated file is read as far as it goes, and the report says where it stops. A file
-  still being written is refused, with the command that makes it readable.
+- Sampling-based figures count the observations JFR captured. The counts give the basis for comparing rows.
+- `alloc` shows the estimated bytes and, when there are suitable counter readings, the counted bytes for the same interval. A short window can have no counter readings.
+- Each stall identifies its evidence. Recorded blocking events give measured durations. Stack samples show observed activity. The `Unseen` line says how short a delay without a recorded event could escape detection.
+- On a truncated file, jfrq reads complete chunks and warns about the missing data. If a chunk is still being written, jfrq refuses the file and explains how to obtain a readable copy.
 
 ## Quick start
 
-Install (JDK 25 to run): download `jfrq-<version>.zip` from the
-[latest release](https://github.com/marregui/jfrq/releases/latest), unzip it, and put its
-`bin/` on the `PATH`. It holds both commands, `jfrq` and `jfrq-live`:
+On macOS or Linux, download the jfrq zip from the [release](https://github.com/marregui/jfrq/releases/latest), unpack it and add both launchers to your path. On Windows, see [Build and install](docs/USAGE.md#2-build-and-install).
 
-```
+```sh
+curl -fLO https://github.com/marregui/jfrq/releases/download/v0.2.1/jfrq-0.2.1.zip
 unzip jfrq-0.2.1.zip
 export PATH="$PWD/jfrq-0.2.1/bin:$PATH"
 ```
 
-The release's `SHA256SUMS` lists each zip's checksum, and
-`gh attestation verify jfrq-0.2.1.zip --repo marregui/jfrq` checks that the zip was built
-by this repository's release workflow.
+<!-- At publication, update all three zip references together. -->
 
-Or build it (JDK 25):
+Put a recording named `my.jfr` in the current directory, or use its path in each command.
 
-```
-git clone https://github.com/marregui/jfrq.git && cd jfrq
-./gradlew installDist
-export PATH="$PWD/live/build/install/jfrq/bin:$PWD/netty-demo/build/install/netty-demo/bin:$PATH"
+```sh
+jfrq info my.jfr
 ```
 
-Try it on the bundled Netty demo (`netty-demo-<version>.zip` in the release, or built
-above), which injects a lock convoy into its event loops:
+Check the time span and event settings. The thread table groups names such as `event-loop-1-2` and `event-loop-2-3` into a family and prints a selector such as `event-loop-*-*`. Each `*` matches any number of characters. Replace the selector below with the one printed for your threads and keep the quotes.
 
-```
-netty-demo --scenario lock --duration 15s --out demo-lock.jfr
-jfrq stalls demo-lock.jfr --thread 'event-loop-*'
-jfrq locks  demo-lock.jfr --html locks.html
+```sh
+jfrq stalls my.jfr --thread 'event-loop-*-*'
 ```
 
-Then on your own service. jfrq reads recordings made on JDK 17 or later. The
-[recommended settings](docs/RECORDING.md#2-the-recommended-settings) lower the
-thresholds for monitor enters, parks and sleeps to 1 ms. The JDK profiles use
-10 ms (`profile`) or 20 ms (`default`) for those events. Both already record file
-and socket I/O from 1 ms, subject to a throttle that the recommended settings disable.
+If the stall names a contended monitor, a lock used by Java's `synchronized` code, follow up with `locks`. It shows the holder when JFR names one, where the waiter tried to acquire it, and any chain of threads waiting on one another.
 
-```
-java -XX:StartFlightRecording=filename=app.jfr,settings=profile -jar app.jar
-jfrq info   app.jfr                          # thread names, and what the recording can show
-jfrq stalls app.jfr --thread 'my-loop-*'
+```sh
+jfrq locks my.jfr --thread 'event-loop-*-*'
 ```
 
-A JVM that is still running has no finished file. `jfrq-live` dumps a window from it and
-asks the question of that. The first `full` saves a cursor. Each `delta` asks what happened since the last dump. Replace `4242` with the JVM’s PID.
+<!-- Final build: add short verbatim excerpts for info, stalls and locks from the same generated recording. Read their evidence in printed order. -->
 
-```
-jfrq-live 4242 start --max-age 10m
-jfrq-live 4242 full  -- stalls --thread 'event-loop-*'
-jfrq-live 4242 delta -- stalls --thread 'event-loop-*'
-jfrq-live 4242 watch --every 30m --for 2h --histo --ask health   # a window every 30 minutes, then a summary
-```
+If you need to make a recording of a running service, set `pid` to its JVM process ID and run `jcmd "$pid" JFR.start name=jfrq settings=profile duration=30s "filename=$PWD/my.jfr"`. The file is ready in your current directory when the recording finishes. See the [recording guide](docs/RECORDING.md) for settings, or the [live guide](docs/LIVE.md) to ask questions while the service runs.
+
+For a reproducible walkthrough, the [Netty demo](docs/TUTORIAL.md) lets you follow a known problem from its first symptom to the events behind it. To build jfrq from source, see [Build and install](docs/USAGE.md#2-build-and-install).
 
 ## Documentation
 
-The index is [docs/README.md](docs/README.md).
-
-| Document | Contents |
+| I want to | Start here |
 |---|---|
-| [TUTORIAL.md](docs/TUTORIAL.md) | Four injected event-loop pathologies, recorded and diagnosed step by step (about fifteen minutes) |
-| [USAGE.md](docs/USAGE.md) | Every command and option, output rules, exit status |
-| [RECORDING.md](docs/RECORDING.md) | What JFR records, and the settings that give `jfrq` a complete answer |
-| [LIVE.md](docs/LIVE.md) | `jfrq-live`: dumps, the cursor, deltas, bounds; `watch`, `histo` and `growth` |
-| [JSON.md](docs/JSON.md) | The `--json` schema |
-| [design/](docs/design/README.md) | The overall design, with one document per command: how each detector works, the JFR events it reads, and what it cannot see |
-
-## Status
-
-The latest release is 0.2.1. The command-line interface and the report layouts may change. The verdicts and
-the numbers behind them are tested against synthetic timelines and against real
-recordings made in the test suite.
+| Choose a question for a recording | [Command index](docs/README.md#1-choose-a-question) |
+| Look up a flag, time value or exit status | [Usage reference](docs/USAGE.md) |
+| Capture better evidence | [Recording guide](docs/RECORDING.md) |
+| Ask a running JVM | [Live guide](docs/LIVE.md) |
+| Read an answer from a program | [JSON reference](docs/JSON.md) |
+| Understand how the detectors work | [Design notes](docs/design/README.md) |
 
 ## License
 

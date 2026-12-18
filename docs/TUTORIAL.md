@@ -1,5 +1,9 @@
 # Tutorial: finding what stalled the event loop
 
+![The demo connects a slow request to an event-loop stall and to the stack or event that explains it.](images/jfrq-tutorial.svg)
+
+## In one paragraph
+
 This walkthrough uses the `netty-demo` module: a small Netty service with a paced load
 generator and four injected bugs, each selectable as a scenario. You record each scenario
 with JFR, then ask `jfrq` what happened. Every output below is real, captured on a
@@ -528,3 +532,9 @@ period that would help and how far it would get; when the thread's own absences 
 show the stalls. If what it says is longer than the stalls you are hunting, record again
 with what it names, and lower the blocking thresholds so the explanation comes from
 events. `PER THREAD` prints the same number per thread as `Unseen below`.
+
+## Where next
+
+- [Choose a command for your own recording](README.md#1-choose-a-question)
+- [Capture the events the tutorial uses](RECORDING.md)
+- [Take a window from a live JVM](LIVE.md)

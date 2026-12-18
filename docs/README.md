@@ -1,5 +1,6 @@
 # Documentation
 
+![Questions, commands and the JFR events or readings that support each answer.](images/questions.svg)
 
 ## In one paragraph
 

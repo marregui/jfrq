@@ -111,20 +111,7 @@ recording did not capture, than independent stalls.
 
 The order in which a silence is explained:
 
-```mermaid
-flowchart TD
-    G["Two consecutive samples further apart<br/>than the thread's routine absence"] --> B{"One group of blocking<br/>events covers half?"}
-    B -->|yes| VB["That group's verdict:<br/>BLOCKED_MONITOR, PARKED,<br/>BLOCKING_IO, ..."]
-    B -->|no| P{"GC pauses<br/>cover half?"}
-    P -->|yes| VG["GC_PAUSE,<br/>cut to the pauses"]
-    P -->|no| S{"Safepoints<br/>cover half?"}
-    S -->|yes| VS["SAFEPOINT"]
-    S -->|no| K{"Lock waits grouped<br/>by stack cover half?"}
-    K -->|yes| VB
-    K -->|no| T{"Longer than<br/>3 × routine absence?"}
-    T -->|yes| U["UNEXPLAINED"]
-    T -->|no| Z["Not reported"]
-```
+![Compare the gap with blocking events, GC pauses and safepoints. With too little recorded evidence, a sufficiently long gap is unexplained.](../images/jfrq-stall-silence.svg)
 
 Below `3 × routine absence` ([section 3](#3-sampling-cadence-is-measured-not-assumed)), an explanation counts only when it covers a
 whole `--gap` on its own.
@@ -159,14 +146,7 @@ the machine used for the tutorial, consecutive native samples across *all* threa
 about 55 ms apart despite a configured 10 ms period, so the native slot is also slower
 than the period suggests.
 
-```mermaid
-flowchart LR
-    P["Each sampler period<br/>10 ms in profile"] --> J["Up to five threads<br/>executing Java"]
-    P --> N["One thread in native code,<br/>round-robin"]
-    N --> N1["event loop in epoll"]
-    N --> N2["client in a socket read"]
-    N --> N3["any other native call"]
-```
+![The execution sampler can observe up to five Java threads per period. The native sampler follows one thread per period across different native calls.](../images/jfrq-stall-sampling.svg)
 
 With *k* threads in native code, each is sampled about every *k* periods: the demo's
 event loops shared the native slot with three other threads and were sampled every
@@ -251,12 +231,7 @@ claims the time and the weaker keeps only what is left:
 3. Runs of samples, as good as the sampling, up to their last sample.
 4. Silences explained by blocks, and unexplained ones: the weakest evidence.
 
-```mermaid
-flowchart LR
-    E["1. Event stalls<br/>exact"] --> P["2. Silences a JVM pause<br/>explains: exact"]
-    P --> R["3. Runs of samples:<br/>as good as the sampling"]
-    R --> S["4. Silences explained by<br/>blocks, and unexplained"]
-```
+![Account for event stalls, JVM pauses, sample runs and silences in that order so the same time is covered once.](../images/jfrq-stall-order.svg)
 
 Each tier claims its time before the next; a later tier keeps only what is left.
 

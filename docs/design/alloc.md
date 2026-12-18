@@ -29,20 +29,7 @@ TLAB events carry no such history and are used as they are.
 
 Which allocation events count toward the estimate:
 
-```mermaid
-flowchart TD
-    S["Allocation event"] --> T{"TLAB event?"}
-    T -->|yes| K1["Count its weight"]
-    T -->|"no: ObjectAllocationSample"| F{"First sample<br/>of its thread?"}
-    F -->|no| H{"Virtual thread, heavier than<br/>every counter's growth?"}
-    H -->|no| K2["Count its weight"]
-    H -->|yes| D3["Leave out;<br/>counted in the warning"]
-    F -->|yes| V{"Virtual thread?"}
-    V -->|yes| D1["Leave out;<br/>counted in the warning"]
-    V -->|no| B{"Born in the file?<br/>ThreadStart before its first<br/>counter reading and first sample"}
-    B -->|yes| K3["Count its weight"]
-    B -->|no| D2["Leave out;<br/>counted on the Source line"]
-```
+![Keep TLAB event weights. First samples and large virtual-thread weights can carry earlier allocations, so classify them before accepting them into the estimate.](../images/jfrq-alloc-rules.svg)
 
 **Virtual threads lose theirs too, and the report says how much that was.** The JVM
 counts allocation per carrier, not per virtual thread, so the weight of a sample taken on
