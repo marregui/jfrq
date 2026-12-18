@@ -19,6 +19,7 @@ import dev.jfrq.cli.Options.Option;
 import dev.jfrq.cli.Options.Use;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// The registry is what `jfrq-live` accepts and what its help says: every command takes exactly the options its
@@ -227,6 +228,23 @@ class LiveOptionsTest {
         final LiveTest.Run unknown = LiveTest.run("help", "frobnicate");
         assertEquals(2, unknown.status());
         assertTrue(unknown.err().startsWith("jfrq-live: unknown command 'frobnicate'"), unknown.err());
+    }
+
+    /// `--state` says what the dump does to the cursor kept there: `full` and `delta` move it, `again` only reads it
+    /// and leaves it where it is. `--ask` says where a `--json` question's answer goes.
+    @Test
+    void stateSaysWhetherTheDumpMovesTheCursor() {
+        for (final LiveOptions.Command c : List.of(LiveOptions.FULL, LiveOptions.DELTA)) {
+            final String help = LiveOptions.usage(c, Main.VERSION).replaceAll("\\s+", " ");
+            assertTrue(help.contains("the cursor the dump reads and moves"), help);
+            assertFalse(help.contains("left where it is"), help);
+        }
+        final String again = LiveOptions.usage(LiveOptions.AGAIN, Main.VERSION).replaceAll("\\s+", " ");
+        assertTrue(again.contains("the cursor whose last window the dump repeats, left where it is"), again);
+        assertFalse(again.contains("reads and moves"), again);
+        final String watch = LiveOptions.usage(LiveOptions.WATCH, Main.VERSION).replaceAll("\\s+", " ");
+        assertTrue(watch.contains("its answer in wNN-HHmm.<command>.txt (.json when the question asks --json)"),
+                watch);
     }
 
     /// An option given twice is a usage error, except `--ask`, which repeats; every help screen says both.

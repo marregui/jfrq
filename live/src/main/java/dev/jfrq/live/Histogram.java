@@ -24,6 +24,7 @@ import java.util.regex.Pattern;
 
 import dev.jfrq.core.util.Bytes;
 import dev.jfrq.core.util.ClassNames;
+import dev.jfrq.core.util.Listing;
 
 /**
  * A class histogram as {@code jcmd <pid> GC.class_histogram} prints it, and as the
@@ -39,8 +40,8 @@ record Histogram(Map<String, long[]> classes) {
     /** {@code   12:   4607   405416  java.lang.reflect.Method (java.base@25)}: the module is optional. */
     private static final Pattern ROW = Pattern.compile("^\\s*\\d+:\\s+(\\d+)\\s+(\\d+)\\s+(\\S+).*$");
 
-    /** A line numbered as a row is: a row, or one cut short. */
-    private static final Pattern NUMBERED = Pattern.compile("^\\s*\\d+:.*$");
+    /** A line numbered as a row is: a row, or one cut short, down to its number alone. */
+    private static final Pattern NUMBERED = Pattern.compile("^\\s*\\d+(:.*|\\s*)$");
 
     /**
      * The pid line {@code jcmd} prints first ({@code 23059:}): a number and nothing after it, on the first line that
@@ -292,6 +293,9 @@ record Histogram(Map<String, long[]> classes) {
                     g.instanceGrowth(), ClassNames.pretty(g.name())));
             sb.append(String.format(Locale.ROOT, "  %23s  instances %s\n", "", series(g.instances(), false)));
             sb.append(String.format(Locale.ROOT, "  %23s  bytes     %s\n", "", series(g.bytes(), true)));
+        }
+        if (growers.size() > top) {
+            sb.append("  (").append(Listing.more(growers.size() - top, "classes", "--top")).append(")\n");
         }
     }
 

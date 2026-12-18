@@ -508,8 +508,10 @@ public final class Live {
     }
 
     private int status(final Jvm jvm, final Args args) throws IOException {
+        // Picked before anything is printed: a recording the JVM does not have is a failure with nothing on stdout.
+        final List<RecordingInfo> recordings = args.option("recording").isPresent() ? List.of(Dumps.pick(jvm, args))
+                : jvm.flightRecorder().getRecordings();
         line(out, jvmLine(jvm));
-        final List<RecordingInfo> recordings = jvm.flightRecorder().getRecordings();
         if (recordings.isEmpty()) {
             line(out, "Recording  none: start one with 'jfrq-live " + jvm.pid()
                     + " start', or run the JVM with -XX:StartFlightRecording");

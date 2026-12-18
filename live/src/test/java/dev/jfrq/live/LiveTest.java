@@ -611,6 +611,34 @@ class LiveTest {
         }
     }
 
+    /// `status --recording` lists that recording alone, by name or by id; one the JVM does not have is a failure that
+    /// names it, never the unfiltered list.
+    @Test
+    void statusListsOnlyTheRecordingAskedFor() throws Exception {
+        final String a = "status-a-" + System.nanoTime();
+        final String b = "status-b-" + System.nanoTime();
+        try (final Recording ra = new Recording(); final Recording rb = new Recording()) {
+            ra.setName(a);
+            rb.setName(b);
+            ra.start();
+            rb.start();
+            final Run byName = run(PID, "status", "--recording", a, "--state", dir.toString());
+            assertEquals(0, byName.status(), byName.err());
+            assertTrue(byName.out().contains(" " + a + " "), byName.out());
+            assertFalse(byName.out().contains(b), byName.out());
+            final Run byId = run(PID, "status", "--recording", Long.toString(rb.getId()), "--state", dir.toString());
+            assertEquals(0, byId.status(), byId.err());
+            assertTrue(byId.out().contains(" " + b + " "), byId.out());
+            assertFalse(byId.out().contains(a), byId.out());
+            final Run all = run(PID, "status", "--state", dir.toString());
+            assertTrue(all.out().contains(a) && all.out().contains(b), all.out());
+            final Run none = run(PID, "status", "--recording", "no-such-" + a, "--state", dir.toString());
+            assertEquals(1, none.status(), none.err());
+            assertTrue(none.err().contains("has no recording 'no-such-" + a + "'"), none.err());
+            assertEquals("", none.out());
+        }
+    }
+
     @Test
     void theLoop() throws Exception {
         final String name = "live-test-" + System.nanoTime();

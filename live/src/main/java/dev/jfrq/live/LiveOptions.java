@@ -46,7 +46,7 @@ final class LiveOptions {
     static final Option FOR = new Option("for", "D", "how long to watch; it ends by itself");
     static final Option SAMPLE = new Option("sample", "D", "a sample of the JVM's MBeans this often (default 60s)");
     static final Option ASK = new Option("ask", "'QUESTION'", "a jfrq question run on each window, its answer in "
-            + "wNN-HHmm.<command>.txt; repeatable");
+            + "wNN-HHmm.<command>.txt (.json when the question asks --json); repeatable");
     static final Option HISTO = new Option("histo", null, "a class histogram at the start and after each window; "
             + "each one is a full GC in the JVM");
 
@@ -55,6 +55,10 @@ final class LiveOptions {
 
     /** Why a command that keeps no cursor refuses {@code --state}. */
     private static final String NO_CURSOR = "it keeps no cursor";
+
+    /** What {@code --state} holds for a dump that moves the cursor, and for {@code again}, which only reads it. */
+    private static final String MOVES = "; the cursor the dump reads and moves";
+    private static final String STAYS = "; the cursor whose last window the dump repeats, left where it is";
 
     private static final String QUESTION_AFTER = """
             after --: a jfrq command and its options, run on the dump; the file is inserted
@@ -70,7 +74,8 @@ final class LiveOptions {
 
     static final Command STATUS = new Command("status", "<pid> status [options]", "the JVM's recordings (state, "
             + "bounds) and this tool's cursor for it", List.of(
-            use(RECORDING),
+            use(RECORDING, "only this recording, by id or by a name one recording has; one the JVM does not have "
+                    + "is an error"),
             use(STATE, STATE.meaning() + "; the cursor shown is the one kept there")), Map.of(), "");
 
     static final Command START = new Command("start", "<pid> start [options]", "start a recording in the JVM: the "
@@ -91,15 +96,15 @@ final class LiveOptions {
             use(RECORDING)), Map.of(STATE, NO_CURSOR), "");
 
     static final Command FULL = new Command("full", "<pid> full [options] [-- <jfrq command> [jfrq options]]",
-            "dump everything the recording holds; the cursor moves to the dump's end", dumpOptions(), Map.of(),
+            "dump everything the recording holds; the cursor moves to the dump's end", dumpOptions(MOVES), Map.of(),
             QUESTION_AFTER);
 
     static final Command DELTA = new Command("delta", "<pid> delta [options] [-- <jfrq command> [jfrq options]]",
-            "dump what happened since the cursor; the cursor moves to the dump's end", dumpOptions(), Map.of(),
+            "dump what happened since the cursor; the cursor moves to the dump's end", dumpOptions(MOVES), Map.of(),
             QUESTION_AFTER);
 
     static final Command AGAIN = new Command("again", "<pid> again [options] [-- <jfrq command> [jfrq options]]",
-            "dump the previous window once more; the cursor stays", dumpOptions(), Map.of(), QUESTION_AFTER);
+            "dump the previous window once more; the cursor stays", dumpOptions(STAYS), Map.of(), QUESTION_AFTER);
 
     static final Command STOP = new Command("stop", "<pid> stop [options]", "stop and close the recording", List.of(
             use(RECORDING)), Map.of(STATE, NO_CURSOR), "");
@@ -231,12 +236,12 @@ final class LiveOptions {
     }
 
     /** The options {@code full}, {@code delta} and {@code again} take, with {@code --out} as the dump's file. */
-    private static List<Use> dumpOptions() {
+    private static List<Use> dumpOptions(final String cursor) {
         return List.of(
                 use(OUT_FILE,"the dump file, replacing it (default <pid>-<command>-<HHmmss.SSS>Z.jfr here, UTC, never "
                         + "replaced)"),
                 use(RECORDING),
-                use(STATE, STATE.meaning() + "; the cursor the dump reads and moves"));
+                use(STATE, STATE.meaning() + cursor));
     }
 
     /**

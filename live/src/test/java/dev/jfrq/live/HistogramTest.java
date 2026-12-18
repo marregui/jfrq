@@ -189,6 +189,20 @@ class HistogramTest {
         assertEquals("", bad.out());
     }
 
+    /// A file cut off mid-row, its last line only the row's number with no colon and no line end, is a row cut
+    /// short too, not a line to skip.
+    @Test
+    void aNumberAloneAtTheEndOfTheFileIsAFailure() throws IOException {
+        final Path a = Files.writeString(dir.resolve("a.txt"), START, StandardCharsets.UTF_8);
+        final Path cut = Files.writeString(dir.resolve("cut.txt"), "   1:   11   110  a.B\n  2",
+                StandardCharsets.UTF_8);
+        final LiveTest.Run bad = LiveTest.run("growth", a.toString(), cut.toString());
+        assertEquals(1, bad.status(), bad.err());
+        assertTrue(bad.err().startsWith("jfrq-live: " + cut + " line 2: not a histogram row (num: #instances "
+                + "#bytes class name): 2\n"), bad.err());
+        assertEquals("", bad.out());
+    }
+
     /// The pid line `jcmd` prints before the rows is a number alone too, and is skipped there.
     @Test
     void aBareNumberBeforeTheRowsIsThePidLine() throws IOException {
@@ -274,6 +288,7 @@ class HistogramTest {
         assertTrue(table.contains("instances 78,239 -> 85,000 -> 91,408"), table);
         assertTrue(table.contains("instances 75,790 -> 80,000 -> 88,996"), table);
         assertFalse(table.contains("DefaultDocumentEventUndoableWrapper"), table);
+        assertTrue(table.contains("\n  (1 more class, --top to list them)\n"), table);
         assertTrue(table.indexOf("byte[]") < table.indexOf("java.lang.String"), table);
         // [I shrank and Undo$Record held still: nothing grew in bytes alone at every step.
         assertTrue(table.contains("Bytes only 0 of 6 classes\n"), table);
@@ -315,6 +330,8 @@ class HistogramTest {
         assertEquals(0, ok.status(), ok.err());
         assertTrue(ok.out().contains("instances 78,239 -> 91,408"), ok.out());
         assertTrue(ok.out().contains("(top 1 by bytes)"), ok.out());
+        // [B, String, the undo wrapper and Undo$Record (absent at the start) grew: three are left out.
+        assertTrue(ok.out().contains("\n  (3 more classes, --top to list them)\n"), ok.out());
         assertEquals(2, LiveTest.run("growth", a.toString()).status());
         final Path empty = Files.writeString(dir.resolve("empty.txt"), "nothing\n", StandardCharsets.UTF_8);
         final LiveTest.Run none = LiveTest.run("growth", a.toString(), empty.toString());
