@@ -1,5 +1,11 @@
 # Design: `alloc`
 
+![Allocation samples contribute weighted bytes by class, thread or site. JVM counters provide a separately measured total.](../images/jfrq-design-alloc.svg)
+
+## In one paragraph
+
+`alloc` uses each allocation sample’s weight to estimate bytes by class, thread and site. It shows the JVM’s allocation counters separately when available and uses the same grouping to compare two recordings.
+
 Part of the [design](README.md). How `alloc` estimates allocation from samples, checks the estimate against the JVM's own counters, groups sites and compares two recordings.
 
 **Events.** `jdk.ObjectAllocationSample` (JDK 16+): a throttled sample whose `weight`
@@ -29,20 +35,7 @@ TLAB events carry no such history and are used as they are.
 
 Which allocation events count toward the estimate:
 
-```mermaid
-flowchart TD
-    S["Allocation event"] --> T{"TLAB event?"}
-    T -->|yes| K1["Count its weight"]
-    T -->|"no: ObjectAllocationSample"| F{"First sample<br/>of its thread?"}
-    F -->|no| H{"Virtual thread, heavier than<br/>every counter's growth?"}
-    H -->|no| K2["Count its weight"]
-    H -->|yes| D3["Leave out;<br/>counted in the warning"]
-    F -->|yes| V{"Virtual thread?"}
-    V -->|yes| D1["Leave out;<br/>counted in the warning"]
-    V -->|no| B{"Born in the file?<br/>ThreadStart before its first<br/>counter reading and first sample"}
-    B -->|yes| K3["Count its weight"]
-    B -->|no| D2["Leave out;<br/>counted on the Source line"]
-```
+![Keep TLAB event weights. First samples and large virtual-thread weights can carry earlier allocations, so classify them before accepting them into the estimate.](../images/jfrq-alloc-rules.svg)
 
 **Virtual threads lose theirs too, and the report says how much that was.** The JVM
 counts allocation per carrier, not per virtual thread, so the weight of a sample taken on
@@ -207,3 +200,9 @@ virtual-thread one, is said once with both counts.
 it ranks threads and classes and gets shares within a few percent; it cannot show that a
 site allocating 0.1 % of the total grew by half. Class names are
 JVM names in the file (`[B`) and are printed in source form (`byte[]`).
+
+## Where next
+
+- [Run `alloc`](../commands/alloc.md)
+- [Find the code behind a CPU sample](hot.md)
+- [Design index](README.md)

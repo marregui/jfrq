@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="369" viewBox="0 0 860 369"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">What did this recording capture?</title>
+  <desc id="description">ActiveSetting, ThreadStart · ThreadEnd, ThreadCPULoad, Event types and chunk headers. Count events by type, Read settings over the window, Group recorded thread names. Recording span and warnings, Event counts and settings, Thread census and CPU share. The report distinguishes unknown settings from settings recorded as off.</desc>
+  <defs>
+    <radialGradient id="ground" cx=".28" cy="0" r="1">
+      <stop stop-color="#1B1B1B"/>
+      <stop offset="1" stop-color="#121212"/>
+    </radialGradient>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/>
+    </marker>
+  </defs>
+  <rect width="860" height="369" rx="10" fill="url(#ground)"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · DESIGN · INFO</text>
+  <text x="36" y="77" fill="#E8E8E8" font-size="32" font-weight="300">What did this recording capture?</text>
+  <path d="M36 97H824 M36 329H824" stroke="#424850"/>
+  <g>
+    <rect x="36" y="119" width="250" height="173" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+    <text x="50" y="147" fill="#AEB6C1" font-size="18">JFR evidence</text>
+      <text x="50" y="179" font-family="Menlo, Consolas, monospace" fill="#E8E8E8" font-size="14">ActiveSetting</text>
+      <text x="50" y="203" font-family="Menlo, Consolas, monospace" fill="#E8E8E8" font-size="14">ThreadStart · ThreadEnd</text>
+      <text x="50" y="227" font-family="Menlo, Consolas, monospace" fill="#E8E8E8" font-size="14">ThreadCPULoad</text>
+      <text x="50" y="251" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Event types and chunk headers</text>
+  </g>
+  <g>
+    <rect x="321" y="119" width="232" height="173" rx="5" fill="#302919" stroke="#E7C55A"/>
+    <text x="335" y="147" fill="#E7C55A" font-size="18">Analysis</text>
+      <text x="335" y="179" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Count events by type</text>
+      <text x="335" y="203" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Read settings over the window</text>
+      <text x="335" y="227" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Group recorded thread names</text>
+  </g>
+  <g>
+    <rect x="588" y="119" width="236" height="173" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+    <text x="602" y="147" fill="#AEB6C1" font-size="18">Answer</text>
+      <text x="602" y="179" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Recording span and warnings</text>
+      <text x="602" y="203" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Event counts and settings</text>
+      <text x="602" y="227" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Thread census and CPU share</text>
+  </g>
+  <g fill="none" stroke="#9AA0A6" marker-end="url(#arrow)">
+    <path d="M291 194H316"/>
+    <path d="M558 194H583"/>
+  </g>
+  <text x="36" y="316" fill="#9AA0A6" font-size="15">The report distinguishes unknown settings from settings recorded as off.</text>
+  <text x="36" y="353" fill="#AEB6C1" font-size="14">jfrq · docs/design/info</text>
+</svg>

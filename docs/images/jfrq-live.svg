@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="288" viewBox="0 0 860 288" role="img" aria-labelledby="title description">
+  <title id="title">Take a window from a running JVM</title>
+  <desc id="description">Running JVM. Active recording. JVM keeps collecting. Finished dump. Seal a chunk. Copy matching chunks. Answer and cursor. Ask jfrq on the file. Next delta starts here.</desc>
+  <defs>
+    <radialGradient id="ground" cx=".28" cy="0" r="1"><stop stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></radialGradient>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker>
+  </defs>
+  <rect width="860" height="288" rx="10" fill="url(#ground)"/>
+  <g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+    <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · LIVE</text>
+    <text x="36" y="77" fill="#E8E8E8" font-size="34" font-weight="300">Take a window from a running JVM</text>
+    <path d="M36 97H824" stroke="#424850"/>
+<rect x="36" y="128" width="238" height="91" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+<text x="52" y="155" fill="#AEB6C1" font-size="18">Running JVM</text>
+<text x="52" y="182" fill="#E8E8E8" font-size="16">Active recording</text>
+<text x="52" y="204" fill="#9AA0A6" font-size="14">JVM keeps collecting</text>
+    <path d="M279 174H305" stroke="#9AA0A6" marker-end="url(#arrow)"/>
+<rect x="311" y="128" width="238" height="91" rx="5" fill="#302919" stroke="#E7C55A"/>
+<text x="327" y="155" fill="#E7C55A" font-size="18">Finished dump</text>
+<text x="327" y="182" fill="#E8E8E8" font-size="16">Seal a chunk</text>
+<text x="327" y="204" fill="#9AA0A6" font-size="14">Copy matching chunks</text>
+    <path d="M554 174H580" stroke="#9AA0A6" marker-end="url(#arrow)"/>
+<rect x="586" y="128" width="238" height="91" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+<text x="602" y="155" fill="#AEB6C1" font-size="18">Answer and cursor</text>
+<text x="602" y="182" fill="#E8E8E8" font-size="16">Ask jfrq on the file</text>
+<text x="602" y="204" fill="#9AA0A6" font-size="14">Next delta starts here</text>
+    <path d="M36 246H824" stroke="#424850"/>
+    <text x="36" y="270" fill="#A5AFBB" font-size="14">jfrq · docs/LIVE</text>
+  </g>
+</svg>

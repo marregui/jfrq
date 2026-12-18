@@ -4,6 +4,7 @@
 package dev.jfrq.core.stalls;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -13,9 +14,12 @@ import java.util.Random;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import dev.jfrq.core.coll.LongList;
 import dev.jfrq.core.jfr.Absent;
+import dev.jfrq.core.jfr.JfrFixtures;
+import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interval;
@@ -47,6 +51,9 @@ class StallAnalysisTest {
     static final ThreadRef LOOP = new ThreadRef(1, "event-loop-1");
     static final ThreadRef OTHER = new ThreadRef(2, "event-loop-2");
     static final ThreadRef HOLDER = new ThreadRef(3, "housekeeper");
+
+    @TempDir
+    Path dir;
 
     static final Stack IDLE = stack(new Frame("sun.nio.ch.KQueue", "poll", 0, "Native"),
             new Frame("sun.nio.ch.KQueueSelectorImpl", "doSelect", 100, "JIT compiled"));
@@ -121,6 +128,36 @@ class StallAnalysisTest {
             new Frame("java.util.concurrent.ThreadPoolExecutor", "getTask", 1016, "JIT compiled"),
             new Frame("java.util.concurrent.ThreadPoolExecutor", "runWorker", 1076, "JIT compiled"),
             new Frame("java.lang.Thread", "run", 1474, "Interpreted"));
+
+    /** The AWT event thread with no event to dispatch, as JDK 25 records it: {@code getNextEvent} seven deep. */
+    static final Stack EDT_IDLE = stack(
+            new Frame("jdk.internal.misc.Unsafe", "park", 0, "Native"),
+            new Frame("java.util.concurrent.locks.LockSupport", "park", 369, "JIT compiled"),
+            new Frame("java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionNode", "block", 520,
+                    "JIT compiled"),
+            new Frame("java.util.concurrent.ForkJoinPool", "unmanagedBlock", 4364, "JIT compiled"),
+            new Frame("java.util.concurrent.ForkJoinPool", "managedBlock", 4310, "JIT compiled"),
+            new Frame("java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject", "await", 1752,
+                    "JIT compiled"),
+            new Frame("java.awt.EventQueue", "getNextEvent", 573, "JIT compiled"),
+            new Frame("java.awt.EventDispatchThread", "pumpOneEventForFilters", 185, "JIT compiled"),
+            new Frame("java.awt.EventDispatchThread", "pumpEventsForFilter", 132, "Interpreted"),
+            new Frame("java.awt.EventDispatchThread", "run", 92, "Interpreted"));
+
+    /** The AWT event thread running a handler that waits for a result: no {@code getNextEvent} on the stack. */
+    static final Stack EDT_IN_HANDLER = stack(
+            new Frame("jdk.internal.misc.Unsafe", "park", 0, "Native"),
+            new Frame("java.util.concurrent.locks.LockSupport", "park", 223, "JIT compiled"),
+            new Frame("java.util.concurrent.CompletableFuture$Signaller", "block", 1885, "JIT compiled"),
+            new Frame("java.util.concurrent.ForkJoinPool", "unmanagedBlock", 4364, "JIT compiled"),
+            new Frame("java.util.concurrent.ForkJoinPool", "managedBlock", 4310, "JIT compiled"),
+            new Frame("java.util.concurrent.CompletableFuture", "waitingGet", 1918, "JIT compiled"),
+            new Frame("java.util.concurrent.CompletableFuture", "get", 2094, "JIT compiled"),
+            new Frame("dev.app.ui.SaveAction", "actionPerformed", 41, "JIT compiled"),
+            new Frame("java.awt.EventQueue", "dispatchEventImpl", 778, "JIT compiled"),
+            new Frame("java.awt.EventQueue", "dispatchEvent", 730, "JIT compiled"),
+            new Frame("java.awt.EventDispatchThread", "pumpOneEventForFilters", 207, "JIT compiled"),
+            new Frame("java.awt.EventDispatchThread", "run", 92, "Interpreted"));
 
     /**
      * The same pool, running a task that waits for a result: the wait is real and costs a
@@ -321,6 +358,35 @@ class StallAnalysisTest {
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("waiting for their own queue")), r.warnings().toString());
     }
 
+    /// The AWT event thread parked in `EventQueue.getNextEvent` for a minute is waiting for work, not stalled: an
+    /// untimed await with no timer shape around it, so only the default work-wait frame sets it apart.
+    @Test
+    void theAwtEventThreadWaitingForItsNextEventIsNotAStall() {
+        final Block idleEdt = blockWith(200, 70_200, BlockKind.PARK,
+                "on java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject@1", EDT_IDLE);
+        final StallReport r = analyse(info(80_000, Map.of("jdk.ExecutionSample",
+                Map.of("enabled", "true", "period", "10 ms")), "jdk.ExecutionSample"),
+                idle(0, 200, 10), List.of(idleEdt), List.of());
+
+        assertTrue(r.stalls().isEmpty(), r.stalls().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("1 wait totalling 1m10s were workers waiting")),
+                r.warnings().toString());
+    }
+
+    /// The same AWT event thread parked inside a handler, waiting for a result: `getNextEvent` is not on the
+    /// stack, because the event was taken before it was dispatched, so the wait is a stall.
+    @Test
+    void theAwtEventThreadWaitingInsideAHandlerIsStillAStall() {
+        final Block inHandler = blockWith(200, 13_000, BlockKind.PARK,
+                "on java.util.concurrent.CompletableFuture$Signaller@1", EDT_IN_HANDLER);
+        final StallReport r = analyse(info(20_000, Map.of("jdk.ExecutionSample",
+                Map.of("enabled", "true", "period", "10 ms")), "jdk.ExecutionSample"),
+                idle(0, 200, 10), List.of(inHandler), List.of());
+
+        assertEquals(1, r.stalls().size(), r.stalls().toString());
+        assertEquals(Verdict.PARKED, r.stalls().getFirst().verdict());
+    }
+
     @Test
     void anIdleWorkersSilenceDoesNotComeBackAsUnexplained() {
         // No samples for the whole park: the silence must not be reported through the other door.
@@ -361,6 +427,27 @@ class StallAnalysisTest {
         final StallReport r = analyse(info, idle(1_100, 2_000, 10), List.of(monitor), List.of());
         assertTrue(r.stalls().isEmpty(), r.stalls().toString());
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("beyond the recording's span")), r.warnings().toString());
+    }
+
+    /// On a whole read a block that crosses the span's end counts whole, as `waits` and `locks` count it: the last
+    /// chunk holds it, so its time past the end is the clocks' disagreement. 55 ms of blocking, 40 ms of it before
+    /// the end, is a stall over the 50 ms gap; a `--from`/`--to` window ending at the same instant still cuts it
+    /// to 40 ms, below the gap.
+    @Test
+    void aWholeReadCountsABlockCrossingTheEndWhole() {
+        final Block monitor = block(1_960, 2_015, BlockKind.MONITOR, "dev.app.Registry@1", HOLDER);
+        final StallReport whole = analyse(window(1_000, 2_000), idle(1_000, 2_000, 10), List.of(monitor), List.of());
+        assertEquals(1, whole.stalls().size(), whole.stalls().toString());
+        assertEquals(new Interval(1_960 * MS, 2_015 * MS), whole.stalls().getFirst().interval());
+        assertTrue(whole.warnings().stream().noneMatch(w -> w.contains("beyond the recording's span")),
+                whole.warnings().toString());
+
+        final RecordingInfo windowed = new RecordingInfo(Path.of("test.jfr"), new Interval(1_000 * MS, 2_000 * MS), 1,
+                Map.of("jdk.ExecutionSample", 1L),
+                Map.of("jdk.ExecutionSample", Map.of("enabled", "true", "period", "10 ms")), Set.of(), List.of(),
+                new Interval(0, 3_000 * MS), Map.of());
+        final StallReport cut = analyse(windowed, idle(1_000, 2_000, 10), List.of(monitor), List.of());
+        assertTrue(cut.stalls().isEmpty(), cut.stalls().toString());
     }
 
     @Test
@@ -519,6 +606,38 @@ class StallAnalysisTest {
         final StallReport r = new StallAnalysis(50 * MS).analyse(info, List.of(), List.of());
         assertEquals(1, r.warnings().size(), r.warnings().toString());
         assertTrue(r.warnings().getFirst().startsWith("jdk.JavaMonitorEnter threshold 100 ms exceeds gap 50.0 ms"));
+    }
+
+    /// A real recording whose first chunk sampled every 20 ms with a monitor threshold over the gap,
+    /// parks recorded over it, and socket reads throttled, and whose second sampled every 10 ms with
+    /// none of these: the sampler period is the longer, and the threshold and the throttle are named
+    /// with where each value applied, though the settings at the end have neither.
+    @Test
+    void settingsThatChangedInTheRecordingAreReadOverAllOfIt() throws Exception {
+        final Path file = JfrFixtures.recordTwoChunks(dir, "sampler-later", r -> {
+            r.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(20));
+            r.enable("jdk.NativeMethodSample").withPeriod(Duration.ofMillis(20));
+            r.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ofMillis(100));
+            r.enable("jdk.ThreadPark").withThreshold(Duration.ofMillis(100));
+            r.enable("jdk.SocketRead").withThreshold(Duration.ZERO).with("throttle", "300/s");
+        }, () -> JfrFixtures.sleep(100), r -> {
+            r.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(10));
+            r.enable("jdk.NativeMethodSample").withPeriod(Duration.ofMillis(10));
+            r.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ZERO);
+            r.disable("jdk.ThreadPark");
+            r.enable("jdk.SocketRead").with("throttle", "off");
+        }, () -> JfrFixtures.sleep(100));
+        final RecordingInfo info = JfrReader.read(file);
+        assertEquals(10 * MS, info.periodNanos("jdk.ExecutionSample"));
+        assertEquals(20 * MS, StallAnalysis.samplerPeriod(info));
+        final StallReport r = new StallAnalysis(50 * MS).analyse(info, List.of(), List.of());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("jdk.JavaMonitorEnter threshold 100 ms from +0")
+                && w.contains(", 0 ns from +") && w.contains(": in part of the recording it exceeds gap 50.0 ms")),
+                r.warnings().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("jdk.ThreadPark threshold 100 ms")),
+                r.warnings().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("throttled events (")
+                && w.contains("jdk.SocketRead 300/s from +0") && w.contains(", off from +")), r.warnings().toString());
     }
 
     @Test
@@ -795,7 +914,7 @@ class StallAnalysisTest {
         final Stall s = r.stalls().getFirst();
         assertEquals(Verdict.UNEXPLAINED, s.verdict());
         assertEquals(new Interval(990 * MS, 10_000 * MS), s.interval());
-        assertTrue(s.detail().contains("runs to the thread's last moment in the recording"), s.detail());
+        assertTrue(s.detail().contains("runs to the thread's last moment in the span read"), s.detail());
         assertTrue(s.detail().contains("still in progress when the recording stopped"), s.detail());
 
         // The same stretch at the start of the recording.
@@ -1228,15 +1347,30 @@ class StallAnalysisTest {
             final ThreadTimeline tl = rnd.nextBoolean() ? new ThreadTimeline(LOOP, samples, blocks)
                     : new ThreadTimeline(LOOP, samples, blocks, lifeStart * MS, spanMs * MS);
             final long gapMs = 5 + rnd.nextInt(100);
-            final RecordingInfo info = info(spanMs, Map.of("jdk.ExecutionSample",
-                    Map.of("enabled", "true", "period", (5 + rnd.nextInt(20)) + " ms")), "jdk.ExecutionSample");
+            final Map<String, Map<String, String>> settings = Map.of("jdk.ExecutionSample",
+                    Map.of("enabled", "true", "period", (5 + rnd.nextInt(20)) + " ms"));
+            // A window cuts a block at both its edges. A whole read cuts one only where it crosses the start, so a
+            // stall can run past the end, or lie wholly before the start, as far as the block that explains it.
+            final boolean windowed = rnd.nextBoolean();
+            final RecordingInfo whole = info(spanMs, settings, "jdk.ExecutionSample");
+            final RecordingInfo info = windowed ? new RecordingInfo(Path.of("test.jfr"), whole.span(), 1,
+                    whole.eventCounts(), settings, Set.of(), List.of(),
+                    new Interval(-1_000 * MS, (spanMs + 1_000) * MS), Map.of()) : whole;
+            long startNanos = info.span().start();
+            long endNanos = info.span().end();
+            for (final Block b : windowed ? List.<Block>of() : blocks) {
+                if (b.interval().end() <= info.span().start()) {
+                    startNanos = Math.min(startNanos, b.interval().start());
+                }
+                endNanos = Math.max(endNanos, b.interval().end());
+            }
             final StallReport r = new StallAnalysis(gapMs * MS).analyse(info, List.of(tl), pauses);
             final List<Stall> stalls = r.stallsOf(LOOP);
             long total = 0;
             for (int i = 0; i < stalls.size(); i++) {
                 final Stall s = stalls.get(i);
                 assertTrue(s.duration() >= gapMs * MS, replay + ", round " + round + ": below the gap " + s);
-                assertTrue(info.span().start() <= s.start() && s.interval().end() <= info.span().end(),
+                assertTrue(startNanos <= s.start() && s.interval().end() <= endNanos,
                         replay + ", round " + round + ": outside the span " + s);
                 if (i > 0) {
                     assertTrue(stalls.get(i - 1).interval().end() <= s.start(),
@@ -1246,7 +1380,7 @@ class StallAnalysisTest {
             }
             final long stalled = r.threads().isEmpty() ? 0 : r.threads().getFirst().stalledNanos();
             assertEquals(total, stalled, replay + ", round " + round);
-            assertTrue(stalled <= info.span().duration(), replay + ", round " + round);
+            assertTrue(stalled <= endNanos - startNanos, replay + ", round " + round);
         }
     }
 

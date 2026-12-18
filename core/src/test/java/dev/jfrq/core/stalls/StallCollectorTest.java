@@ -3,9 +3,15 @@
 
 package dev.jfrq.core.stalls;
 
+import java.io.IOException;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -16,11 +22,16 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordingFile;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import dev.jfrq.core.jfr.Absent;
+import dev.jfrq.core.jfr.Chunks;
 import dev.jfrq.core.jfr.JfrFixtures;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
@@ -42,6 +53,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class StallCollectorTest {
 
     private static final long GAP = 50_000_000L;
+    /// The timeout of the skewed timers, the one the reproducing recording used.
+    private static final long TIMER_MILLIS = 150;
+    /// Where a chunk header keeps its ticks per second (JDK `ChunkHeader`: 8 bytes of magic and
+    /// version, then size, two offsets, start nanos, duration nanos and start ticks, 8 bytes each).
+    private static final long TICKS_PER_SECOND_OFFSET = 56;
 
     @TempDir
     Path dir;
@@ -297,13 +313,38 @@ class StallCollectorTest {
         return stalls(file, "stuck-loop");
     }
 
+    /// A thread born and gone in a first chunk recorded with `jdk.ThreadStart` and `jdk.ThreadEnd`
+    /// off, before a second chunk that has them on: its life is unknown, so the stretches before its
+    /// first sample and after its last are not judged, though the settings at the end say lifetimes
+    /// were recorded.
+    @Test
+    void aThreadWhoseLifeFellWhereLifetimesWereOffHasNoStallAtTheSpansEnds() throws Exception {
+        final Path file = JfrFixtures.recordTwoChunks(dir, "lives-later", r -> {
+            r.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(10));
+            r.disable("jdk.ThreadStart");
+            r.disable("jdk.ThreadEnd");
+        }, () -> {
+            JfrFixtures.sleep(300);
+            JfrFixtures.onThread("early-gone", () -> JfrFixtures.burn(200));
+        }, r -> {
+            r.enable("jdk.ThreadStart");
+            r.enable("jdk.ThreadEnd");
+        }, () -> JfrFixtures.sleep(600));
+        final StallReport r = stalls(file, "early-gone");
+        assertTrue(r.info().isEnabled("jdk.ThreadStart") && r.info().isEnabled("jdk.ThreadEnd"));
+        final long start = r.info().span().start();
+        final long end = r.info().span().end();
+        assertTrue(r.stalls().stream().noneMatch(s -> s.interval().start() == start || s.interval().end() == end),
+                r.stalls().toString());
+    }
+
     private static boolean stuckToTheEnd(final StallReport report) {
         if (report == null) {
             return false;
         }
         for (final Stall s : report.stalls()) {
             if (s.interval().end() == report.info().span().end()
-                    && s.detail().contains("runs to the thread's last moment in the recording")
+                    && s.detail().contains("runs to the thread's last moment in the span read")
                     && s.duration() >= 400_000_000L) {
                 return true;
             }
@@ -451,7 +492,7 @@ class StallCollectorTest {
                     slept.incrementAndGet();
                     try {
                         Thread.sleep(WOKEN_BEFORE_NANOS / 1_000_000L);
-                    } catch (final InterruptedException e) {
+                    } catch (final InterruptedException _) {
                         // woken, as the test means it to be
                     }
                 }
@@ -474,5 +515,105 @@ class StallCollectorTest {
         assertEquals(3, count(r, Verdict.SLEEP), r.stalls().toString());
         assertEquals(3, count(r, Verdict.PARKED), r.stalls().toString());
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("timer loops")), r.warnings().toString());
+    }
+
+    /// A wait that reads short of its timeout by no more than 1 % of it waited the timeout out: a
+    /// GitHub-hosted runner read 150 ms sleeps as 149.71 ms. One that ends 10 ms early was cut short.
+    @Test
+    void aTimedWaitReadingShortByAtMostOnePercentRanOut() {
+        final long timeoutNanos = 150_000_000L;
+        assertTrue(StallCollector.ranOut(149_710_000L, timeoutNanos));
+        assertTrue(StallCollector.ranOut(148_500_000L, timeoutNanos));
+        assertFalse(StallCollector.ranOut(148_499_999L, timeoutNanos));
+        assertFalse(StallCollector.ranOut(140_000_000L, timeoutNanos));
+        assertTrue(StallCollector.ranOut(timeoutNanos, timeoutNanos));
+        assertTrue(StallCollector.ranOut(151_000_000L, timeoutNanos));
+    }
+
+    /// A thread that sleeps, or parks, out 150 ms twice is a timer loop when JFR's tick clock runs
+    /// fast enough that every wait reads at least 99.5 % of its timeout and the shortest reads
+    /// below it: each wait still counts as one that ran out.
+    @ParameterizedTest
+    @ValueSource(strings = {"sleep", "park"})
+    void aWaitTheTickClockReadsJustShortIsStillATimer(final String how) throws Exception {
+        final Path file = timer(how);
+        final double[] ratio = ratios(file, how);
+        final StallReport r = stalls(skewed(file, ratio[0] / 0.995), "*-timer");
+        assertTrue(r.stalls().isEmpty(), r.stalls().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("2 waits totalling ")
+                && w.contains(how + "-timer")), r.warnings().toString());
+    }
+
+    /// The same two waits read 7 % short by a clock skewed that far are cut short: no timer loop,
+    /// two stalls. The margin absorbs clock error, not a wait something ended early.
+    @ParameterizedTest
+    @ValueSource(strings = {"sleep", "park"})
+    void aWaitReadingSevenPercentShortWasCutShort(final String how) throws Exception {
+        final Path file = timer(how);
+        final double[] ratio = ratios(file, how);
+        final StallReport r = stalls(skewed(file, ratio[1] * 1.07), "*-timer");
+        assertEquals(2, count(r, "sleep".equals(how) ? Verdict.SLEEP : Verdict.PARKED), r.stalls().toString());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("timer loops")), r.warnings().toString());
+    }
+
+    /// Records one thread, `<how>-timer`, that sleeps or parks out 150 ms twice.
+    private Path timer(final String how) throws Exception {
+        return JfrFixtures.record(dir, how, r -> {
+            r.enable(event(how)).withThreshold(Duration.ofMillis(10)).withStackTrace();
+            r.enable("jdk.ThreadStart");
+            r.enable("jdk.ThreadEnd");
+        }, () -> {
+            final Thread t = new Thread(() -> {
+                for (int i = 0; i < 2; i++) {
+                    if ("sleep".equals(how)) {
+                        JfrFixtures.sleep(TIMER_MILLIS);
+                    } else {
+                        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(TIMER_MILLIS));
+                    }
+                }
+            }, how + "-timer");
+            t.start();
+            t.join();
+        });
+    }
+
+    private static String event(final String how) {
+        return "sleep".equals(how) ? "jdk.ThreadSleep" : "jdk.ThreadPark";
+    }
+
+    /// The shortest and the longest of the timer's waits in `file`, each over its timeout, as read
+    /// before any skew: a real sleep or park overshoots by a few milliseconds.
+    private static double[] ratios(final Path file, final String how) throws IOException {
+        final long timeoutNanos = TimeUnit.MILLISECONDS.toNanos(TIMER_MILLIS);
+        double min = Double.MAX_VALUE;
+        double max = 0;
+        int n = 0;
+        for (final RecordedEvent e : RecordingFile.readAllEvents(file)) {
+            if (e.getEventType().getName().equals(event(how)) && e.getThread() != null
+                    && (how + "-timer").equals(e.getThread().getJavaName())) {
+                final double ratio = (double) e.getDuration().toNanos() / timeoutNanos;
+                min = Math.min(min, ratio);
+                max = Math.max(max, ratio);
+                n++;
+            }
+        }
+        assertEquals(2, n, how);
+        return new double[] {min, max};
+    }
+
+    /// A copy of `file` with every chunk's ticks per second multiplied by `factor`, so every event
+    /// reads that many times shorter: a recording whose tick clock ran that much fast.
+    private Path skewed(final Path file, final double factor) throws IOException {
+        final Path out = dir.resolve("skewed-" + file.getFileName());
+        Files.copy(file, out, StandardCopyOption.REPLACE_EXISTING);
+        try (FileChannel ch = FileChannel.open(out, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            for (final Chunks.Header h : Chunks.scan(file).headers()) {
+                final ByteBuffer tps = ByteBuffer.allocate(Long.BYTES);
+                ch.read(tps, h.offset() + TICKS_PER_SECOND_OFFSET);
+                ch.write(ByteBuffer.allocate(Long.BYTES).putLong(0, Math.round(tps.getLong(0) * factor)),
+                        h.offset() + TICKS_PER_SECOND_OFFSET);
+            }
+        }
+        return out;
     }
 }

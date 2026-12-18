@@ -26,6 +26,7 @@ import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.util.Glob;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -105,7 +106,7 @@ class AllocationTest {
         final ThreadRef worker = new ThreadRef(1, "worker");
         final ThreadRef vt1 = new ThreadRef(2, "vt-1", true);
         final ThreadRef vt2 = new ThreadRef(3, "vt-2", true);
-        final AllocationCollector c = new AllocationCollector();
+        final AllocationCollector c = new AllocationCollector(Glob.any(), Optional.empty());
         c.sample(worker, 2 * S, 400, "[B", SITE_A);
         c.sample(worker, S, 100_000, "[B", SITE_A);
         c.sample(vt1, 4 * S, 700, null, SITE_B);
@@ -139,7 +140,7 @@ class AllocationTest {
         // carrier's history on a later sample; no sample can weigh more than every counter grew by.
         final ThreadRef carrier = new ThreadRef(1, "ForkJoinPool-1-worker-1");
         final ThreadRef vt1 = new ThreadRef(2, "vt-1", true);
-        final AllocationCollector c = new AllocationCollector();
+        final AllocationCollector c = new AllocationCollector(Glob.any(), Optional.empty());
         c.counter(carrier, S, 1_000_000_000L);
         c.counter(carrier, 9 * S, 1_010_000_000L);
         c.sample(vt1, 2 * S, 300, "[B", SITE_B);
@@ -178,7 +179,7 @@ class AllocationTest {
     void withoutCountersEveryLaterVirtualSampleIsKept() {
         // The bound is the counters' total; a recording without them has none, and nothing more is left out.
         final ThreadRef vt1 = new ThreadRef(2, "vt-1", true);
-        final AllocationCollector c = new AllocationCollector();
+        final AllocationCollector c = new AllocationCollector(Glob.any(), Optional.empty());
         c.sample(vt1, 2 * S, 300, "[B", SITE_B);
         c.sample(vt1, 4 * S, 900_000_000L, "[B", SITE_A);
         c.finish(info("a.jfr", 10));
@@ -194,7 +195,7 @@ class AllocationTest {
         final ThreadRef steady = new ThreadRef(1, "steady");
         final ThreadRef late = new ThreadRef(2, "late");
         final ThreadRef gone = new ThreadRef(3, "gone");
-        final AllocationCollector c = new AllocationCollector();
+        final AllocationCollector c = new AllocationCollector(Glob.any(), Optional.empty());
         // Running all along, read at both ends: its first sample dropped, one before the first
         // reading kept in the estimate but outside the counter's stretch.
         c.sample(steady, 0, 50, "[B", SITE_A);
@@ -240,7 +241,7 @@ class AllocationTest {
         // main's first counter reading and first sample. Taken at its word, main's start-up
         // allocation stayed in the estimate and its counter ran from zero.
         final ThreadRef main = new ThreadRef(1, "main");
-        final AllocationCollector c = new AllocationCollector();
+        final AllocationCollector c = new AllocationCollector(Glob.any(), Optional.empty());
         c.counter(main, 0, 20_000_000);
         c.sample(main, 0, 20_000_000, "[B", SITE_A);
         c.sample(main, 2 * S, 400, "[B", SITE_A);
@@ -259,7 +260,7 @@ class AllocationTest {
         // Born at 1 s, read once at 5 s, then allocating on to 8 s: the counter speaks for the
         // first 500 bytes only, and the row's 1.4 KB is not what it counted.
         final ThreadRef worker = new ThreadRef(1, "worker");
-        final AllocationCollector c = new AllocationCollector();
+        final AllocationCollector c = new AllocationCollector(Glob.any(), Optional.empty());
         c.started(worker, S);
         c.tlab(worker, 2 * S, 500, "[B", SITE_A);
         c.counter(worker, 5 * S, 500);
@@ -278,7 +279,7 @@ class AllocationTest {
     @Test
     void tlabEventsOnAVirtualThreadAreNotMarkedVirtual() {
         final ThreadRef vt = new ThreadRef(2, "vt-1", true);
-        final AllocationCollector c = new AllocationCollector();
+        final AllocationCollector c = new AllocationCollector(Glob.any(), Optional.empty());
         c.tlab(vt, 2 * S, 500, "[B", SITE_A);
         c.tlab(vt, 3 * S, 700, "[B", SITE_A);
         c.finish(info("a.jfr", 10));
@@ -291,12 +292,78 @@ class AllocationTest {
 
     @Test
     void withoutVirtualThreadsThereIsNoWarning() {
-        final AllocationCollector c = new AllocationCollector();
+        final AllocationCollector c = new AllocationCollector(Glob.any(), Optional.empty());
         c.sample(new ThreadRef(1, "worker"), S, 400, "[B", SITE_A);
         c.sample(new ThreadRef(1, "worker"), 2 * S, 400, "[B", SITE_A);
         c.finish(info("a.jfr", 10));
         assertEquals(AllocationReport.Dropped.NONE, c.report().virtualFirsts());
         assertEquals(List.of(), c.report().warnings());
+    }
+
+    /// Two threads allocating 3,000 and 7,000 bytes after their first samples, each with a counter over
+    /// the same stretch; `threads` decides which are reported.
+    private static AllocationReport twoThreads(final Glob threads) {
+        final ThreadRef keep = new ThreadRef(1, "keep-1");
+        final ThreadRef other = new ThreadRef(2, "other");
+        final AllocationCollector c = new AllocationCollector(threads, Optional.empty());
+        c.sample(keep, 0, 50, "[B", SITE_A);
+        c.counter(keep, S, 1_000);
+        c.sample(keep, 2 * S, 3_000, "[B", SITE_A);
+        c.counter(keep, 10 * S, 4_000);
+        c.sample(other, 0, 60, "[B", SITE_B);
+        c.counter(other, S, 0);
+        c.sample(other, 2 * S, 7_000, "[B", SITE_B);
+        c.counter(other, 10 * S, 7_000);
+        c.finish(info("a.jfr", 10));
+        return c.report();
+    }
+
+    /// `--thread` keeps the matching threads in the estimate, by thread, by site and in the counters.
+    @Test
+    void aThreadFilterKeepsOnlyTheMatchingThreadsEstimateAndCounters() {
+        final AllocationReport all = twoThreads(Glob.any());
+        assertEquals(10_000, all.totalBytes());
+        assertEquals(Map.of("keep-1", 3_000L, "other", 7_000L), all.countedByThread());
+
+        final AllocationReport kept = twoThreads(Glob.of("keep-*"));
+        assertEquals(3_000, kept.totalBytes());
+        assertEquals(Map.of("keep-1", 3_000L), kept.byThread());
+        assertEquals(Map.of(SITE_A, 3_000L), kept.bySite());
+        assertEquals(Map.of("keep-1", 3_000L), kept.countedByThread());
+        assertEquals(Map.of("keep-1", 3_000L), kept.estimatedWhileCounted());
+        assertEquals(0.0, kept.estimateError());
+
+        // A filter that leaves every sample out still answers from the samples, with nothing in them.
+        final AllocationReport none = twoThreads(Glob.of("nope-*"));
+        assertEquals(AllocationCollector.SAMPLE, none.source());
+        assertEquals(0, none.totalBytes());
+        assertTrue(none.countedByThread().isEmpty());
+    }
+
+    /// `--class` keeps the matching classes, by JVM name or as printed, and shows no counter, which covers every
+    /// class; a sample of a class left out is still its thread's first, the one that carries history.
+    @Test
+    void aClassFilterKeepsOnlyThoseClassesAndShowsNoCounter() {
+        final ThreadRef worker = new ThreadRef(1, "worker");
+        final ThreadRef late = new ThreadRef(2, "late");
+        final AllocationCollector c = new AllocationCollector(Glob.any(), Optional.of(Glob.of("byte[]")));
+        c.sample(worker, 0, 50, "[B", SITE_A);
+        c.counter(worker, S, 1_000);
+        c.sample(worker, S, 60, "java.lang.String", SITE_B);
+        c.sample(worker, 2 * S, 3_000, "[B", SITE_A);
+        c.counter(worker, 10 * S, 4_100);
+        c.sample(late, 0, 999, "java.lang.String", SITE_B);
+        c.sample(late, S, 500, "[B", SITE_A);
+        c.finish(info("a.jfr", 10));
+        final AllocationReport r = c.report();
+
+        assertEquals(3_500, r.totalBytes());
+        assertEquals(Map.of("[B", 3_500L), r.byClass());
+        assertEquals(Map.of("worker", 3_000L, "late", 500L), r.byThread());
+        assertTrue(r.classFiltered());
+        assertTrue(r.countedByThread().isEmpty());
+        assertFalse(r.hasCounters());
+        assertFalse(r.isCounterOutsideWindow());
     }
 
     @Test
@@ -315,7 +382,7 @@ class AllocationTest {
                     allocateOnVirtualThreads(tasks, 1 << 20);
                     allocated[1] = threads.getTotalThreadAllocatedBytes();
                 });
-        final AllocationCollector collector = new AllocationCollector();
+        final AllocationCollector collector = new AllocationCollector(Glob.any(), Optional.empty());
         JfrReader.read(file, collector);
         final AllocationReport report = collector.report();
 
@@ -518,5 +585,54 @@ class AllocationTest {
         assertEquals(900.0, grown.afterRate(), 1e-9);
         assertEquals(Double.POSITIVE_INFINITY, grown.ratio());
         assertEquals(viaSubstring, grown.key().stack());
+    }
+
+    /// `--thread` leaves the carrier-history bound as an unfiltered run sets it: `main`, left out,
+    /// was sampled before its `jdk.ThreadStart`, so it was not born in the file and its counter grew
+    /// 10 MB, not 1.01 GB; the 900 MB sample on `vt-1` is history either way and is dropped.
+    @Test
+    void aThreadLeftOutStillDatesItsFirstSampleForTheCarrierBound() {
+        for (final Glob threads : List.of(Glob.any(), Glob.of("vt-*"))) {
+            final ThreadRef main = new ThreadRef(1, "main");
+            final ThreadRef virtual = new ThreadRef(2, "vt-1", true);
+            final AllocationCollector c = new AllocationCollector(threads, Optional.empty());
+            c.sample(main, 0, 100, "[B", SITE_A);
+            c.started(main, S);
+            c.counter(main, 2 * S, 1_000_000_000L);
+            c.sample(virtual, 3 * S, 300, "[B", SITE_A);
+            c.sample(virtual, 4 * S, 4_000_000L, "[B", SITE_A);
+            c.sample(virtual, 5 * S, 900_000_000L, "[B", SITE_A);
+            c.sample(virtual, 6 * S, 9_000_000L, "[B", SITE_A);
+            c.counter(main, 9 * S, 1_010_000_000L);
+            c.finish(info("carrier.jfr", 10));
+            final AllocationReport r = c.report();
+            assertEquals(13_000_000L, r.byThread().get("vt-1"), threads.toString());
+            assertEquals(1, r.carrierHistory().samples(), threads.toString());
+            assertEquals(900_000_000L, r.carrierHistory().bytes(), threads.toString());
+        }
+    }
+
+    /// An event of no weight is never a thread's first sample, kept or left out by `--thread`: `main`'s
+    /// weightless event before its `jdk.ThreadStart` does not make it older than its start, so it was born in
+    /// the file, its counter ran from 0 and bounds the carrier at 1.01 GB, with the filter as without.
+    @Test
+    void aWeightlessEventLeftOutDoesNotDateItsThread() {
+        for (final Glob threads : List.of(Glob.any(), Glob.of("vt-*"))) {
+            final ThreadRef main = new ThreadRef(1, "main");
+            final ThreadRef virtual = new ThreadRef(2, "vt-1", true);
+            final AllocationCollector c = new AllocationCollector(threads, Optional.empty());
+            c.sample(main, 0, 0, "[B", SITE_A);
+            c.started(main, S);
+            c.sample(main, 2 * S, 100, "[B", SITE_A);
+            c.counter(main, 2 * S, 1_000_000_000L);
+            c.sample(virtual, 3 * S, 300, "[B", SITE_A);
+            c.sample(virtual, 5 * S, 900_000_000L, "[B", SITE_A);
+            c.sample(virtual, 6 * S, 9_000_000L, "[B", SITE_A);
+            c.counter(main, 9 * S, 1_010_000_000L);
+            c.finish(info("weightless.jfr", 10));
+            final AllocationReport r = c.report();
+            assertEquals(909_000_000L, r.byThread().get("vt-1"), threads.toString());
+            assertEquals(0, r.carrierHistory().samples(), threads.toString());
+        }
     }
 }

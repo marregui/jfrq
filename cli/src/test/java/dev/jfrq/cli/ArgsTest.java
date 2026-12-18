@@ -35,6 +35,47 @@ class ArgsTest {
         assertTrue(a.option("thread").isEmpty());
     }
 
+    /// A missing value is a usage error, not the next option taken as the value (issue #40: `--class
+    /// --json` filtered on a class named `--json` and answered in text); `--name=--x` still gives one.
+    @Test
+    void aMissingValueNeverTakesTheNextOption() {
+        assertThrows(Args.UsageException.class, () -> parse("rec.jfr", "--thread", "--sites"));
+        assertThrows(Args.UsageException.class, () -> parse("rec.jfr", "--thread", "--bogus"));
+        assertThrows(Args.UsageException.class, () -> parse("rec.jfr", "--thread", "-h"));
+        // The error the user reads says how to give such a value.
+        assertTrue(assertThrows(Args.UsageException.class, () -> parse("rec.jfr", "--thread", "--odd"))
+                .getMessage().contains("--thread=VALUE"));
+        assertEquals("-h", parse("rec.jfr", "--thread=-h").option("thread").orElseThrow());
+        assertEquals("--odd", parse("rec.jfr", "--thread=--odd").option("thread").orElseThrow());
+        assertEquals("-x", parse("rec.jfr", "--thread", "-x").option("thread").orElseThrow());
+    }
+
+    /// A duration option says the form it takes, with the value it was given; one beyond the largest
+    /// duration also says that largest; a name with no stated form keeps the parser's own words.
+    @Test
+    void aBadDurationSaysTheFormTheOptionTakes() {
+        final Args a = parse("--gap", "1x");
+        final String gap = assertThrows(Args.UsageException.class, () -> a.durationOption("gap", "50ms", false))
+                .getMessage();
+        assertEquals("--gap needs a positive duration with a unit, for example 50ms [value=1x].", gap);
+        final Args huge = parse("--gap", "999999999999d");
+        final String maximum = assertThrows(Args.UsageException.class,
+                () -> huge.durationOption("gap", "50ms", false)).getMessage();
+        assertTrue(maximum.startsWith("--gap needs a positive duration with a unit, for example 50ms "
+                + "[value=999999999999d]. Maximum duration: about "), maximum);
+        final Args other = parse("--top", "1x");
+        assertTrue(assertThrows(Args.UsageException.class, () -> other.durationOption("top", "5ms", false))
+                .getMessage().startsWith("--top: "));
+    }
+
+    /// A whole number that does not fit says the range it has to be in, with the value given.
+    @Test
+    void aBadCountSaysItsRange() {
+        final Args a = parse("--top", "two");
+        assertEquals("--top needs a whole number from 1 to 2147483647 [value=two]",
+                assertThrows(Args.UsageException.class, a::top).getMessage());
+    }
+
     @Test
     void defaultsApplyWhenAbsent() {
         final Args a = parse();
@@ -62,7 +103,7 @@ class ArgsTest {
 
     @Test
     void slipsThatUsedToPassAreUsageErrors() {
-        assertEquals("--gap has spaces around it: '50ms '",
+        assertEquals("Remove spaces around --gap [value=50ms ]",
                 assertThrows(Args.UsageException.class, () -> parse("--gap", "50ms ").durationOption("gap", "1s", false))
                         .getMessage());
         assertThrows(Args.UsageException.class, () -> parse("--gap", " 50ms").durationOption("gap", "1s", false));
@@ -88,7 +129,7 @@ class ArgsTest {
         assertTrue(parse("--thread", "edt-*,pool-?").globs("thread").orElseThrow().test("pool-1"));
         final Args.UsageException e = assertThrows(Args.UsageException.class,
                 () -> parse("--thread", ",").globs("thread"));
-        assertEquals("--thread must name at least one pattern", e.getMessage());
+        assertEquals("--thread needs at least one pattern, for example 'event-loop-*'.", e.getMessage());
     }
 
     /// A word that names no command gets the likeliest one meant: a question quoted into one
@@ -98,7 +139,8 @@ class ArgsTest {
     void anUnknownCommandSaysWhatWasLikelyMeant() {
         final List<String> commands = List.of("locks", "stalls", "health");
         final Map<String, String> meant = Map.of("gc", "collections are in 'health'");
-        assertEquals("unknown command 'locks --top 5': the command and its options came as one argument; unquote them",
+        assertEquals("unknown command 'locks --top 5': pass the command, file and options as separate arguments. "
+                        + "Keep quotes around individual values that need them.",
                 Args.unknownCommand("locks --top 5", commands, meant).getMessage());
         assertEquals("unknown command 'gc': collections are in 'health'",
                 Args.unknownCommand("gc", commands, meant).getMessage());

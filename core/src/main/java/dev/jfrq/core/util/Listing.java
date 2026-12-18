@@ -15,7 +15,10 @@ import java.util.function.ToLongFunction;
  */
 public final class Listing {
 
-    /** Sites listed per thread family ({@code hot}) or class ({@code waits}) unless {@code --sites} says how many. */
+    /**
+     * Sites listed per family ({@code hot}), per class ({@code waits}) or in all ({@code alloc}),
+     * unless {@code --sites} says.
+     */
     public static final int SITES_SHOWN = 4;
 
     /** Frames listed below each site ({@code SiteKey.below}). */
@@ -46,7 +49,7 @@ public final class Listing {
 
     /**
      * The first {@code shown} of {@code items} on one line, each its name and its value, then the rest
-     * as one entry: {@code folder-poll 400, kit-jobs-N 21, 2 more 3}.
+     * as one entry: {@code folder-poll 400, kit-jobs-* 21, 2 more 3}.
      *
      * @param name  an item's name
      * @param value the value of a list of items, one shown or the rest together

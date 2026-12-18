@@ -61,7 +61,8 @@ public final class EventKinds {
     public static final int OS_INFORMATION = NATIVE_MEMORY_USAGE_TOTAL + 1;
     public static final int JVM_INFORMATION = OS_INFORMATION + 1;
     public static final int PROCESS_START = JVM_INFORMATION + 1;
-    public static final int COUNT = PROCESS_START + 1;
+    public static final int UNSIGNED_LONG_FLAG = PROCESS_START + 1;
+    public static final int COUNT = UNSIGNED_LONG_FLAG + 1;
 
     private static final String[] NAMES = new String[COUNT];
     private static final ObjLongHashMap<String> BY_NAME = new ObjLongHashMap<>(COUNT, UNKNOWN);
@@ -107,6 +108,7 @@ public final class EventKinds {
         NAMES[OS_INFORMATION] = "jdk.OSInformation";
         NAMES[JVM_INFORMATION] = "jdk.JVMInformation";
         NAMES[PROCESS_START] = "jdk.ProcessStart";
+        NAMES[UNSIGNED_LONG_FLAG] = "jdk.UnsignedLongFlag";
         for (int kind = 0; kind < COUNT; kind++) {
             assert NAMES[kind] != null : kind;
             BY_NAME.put(NAMES[kind], kind);
@@ -114,6 +116,17 @@ public final class EventKinds {
     }
 
     private EventKinds() {
+    }
+
+    /**
+     * Whether events of {@code kind} describe the recording rather than happen in it: the JVM
+     * writes them at a chunk's start or end (settings, GC and heap configuration, OS and JVM,
+     * the JVM's flags), so a window that starts inside a chunk still reads them. Asked once per
+     * event type.
+     */
+    public static boolean isContext(final int kind) {
+        return kind == ACTIVE_SETTING || kind == GC_CONFIGURATION || kind == GC_HEAP_CONFIGURATION
+                || kind == OS_INFORMATION || kind == JVM_INFORMATION || kind == UNSIGNED_LONG_FLAG;
     }
 
     /** The tag for a JFR event type name, or {@link #UNKNOWN}. */

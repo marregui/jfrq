@@ -28,6 +28,7 @@ import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.stalls.Timeline.Block;
 import dev.jfrq.core.stalls.Timeline.BlockKind;
 import dev.jfrq.core.stalls.Timeline.Pause;
@@ -105,6 +106,15 @@ public final class StallCollector implements JfrReader.Sink {
         }
     };
 
+    /**
+     * A sleep or timed park waited out its timeout unless JFR's clock read it shorter by more
+     * than the timeout over this many parts: 1 %. JFR times the wait in its own ticks, which
+     * read 150 ms waits as 149.71 ms (0.19 % short) on a GitHub-hosted Ubuntu runner, while a
+     * wait something woke ends well short. The recording's own clock error is not measured:
+     * a chunk header holds the wall-clock length of its chunk but no tick count at its end,
+     * so 1 % is the fallback the timer-loop rule was given for a clock it cannot measure.
+     */
+    public static final long TIMER_MARGIN_PARTS = 100;
     /** The coarsest wall-clock tick a deadline and an event end can disagree by: Windows' 15.6 ms. */
     private static final long WALL_CLOCK_TICK_NANOS = 16_000_000L;
     /** GC pauses are kept flat until the end (G-1.8): three longs per pause. */
@@ -130,6 +140,7 @@ public final class StallCollector implements JfrReader.Sink {
     /** Under {@code --app}, what names the site of a thread seen during a stall; {@code null} without it. */
     private final SiteKey siteKey;
     private final StallAnalysis analysis;
+    private final long bucketNanos;
     /** Every thread seen in a thread event, watched or not, with the filter's verdict. */
     private final ObjObjHashMap<ThreadRef, ThreadEvents> threads = new ObjObjHashMap<>(256);
     private final LongList gcPauses = new LongList(64 * GC_SLOT);
@@ -163,7 +174,14 @@ public final class StallCollector implements JfrReader.Sink {
     /** @param culpritKey what names a busy run's culprit ({@code --app}); see {@link StallAnalysis} */
     public StallCollector(final Predicate<String> threadFilter, final IdleMatcher idle, final IdleMatcher workWaits,
                           final long gapNanos, final SiteKey culpritKey) {
+        this(threadFilter, idle, workWaits, gapNanos, culpritKey, Series.AUTO);
+    }
+
+    /** @param bucketNanos the resolution of {@link StallReport#timelines}, positive, or {@link Series#AUTO} */
+    public StallCollector(final Predicate<String> threadFilter, final IdleMatcher idle, final IdleMatcher workWaits,
+                          final long gapNanos, final SiteKey culpritKey, final long bucketNanos) {
         this.threadFilter = threadFilter;
+        this.bucketNanos = bucketNanos;
         this.idle = idle;
         this.bystanderIdle = IdleMatcher.forBystanders(idle);
         this.siteKey = culpritKey.fromApp() ? culpritKey : null;
@@ -291,33 +309,48 @@ public final class StallCollector implements JfrReader.Sink {
             case EventKinds.THREAD_SLEEP -> {
                 final Interval interval = Events.interval(e);
                 // In the recording's own unit: nanoseconds on JDK 25, milliseconds on JDK 17.
-                final long time = Events.durationNanosOr(e, Fields.TIME, Nulls.LONG_NULL, interner);
+                final long timeNanos = Events.durationNanosOr(e, Fields.TIME, Nulls.LONG_NULL, interner);
                 t.blocks.add(new Block(interval, BlockKind.SLEEP, "", Events.stack(e, interner),
-                        time != Nulls.LONG_NULL && interval.duration() >= time));
+                        timeNanos != Nulls.LONG_NULL && ranOut(interval.duration(), timeNanos)));
             }
             case EventKinds.SOCKET_READ -> block(t, e, BlockKind.SOCKET_READ, peerNames.from(peer(e)),
                     Events.longOr(e, Fields.BYTES_READ, 0, interner));
             case EventKinds.SOCKET_WRITE -> block(t, e, BlockKind.SOCKET_WRITE, peerNames.to(peer(e)),
                     Events.longOr(e, Fields.BYTES_WRITTEN, 0, interner));
-            case EventKinds.FILE_READ -> block(t, e, BlockKind.FILE_READ, Events.stringOr(e, Fields.PATH, "?", interner),
+            case EventKinds.FILE_READ -> block(t, e, BlockKind.FILE_READ,
+                    Events.stringOr(e, Fields.PATH, "?", interner),
                     Events.longOr(e, Fields.BYTES_READ, 0, interner));
-            case EventKinds.FILE_WRITE -> block(t, e, BlockKind.FILE_WRITE, Events.stringOr(e, Fields.PATH, "?", interner),
+            case EventKinds.FILE_WRITE -> block(t, e, BlockKind.FILE_WRITE,
+                    Events.stringOr(e, Fields.PATH, "?", interner),
                     Events.longOr(e, Fields.BYTES_WRITTEN, 0, interner));
-            case EventKinds.FILE_FORCE -> block(t, e, BlockKind.FILE_FORCE, Events.stringOr(e, Fields.PATH, "?", interner), 0);
+            case EventKinds.FILE_FORCE -> block(t, e, BlockKind.FILE_FORCE,
+                    Events.stringOr(e, Fields.PATH, "?", interner), 0);
             default -> {
             }
         }
     }
 
-    private void block(final ThreadEvents t, @Transient final RecordedEvent e, final BlockKind kind, final String detail,
+    private void block(final ThreadEvents t,
+                       @Transient final RecordedEvent e,
+                       final BlockKind kind,
+                       final String detail,
                        final long bytes) {
         t.blocks.add(new Block(Events.interval(e), kind, detail, Events.stack(e, interner), bytes));
     }
 
     /**
+     * Whether a wait that lasted {@code durationNanos} by JFR's clock ran out the
+     * {@code timeoutNanos} it asked for, within {@link #TIMER_MARGIN_PARTS}.
+     */
+    static boolean ranOut(final long durationNanos, final long timeoutNanos) {
+        return durationNanos >= timeoutNanos - timeoutNanos / TIMER_MARGIN_PARTS;
+    }
+
+    /**
      * Whether a park ran out the time it was given: a relative timeout (nanoseconds) it lasted
-     * at least, or an absolute deadline (epoch milliseconds) it ended at or after. An untimed
-     * park carries neither.
+     * at least, within {@link #ranOut}, or an absolute deadline (epoch milliseconds) it ended
+     * at or after. An untimed park carries neither. A deadline gets the clock-tick tolerance
+     * below and no 1 % margin: its error is the clocks' offset, not a share of the wait.
      *
      * <p>The deadline was read from the wall clock and the event's end is JFR's tick clock
      * placed on the wall clock at the chunk's start; the two can disagree by a clock tick,
@@ -326,9 +359,9 @@ public final class StallCollector implements JfrReader.Sink {
      */
     private boolean parkTimedOut(@Transient final RecordedEvent e, final Interval interval) {
         // Nanoseconds on every JDK, and Long.MIN_VALUE for an untimed park, which a Duration cannot hold.
-        final long timeout = Events.longOr(e, Fields.TIMEOUT, Nulls.LONG_NULL, interner);
-        if (timeout > 0) {
-            return interval.duration() >= timeout;
+        final long timeoutNanos = Events.longOr(e, Fields.TIMEOUT, Nulls.LONG_NULL, interner);
+        if (timeoutNanos > 0) {
+            return ranOut(interval.duration(), timeoutNanos);
         }
         final long until = Events.longOr(e, Fields.UNTIL, Nulls.LONG_NULL, interner);
         return until > 0 && interval.end() >= until * 1_000_000L - WALL_CLOCK_TICK_NANOS;
@@ -357,9 +390,10 @@ public final class StallCollector implements JfrReader.Sink {
         final Interval span = info.span();
         // Without both lifetime events a thread's birth or death inside the window cannot be
         // told from a stall, so the stretches before its first sample and after its last are
-        // not judged at all.
-        final boolean lifetimes = info.isEnabled(EventKinds.nameOf(EventKinds.THREAD_START))
-                && info.isEnabled(EventKinds.nameOf(EventKinds.THREAD_END));
+        // not judged at all. Both have to be on through the whole window: a thread born while
+        // jdk.ThreadStart was off would have the stretch before its first sample judged a stall.
+        final boolean lifetimes = info.isEnabledThroughout(EventKinds.nameOf(EventKinds.THREAD_START))
+                && info.isEnabledThroughout(EventKinds.nameOf(EventKinds.THREAD_END));
         final ObjList<ThreadTimeline> timelines = new ObjList<>();
         final StallAnalysis.SamplerShares shares = new StallAnalysis.SamplerShares();
         final Bystanders bystanders = new Bystanders(bystanderIdle, siteKey);
@@ -394,7 +428,10 @@ public final class StallCollector implements JfrReader.Sink {
             }
             timelines.add(new ThreadTimeline(thread, samples, blocks.toList(), lifeStart, lifeEnd));
         }
-        report = analysis.analyse(info, timelines.toList(), pauses(), parks, silentThreads(info), shares, bystanders);
+        final StallReport r = analysis.analyse(info, timelines.toList(), pauses(), parks, silentThreads(info), shares,
+                bystanders);
+        report = new StallReport(r.info(), r.gapNanos(), r.threads(), r.stalls(), r.pauses(), r.warnings(),
+                bucketNanos);
     }
 
     /** A thread's life inside the window, from its start and end events where it has them. */
@@ -441,7 +478,8 @@ public final class StallCollector implements JfrReader.Sink {
             final int slot = i * GC_SLOT;
             final long gcId = gcPauses.getQuick(slot + GC_ID);
             gcs.add(new Pause(new Interval(gcPauses.getQuick(slot + GC_START), gcPauses.getQuick(slot + GC_END)),
-                    PauseKind.GC, gcId == Nulls.LONG_NULL ? gcNames.getQuick(i) : gcNames.getQuick(i) + " (gcId " + gcId + ")"));
+                    PauseKind.GC,
+                    gcId == Nulls.LONG_NULL ? gcNames.getQuick(i) : gcNames.getQuick(i) + " (gcId " + gcId + ")"));
         }
         gcs.sort(PAUSE_BY_INTERVAL);
         final long longestGc = Sorts.maxDuration(gcs, PAUSE_DURATION);

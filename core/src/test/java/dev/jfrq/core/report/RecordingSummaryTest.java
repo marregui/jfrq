@@ -3,15 +3,23 @@
 
 package dev.jfrq.core.report;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import jdk.jfr.Recording;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import dev.jfrq.core.coll.Nulls;
+import dev.jfrq.core.jfr.JfrFixtures;
+import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interval;
@@ -26,6 +34,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RecordingSummaryTest {
 
+    @TempDir
+    Path dir;
+
     @Test
     void threadFamiliesFoldEveryNumberAPoolVaries() {
         assertEquals("pool-N-thread-N", RecordingSummary.family("pool-36-thread-2"));
@@ -34,17 +45,67 @@ class RecordingSummaryTest {
         assertEquals("RMI TCP Connection(N)-N.N.N.N", RecordingSummary.family("RMI TCP Connection(1)-192.168.1.120"));
     }
 
+    /// The name each families table prints for a family is what --thread takes to select it: as a
+    /// glob it matches every thread of the family (issue #39: 0.2.1 printed `pool-N-thread-N*`,
+    /// which matched nothing). A glob can also reach another family whose name it covers
+    /// (`worker-*` matches `worker-pool-1`, `probe-*-thread-*` matches `probe-3-thread-main`): it
+    /// does exactly for the families `alsoMatches` names, which the table's note prints.
+    @Test
+    void thePrintedFamilyNameSelectsItsThreadsAndNoOthers() {
+        final List<String> names = List.of("pool-3-thread-1", "pool-3-thread-2", "pool-12-thread-7",
+                "C1 CompilerThread0",
+                "C2 CompilerThread1", "main", "worker[1]", "a,b-1", "a,b-2", " padded-1", " padded-2", "event-loop-1",
+                "worker-1", "worker-2", "worker-pool-1", "probe-1-thread-1", "probe-2-thread-2",
+                "probe-3-thread-main", "app-1-N", "app-2-N", "app-other-1", "app-other-N", "pool-1-worker-N",
+                "pool-3-worker-2", "pool-4-worker-5");
+        final Set<ThreadRef> threads = new HashSet<>();
+        for (int i = 0; i < names.size(); i++) {
+            threads.add(new ThreadRef(i, names.get(i)));
+        }
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
+                threads, List.of());
+        final List<RecordingSummary.Family> families =
+                RecordingSummary.threadFamilies(info, ThreadCensus.Result.UNKNOWN);
+        for (final RecordingSummary.Family f : families) {
+            final String printed = (String) RecordingSummary.familyCells(f, ThreadCensus.Result.UNKNOWN, families)[0];
+            final Glob glob = Glob.of(printed);
+            final List<String> also = f.alsoMatches();
+            for (final String name : names) {
+                final boolean member = RecordingSummary.glob(name).equals(RecordingSummary.glob(f.example()));
+                final boolean disclosed = also.contains(RecordingSummary.literal(name))
+                        || also.contains(RecordingSummary.glob(name));
+                assertEquals(member || disclosed, glob.test(name), printed + " on " + name);
+            }
+        }
+    }
+
+    /// The overlaps the families table discloses under it.
+    @Test
+    void aGlobThatReachesAnotherFamilyIsNamedInANote() {
+        final Set<ThreadRef> threads = Set.of(new ThreadRef(1, "probe-1-thread-1"),
+                new ThreadRef(2, "probe-2-thread-2"),
+                new ThreadRef(3, "probe-3-thread-main"));
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
+                threads, List.of());
+        final List<RecordingSummary.Family> families =
+                RecordingSummary.threadFamilies(info, ThreadCensus.Result.UNKNOWN);
+        assertEquals(List.of("probe-3-thread-main"), families.getFirst().alsoMatches());
+        assertTrue(RecordingSummary.familyNotes(ThreadCensus.Result.UNKNOWN, families).getFirst()
+                .startsWith("probe-*-thread-* also matches probe-3-thread-main"));
+    }
+
     @Test
     void familiesCountEveryThreadAndNameTheFirstByName() {
         final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
                 Set.of(new ThreadRef(1, "worker-9"), new ThreadRef(2, "worker-10"), new ThreadRef(3, "worker-9"),
                         new ThreadRef(4, "main")), List.of());
-        // Two threads that share a name are two threads; the example does not depend on hash order.
+        // Two threads that share a name are two threads; the example does not depend on hash order;
+        // the largest family comes first, since --top cuts the table.
         final int unknown = Nulls.INT_NULL;
-        assertEquals(List.of(new RecordingSummary.Family("main", 1, 1, 0, unknown, unknown, unknown, unknown, unknown,
-                        Double.NaN, "main"),
-                new RecordingSummary.Family("worker-N", 3, 3, 0, unknown, unknown, unknown, unknown, unknown,
-                        Double.NaN, "worker-10")),
+        assertEquals(List.of(new RecordingSummary.Family("worker-N", 3, 3, 0, unknown, unknown, unknown, unknown,
+                        unknown, Double.NaN, "worker-10"),
+                new RecordingSummary.Family("main", 1, 1, 0, unknown, unknown, unknown, unknown, unknown,
+                        Double.NaN, "main")),
                 RecordingSummary.threadFamilies(info, ThreadCensus.Result.UNKNOWN));
         assertEquals(List.of("Family", "Threads", "Seen", "Example"),
                 RecordingSummary.familyHeaders(ThreadCensus.Result.UNKNOWN, List.of()));
@@ -99,13 +160,38 @@ class RecordingSummaryTest {
         }
         many.add(new ThreadRef(20, "main"));
         many.add(new ThreadRef(21, "main"));
-        assertEquals("ForkJoinPool.commonPool-worker-N* (11 threads), main (2 threads)",
+        assertEquals("ForkJoinPool.commonPool-worker-* (11 threads), main (2 threads)",
                 RecordingSummary.threadNames(many, 4));
         final List<ThreadRef> distinct = new ArrayList<>();
         for (final String n : List.of("alpha", "beta", "gamma", "delta", "epsilon", "zeta")) {
             distinct.add(new ThreadRef(distinct.size(), n));
         }
         assertEquals("alpha, beta, gamma, delta (+2 more)", RecordingSummary.threadNames(distinct, 4));
+    }
+
+    /// A folded entry is a glob that selects every thread it counts: names with a literal `N`
+    /// where a pool has its number are their own entry, not folded in with the numbered ones
+    /// (issue #39, on the lock waiters' cell).
+    @Test
+    void aFoldedThreadEntrySelectsTheThreadsItCounts() {
+        final List<String> names = List.of("pool-N-worker-3", "pool-N-worker-4", "pool-N-worker-5", "pool-N-worker-6",
+                "pool-1-worker-N", "pool-2-worker-N");
+        final List<ThreadRef> threads = new ArrayList<>();
+        for (final String n : names) {
+            threads.add(new ThreadRef(threads.size(), n));
+        }
+        final String cell = RecordingSummary.threadNames(threads, 4);
+        assertEquals("pool-N-worker-* (4 threads), pool-*-worker-N (2 threads)", cell);
+        for (final String entry : cell.split(", ")) {
+            final Glob glob = Glob.of(entry.substring(0, entry.indexOf(" (")));
+            final int counted = Integer.parseInt(entry.substring(entry.indexOf(" (") + 2, entry.indexOf(" threads")));
+            assertEquals(counted, names.stream().filter(glob::test).count(), entry);
+        }
+        // With pool-N-worker-N, both globs would also select it: their threads are listed by name.
+        final List<ThreadRef> overlap = new ArrayList<>(threads);
+        overlap.add(new ThreadRef(overlap.size(), "pool-N-worker-N"));
+        assertEquals("pool-N-worker-3, pool-N-worker-4, pool-N-worker-5, pool-N-worker-6 (+3 more)",
+                RecordingSummary.threadNames(overlap, 4));
     }
 
     @Test
@@ -187,9 +273,11 @@ class RecordingSummaryTest {
                 "com.example.Retry.submit"), all.creators().stream().map(RecordingSummary.Creator::site).toList());
         // Native code's attaches name no parent thread.
         assertEquals(Set.of(), all.creators().get(2).parents());
-        assertTrue(RecordingSummary.startsLine(all, 0).startsWith("13 starts of 13 threads, from +1.000s "),
-                RecordingSummary.startsLine(all, 0));
-        assertTrue(RecordingSummary.startsLine(all, 0).endsWith("; 1 attached from native code"));
+        final RecordingInfo atZero = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
+                Set.of(), List.of());
+        assertTrue(RecordingSummary.startsLine(all, atZero).startsWith("13 starts of 13 threads, from +1.000s "),
+                RecordingSummary.startsLine(all, atZero));
+        assertTrue(RecordingSummary.startsLine(all, atZero).endsWith("; 1 attached from native code"));
         assertTrue(RecordingSummary.peaksLine(all, 0).startsWith("10 in 100 ms from +1.000s 00:00:01.000Z; 10 in "),
                 RecordingSummary.peaksLine(all, 0));
     }
@@ -198,10 +286,12 @@ class RecordingSummaryTest {
     void noMatchingStartIsSaidAndTheWindowsAreEmpty() {
         final RecordingSummary.Starts none = RecordingSummary.starts(withStarts(List.of()), Glob.of("nothing-*"), 5);
         assertEquals(0, none.starts());
+        final RecordingInfo atZero = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
+                Set.of(), List.of());
         assertEquals(Nulls.LONG_NULL, none.firstNanos());
         assertEquals(new RecordingSummary.Peak(100 * MS, 0, Nulls.LONG_NULL), none.burst());
         assertEquals("no jdk.ThreadStart of a thread matching nothing-* in the recording",
-                RecordingSummary.startsLine(none, 0));
+                RecordingSummary.startsLine(none, atZero));
         // A JDK-only stack names its first frame, as a culprit does.
         final Stack jdkOnly = new Stack(List.of(new Frame("java.lang.Thread", "start", 1, false)), false);
         final RecordingSummary.Starts jdk = RecordingSummary.starts(withStarts(List.of(new ThreadCensus.Start(0,
@@ -261,5 +351,138 @@ class RecordingSummaryTest {
         final List<RecordingSummary.Family> plainFamilies = RecordingSummary.threadFamilies(info, plain);
         assertFalse(RecordingSummary.familyHeaders(plain, plainFamilies).contains("CPU"));
         assertTrue(RecordingSummary.familyNotes(plain, plainFamilies).isEmpty());
+    }
+
+    /// A real recording whose settings changed between its two chunks: `jdk.GCPhasePause` off then on,
+    /// a `jdk.JavaMonitorEnter` threshold of 20 ms then none, a `jdk.JavaExceptionThrow` throttle then
+    /// none. Each setting shows each value with where it starts, so the first part is not described by
+    /// the last value; the JSON keeps the last value in its field and adds the changes beside it.
+    @Test
+    void aSettingThatChangedShowsEachValueWithWhereItStarts() throws Exception {
+        final Path file = JfrFixtures.recordTwoChunks(dir, "settings",
+                r -> {
+                    r.disable("jdk.GCPhasePause");
+                    r.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ofMillis(20));
+                    r.enable("jdk.JavaExceptionThrow").with("throttle", "100/s");
+                },
+                () -> JfrFixtures.sleep(100),
+                r -> {
+                    r.enable("jdk.GCPhasePause");
+                    r.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ZERO);
+                    r.enable("jdk.JavaExceptionThrow").with("throttle", "off");
+                },
+                () -> {
+                    System.gc();
+                    JfrFixtures.sleep(100);
+                });
+        final RecordingInfo info = JfrReader.read(file);
+        assertTrue(info.isEnabled("jdk.GCPhasePause"), "on at the end");
+
+        final String enabled = RecordingSummary.settingCell(info, "jdk.GCPhasePause", "enabled");
+        assertTrue(enabled.startsWith("no from +0") && enabled.contains(", yes from +"), enabled);
+        assertTrue(List.of(RecordingSummary.thresholded(info)).contains("jdk.JavaMonitorEnter"));
+        assertTrue(List.of(RecordingSummary.throttled(info)).contains("jdk.JavaExceptionThrow"));
+        final String threshold = RecordingSummary.settings(info, "jdk.JavaMonitorEnter");
+        assertTrue(threshold.startsWith("JavaMonitorEnter 20.0 ms from +0") && threshold.contains(", 0 ns from +"),
+                threshold);
+        final String throttle = RecordingSummary.throttles(info, "jdk.JavaExceptionThrow");
+        assertTrue(throttle.startsWith("JavaExceptionThrow 100/s from +0") && throttle.contains(", off from +"),
+                throttle);
+
+        final String html = Html.info(info, ThreadCensus.Result.UNKNOWN);
+        assertTrue(html.contains(enabled), html);
+
+        final Map<String, Object> doc = JsonParser.object(Json.info(info, ThreadCensus.Result.UNKNOWN, "9.9.9"));
+        final Map<String, Object> pause = JsonTest.list(doc, "eventTypes").stream()
+                .filter(t -> t.get("type").equals("jdk.GCPhasePause")).findFirst().orElseThrow();
+        assertEquals(true, pause.get("enabled"));
+        final List<Map<String, Object>> changes = JsonTest.list(pause, "changes");
+        assertEquals(2, changes.size(), changes.toString());
+        assertEquals(Map.of("setting", "enabled", "atOffsetNanos", 0L, "value", "false"), changes.getFirst());
+        assertEquals("true", changes.get(1).get("value"));
+        assertTrue((Long) changes.get(1).get("atOffsetNanos") > 0, changes.toString());
+        // Only a type a setting of which changed has the array.
+        for (final Map<String, Object> t : JsonTest.list(doc, "eventTypes")) {
+            final String type = (String) t.get("type");
+            final boolean changed = info.settings().getOrDefault(type, Map.of()).keySet().stream()
+                    .anyMatch(name -> info.settingOver(type, name).size() > 1);
+            assertEquals(changed, t.containsKey("changes"), t.toString());
+        }
+    }
+
+    /// A setting changed and changed back inside one chunk: its settings arrive out of time order there, and
+    /// every value is kept, so the last one in force is the one changed back to.
+    @Test
+    void aSettingChangedBackInsideOneChunkEndsAtTheValueChangedBackTo() throws Exception {
+        final String sample = "jdk.ExecutionSample";
+        final Path file = dir.resolve("back.jfr");
+        try (final Recording r = new Recording()) {
+            r.enable("jdk.ActiveSetting");
+            r.enable(sample).withPeriod(Duration.ofMillis(20));
+            r.setDestination(file);
+            r.start();
+            for (int round = 0; round < 5; round++) {
+                r.enable(sample).withPeriod(Duration.ofMillis(200));
+                JfrFixtures.sleep(5);
+                r.enable(sample).withPeriod(Duration.ofMillis(20));
+                JfrFixtures.sleep(5);
+            }
+            r.stop();
+        }
+        final RecordingInfo info = JfrReader.read(file);
+        final List<RecordingInfo.Setting> periods = info.settingOver(sample, "period");
+        // Each change is kept: 20, 200, 20 ms five times over, so eleven values, ending at the first.
+        assertEquals(11, periods.size(), periods.toString());
+        assertEquals(periods.getFirst().value(), periods.getLast().value(), periods.toString());
+        assertEquals(20_000_000L, info.periodNanos(sample));
+    }
+
+    /// Files joined out of time order (`cat late.jfr early.jfr`) read a later chunk first. A setting the
+    /// earlier file wrote with the same value the later one did is still the earlier part's own: the
+    /// early file's first threshold answers for its first chunk, not its second.
+    @Test
+    void aSettingIsKeptWhenFilesJoinedOutOfOrderRepeatIt() throws Exception {
+        final String sleep = "jdk.ThreadSleep";
+        final Path early = JfrFixtures.recordTwoChunks(dir, "early",
+                r -> r.enable(sleep).withThreshold(Duration.ofMillis(5)),
+                () -> JfrFixtures.sleep(50),
+                r -> r.enable(sleep).withThreshold(Duration.ofMillis(90)),
+                () -> JfrFixtures.sleep(50));
+        final Path late = JfrFixtures.record(dir, "late", r -> r.enable(sleep).withThreshold(Duration.ofMillis(5)),
+                () -> JfrFixtures.sleep(50));
+        final Path joined = dir.resolve("joined.jfr");
+        Files.write(joined, Files.readAllBytes(late));
+        Files.write(joined, Files.readAllBytes(early), StandardOpenOption.APPEND);
+
+        final RecordingInfo alone = JfrReader.read(early);
+        final RecordingInfo info = JfrReader.read(joined);
+        assertEquals(5_000_000L, alone.thresholdNanosAt(sleep, alone.startNanos()), "the input");
+        assertEquals(5_000_000L, info.thresholdNanosAt(sleep, alone.startNanos()));
+        assertEquals(90_000_000L, info.thresholdNanosAt(sleep, alone.endNanos() - 1));
+
+        // Three recordings at 5, 90 and 5 ms joined as a, c, b: c repeats a's value when it is read, and b,
+        // read last, falls between them in time.
+        final Path a = JfrFixtures.record(dir, "a", r -> r.enable(sleep).withThreshold(Duration.ofMillis(5)),
+                () -> JfrFixtures.sleep(30));
+        final Path b = JfrFixtures.record(dir, "b", r -> r.enable(sleep).withThreshold(Duration.ofMillis(90)),
+                () -> JfrFixtures.sleep(30));
+        final Path c = JfrFixtures.record(dir, "c", r -> r.enable(sleep).withThreshold(Duration.ofMillis(5)),
+                () -> JfrFixtures.sleep(30));
+        final Path acb = dir.resolve("acb.jfr");
+        Files.write(acb, Files.readAllBytes(a));
+        Files.write(acb, Files.readAllBytes(c), StandardOpenOption.APPEND);
+        Files.write(acb, Files.readAllBytes(b), StandardOpenOption.APPEND);
+        final RecordingInfo third = JfrReader.read(c);
+        assertEquals(5_000_000L, JfrReader.read(acb).thresholdNanosAt(sleep, third.endNanos() - 1));
+        // And a, c, d, b with d at 5 ms too: when d is read, a and c are behind it and look like one run of
+        // 5 ms, but b falls between them, so neither may be cut.
+        final Path d = JfrFixtures.record(dir, "d", r -> r.enable(sleep).withThreshold(Duration.ofMillis(5)),
+                () -> JfrFixtures.sleep(30));
+        final Path acdb = dir.resolve("acdb.jfr");
+        Files.write(acdb, Files.readAllBytes(a));
+        Files.write(acdb, Files.readAllBytes(c), StandardOpenOption.APPEND);
+        Files.write(acdb, Files.readAllBytes(d), StandardOpenOption.APPEND);
+        Files.write(acdb, Files.readAllBytes(b), StandardOpenOption.APPEND);
+        assertEquals(5_000_000L, JfrReader.read(acdb).thresholdNanosAt(sleep, third.endNanos() - 1));
     }
 }

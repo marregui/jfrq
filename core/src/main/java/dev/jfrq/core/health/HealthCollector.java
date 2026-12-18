@@ -6,25 +6,36 @@ package dev.jfrq.core.health;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongPredicate;
 import jdk.jfr.consumer.RecordedEvent;
 
 import dev.jfrq.core.coll.LongList;
+import dev.jfrq.core.coll.LongObjHashMap;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.coll.ObjList;
 import dev.jfrq.core.coll.ObjLongHashMap;
 import dev.jfrq.core.coll.ObjObjHashMap;
+import dev.jfrq.core.health.HealthReport.AllocationSite;
+import dev.jfrq.core.health.HealthReport.ClassPaths;
 import dev.jfrq.core.health.HealthReport.ClassRow;
 import dev.jfrq.core.health.HealthReport.Finding;
 import dev.jfrq.core.health.HealthReport.Gc;
+import dev.jfrq.core.health.HealthReport.HeapAfterGc;
+import dev.jfrq.core.health.HealthReport.Humongous;
+import dev.jfrq.core.health.HealthReport.PathRow;
 import dev.jfrq.core.health.HealthReport.Series;
 import dev.jfrq.core.health.HealthReport.SiteRow;
 import dev.jfrq.core.health.HealthReport.Threads;
+import dev.jfrq.core.health.HealthReport.ThrowablePaths;
 import dev.jfrq.core.health.HealthReport.Throwables;
+import dev.jfrq.core.health.HealthReport.VmOperation;
+import dev.jfrq.core.health.HealthReport.VmOperations;
 import dev.jfrq.core.jfr.Absent;
 import dev.jfrq.core.jfr.EventKinds;
 import dev.jfrq.core.jfr.Events;
@@ -34,9 +45,13 @@ import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.jfr.Transient;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interner;
+import dev.jfrq.core.model.Interval;
+import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.util.ClassNames;
 import dev.jfrq.core.util.Durations;
+import dev.jfrq.core.util.Glob;
 import dev.jfrq.core.util.Sorts;
 
 /**
@@ -51,6 +66,11 @@ import dev.jfrq.core.util.Sorts;
  */
 public final class HealthCollector implements JfrReader.Sink {
 
+    /** The one {@code jdk.UnsignedLongFlag} read: G1's region size. */
+    private static final String REGION_FLAG = "G1HeapRegionSize";
+    /** G1's smallest region: until the flag is read, half of it is the least a humongous object can be. */
+    private static final long MIN_REGION_BYTES = 1L << 20;
+
     private static final Set<String> TYPES = EventKinds.names(EventKinds.GARBAGE_COLLECTION,
             EventKinds.OLD_GARBAGE_COLLECTION, EventKinds.GC_HEAP_SUMMARY,
             EventKinds.GC_CONFIGURATION, EventKinds.GC_HEAP_CONFIGURATION, EventKinds.CPU_LOAD,
@@ -58,7 +78,9 @@ public final class HealthCollector implements JfrReader.Sink {
             EventKinds.JAVA_EXCEPTION_THROW, EventKinds.JAVA_ERROR_THROW, EventKinds.EVACUATION_FAILED,
             EventKinds.THREAD_CPU_LOAD, EventKinds.THREAD_START, EventKinds.NATIVE_MEMORY_USAGE,
             EventKinds.NATIVE_MEMORY_USAGE_TOTAL, EventKinds.OS_INFORMATION, EventKinds.JVM_INFORMATION,
-            EventKinds.THREAD_SLEEP, EventKinds.THREAD_PARK);
+            EventKinds.THREAD_SLEEP, EventKinds.THREAD_PARK, EventKinds.GC_PHASE_PAUSE,
+            EventKinds.OBJECT_ALLOCATION_OUTSIDE_TLAB, EventKinds.EXECUTE_VM_OPERATION,
+            EventKinds.UNSIGNED_LONG_FLAG);
 
     /**
      * How far past its timeout a timed sleep or park must wake to be a finding. On 2026-12-06 three
@@ -75,19 +97,23 @@ public final class HealthCollector implements JfrReader.Sink {
     private static final String SYSTEM_GC = "System.gc()";
     private static final String OUT_OF_MEMORY = "java.lang.OutOfMemoryError";
     private static final String ERROR = "java.lang.Error";
+    /** The window of {@link #pausedIn} with no bound. */
+    private static final Interval ALL_TIME = new Interval(Long.MIN_VALUE, Long.MAX_VALUE);
 
     private final ObjLongHashMap<String> collections = new ObjLongHashMap<>(8);
     private final ObjLongHashMap<String> causes = new ObjLongHashMap<>(8);
-    /** Each collection's longest pause, and when it started, checked against the pause target once it is known. */
-    private final LongList longestPauses = new LongList(64);
-    private final LongList pauseTimes = new LongList(64);
     /** When each {@link Finding.Kind} first and last happened, epoch nanoseconds, by ordinal. */
     private final long[] first = new long[Finding.Kind.values().length];
     private final long[] last = new long[Finding.Kind.values().length];
     private long oldCycles;
     /** The collection of each {@code jdk.EvacuationFailed}: one collection can report several. */
     private final LongList evacuationFailures = new LongList(8);
-    private long pauseNanos;
+    /** Each collection's start, end, sum of pauses, longest pause and GC id, five slots per collection. */
+    private final LongList pauses = new LongList(256);
+    /** Each top-level pause's start, end and GC id ({@code jdk.GCPhasePause}), three slots per pause. */
+    private final LongList phasePauses = new LongList(128);
+    /** Where each run read starts in {@link #pauses} and {@link #phasePauses}, two slots per run. */
+    private final LongList runs = new LongList(2);
     private int gcTimeRatio = Nulls.INT_NULL;
     private long pauseTargetNanos = Nulls.LONG_NULL;
     private long maxHeapBytes = Nulls.LONG_NULL;
@@ -118,6 +144,10 @@ public final class HealthCollector implements JfrReader.Sink {
     private final ObjLongHashMap<String> errors = new ObjLongHashMap<>(8);
     /** When each {@code jdk.JavaErrorThrow} happened: each is one throwable the running total counted twice. */
     private final LongList errorTimes = new LongList(8);
+    /** The run of the file each of {@link #errorTimes} was read in. */
+    private final LongList errorRuns = new LongList(8);
+    /** The run of the file being read, as {@link #run} last announced it. */
+    private int currentRun;
     private long samples;
     /** Timed sleeps and parks that woke {@link #LATE_WAKEUP_NANOS} or more after their timeout. */
     private long lateWakeups;
@@ -127,10 +157,48 @@ public final class HealthCollector implements JfrReader.Sink {
     private long worstLateAskedNanos;
     private ThreadRef worstLateThread;
 
+    /** G1's region size, from its flag; {@code Nulls.LONG_NULL} until read. */
+    private long regionBytes = Nulls.LONG_NULL;
+    /** An outside-TLAB allocation below this cannot be humongous: half the region once it is known. */
+    private long keepFromBytes = MIN_REGION_BYTES / 2;
+    private long outsideTlab;
+    /** The outside-TLAB allocations of at least {@link #keepFromBytes}: their sizes and stacks, by index. */
+    private final LongList bigSizes = new LongList(16);
+    private final ObjList<Stack> bigStacks = new ObjList<>(16);
+    private final ObjObjHashMap<String, Operation> vmOperations = new ObjObjHashMap<>(32);
+    private long vmOperationEvents;
+    /** Each {@code jdk.GCHeapSummary} after a collection: time, GC id and heap used, three slots per summary. */
+    private final LongList afterGc = new LongList(256);
+
+    /** The throwable classes whose paths are listed ({@code --throwable}); {@code null} lists none. */
+    private final Glob pathClasses;
+    /** A stack's path row, resolved once per distinct stack, for the classes {@link #pathClasses} names. */
+    private final ObjObjHashMap<Stack, Path> pathsByStack = new ObjObjHashMap<>(64);
+    /** Path rows by class and the path's frames as the site key names them. */
+    private final ObjObjHashMap<String, Path> byPath = new ObjObjHashMap<>(64);
+
+    /** What a throwable's site is called, below its own construction. */
+    private final SiteKey key;
     private Interner interner = new Interner();
     private HealthReport report;
 
     public HealthCollector() {
+        this(SiteKey.culpritMethod());
+    }
+
+    /** @param key what a throwable's site is called, below its own construction ({@code --app}, {@code --lines}) */
+    public HealthCollector(final SiteKey key) {
+        this(key, null);
+    }
+
+    /**
+     * @param key         what a site is called ({@code --app}, {@code --lines})
+     * @param pathClasses the throwable classes whose creating paths are listed, matched by JVM or printed
+     *                    name ({@code --throwable}); {@code null} lists none
+     */
+    public HealthCollector(final SiteKey key, final Glob pathClasses) {
+        this.key = key;
+        this.pathClasses = pathClasses;
         Arrays.fill(first, Nulls.LONG_NULL);
         Arrays.fill(last, Nulls.LONG_NULL);
     }
@@ -146,6 +214,15 @@ public final class HealthCollector implements JfrReader.Sink {
     }
 
     @Override
+    public void run(final int run) {
+        addRun(runs, pauses, phasePauses);
+        currentRun = run;
+        // The running totals restart in each JVM; the other series are readings, not totals.
+        threadsStarted.run(run);
+        throwablesCreated.run(run);
+    }
+
+    @Override
     public void accept(@Transient final RecordedEvent e) {
         accept(e, EventKinds.kindOf(e.getEventType().getName()));
     }
@@ -155,13 +232,19 @@ public final class HealthCollector implements JfrReader.Sink {
         switch (kind) {
             case EventKinds.GARBAGE_COLLECTION -> collection(e);
             case EventKinds.OLD_GARBAGE_COLLECTION -> oldCycles++;
+            case EventKinds.GC_PHASE_PAUSE -> addPhasePause(phasePauses, e, interner);
             case EventKinds.EVACUATION_FAILED -> {
                 evacuationFailures.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
                 when(Finding.Kind.EVACUATION_FAILED, Events.startNanos(e));
             }
             case EventKinds.GC_HEAP_SUMMARY -> {
                 if ("After GC".equals(Events.stringOr(e, Fields.WHEN, "", interner))) {
-                    heapAfterGc.add(Events.startNanos(e), Events.longOr(e, Fields.HEAP_USED, 0, interner));
+                    final long t = Events.startNanos(e);
+                    final long used = Events.longOr(e, Fields.HEAP_USED, 0, interner);
+                    heapAfterGc.add(t, used);
+                    afterGc.add(t);
+                    afterGc.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
+                    afterGc.add(used);
                 }
             }
             case EventKinds.GC_CONFIGURATION -> {
@@ -169,10 +252,12 @@ public final class HealthCollector implements JfrReader.Sink {
                 final long millis = Events.longOr(e, Fields.PAUSE_TARGET, Nulls.LONG_NULL, interner);
                 pauseTargetNanos = millis == Nulls.LONG_NULL || millis <= 0 ? Nulls.LONG_NULL : millis * 1_000_000L;
             }
-            case EventKinds.GC_HEAP_CONFIGURATION -> maxHeapBytes = Events.longOr(e, Fields.MAX_SIZE, Nulls.LONG_NULL, interner);
+            case EventKinds.GC_HEAP_CONFIGURATION ->
+                    maxHeapBytes = Events.longOr(e, Fields.MAX_SIZE, Nulls.LONG_NULL, interner);
             case EventKinds.CPU_LOAD -> {
                 final long t = Events.startNanos(e);
-                jvmCpu.add(t, Events.doubleOr(e, Fields.JVM_USER, 0, interner) + Events.doubleOr(e, Fields.JVM_SYSTEM, 0, interner));
+                jvmCpu.add(t, Events.doubleOr(e, Fields.JVM_USER, 0, interner)
+                        + Events.doubleOr(e, Fields.JVM_SYSTEM, 0, interner));
                 machineCpu.add(t, Events.doubleOr(e, Fields.MACHINE_TOTAL, 0, interner));
             }
             case EventKinds.JAVA_THREAD_STATISTICS -> {
@@ -181,7 +266,8 @@ public final class HealthCollector implements JfrReader.Sink {
                 threadsStarted.add(t, Events.longOr(e, Fields.ACCUMULATED_COUNT, 0, interner));
                 peakThreads = Math.max(peakThreads, Events.longOr(e, Fields.PEAK_COUNT, Nulls.LONG_NULL, interner));
             }
-            case EventKinds.RESIDENT_SET_SIZE -> residentSet.add(Events.startNanos(e), Events.longOr(e, Fields.SIZE, 0, interner));
+            case EventKinds.RESIDENT_SET_SIZE ->
+                    residentSet.add(Events.startNanos(e), Events.longOr(e, Fields.SIZE, 0, interner));
             case EventKinds.EXCEPTION_STATISTICS ->
                     throwablesCreated.add(Events.startNanos(e), Events.longOr(e, Fields.THROWABLES, 0, interner));
             case EventKinds.JAVA_EXCEPTION_THROW -> throwable(e);
@@ -223,6 +309,7 @@ public final class HealthCollector implements JfrReader.Sink {
                 final String cls = Events.className(e, Fields.THROWN_CLASS, interner);
                 errors.increment(cls == null ? "?" : cls, 1);
                 errorTimes.add(Events.startNanos(e));
+                errorRuns.add(currentRun);
             }
             // In the recording's own unit: nanoseconds on JDK 25, milliseconds on JDK 17.
             case EventKinds.THREAD_SLEEP ->
@@ -230,7 +317,52 @@ public final class HealthCollector implements JfrReader.Sink {
             // Nanoseconds on every JDK, Long.MIN_VALUE for an untimed park; a deadline (parkUntil) is
             // on the wall clock, which the event's tick-clock end can disagree with, so it is left out.
             case EventKinds.THREAD_PARK -> wakeup(e, Events.longOr(e, Fields.TIMEOUT, Nulls.LONG_NULL, interner));
+            case EventKinds.OBJECT_ALLOCATION_OUTSIDE_TLAB -> outsideTlab(e);
+            case EventKinds.EXECUTE_VM_OPERATION -> vmOperation(e);
+            case EventKinds.UNSIGNED_LONG_FLAG -> flag(e);
             default -> {
+            }
+        }
+    }
+
+    /**
+     * One allocation outside a TLAB. Most are far below half a region, so the size is the only
+     * field read before the stack of one that can be humongous; the region size, read later in
+     * the file than some of them perhaps, is applied in {@link #humongous}.
+     */
+    private void outsideTlab(@Transient final RecordedEvent e) {
+        outsideTlab++;
+        final long bytes = Events.longOr(e, Fields.ALLOCATION_SIZE, 0, interner);
+        if (bytes >= keepFromBytes) {
+            bigSizes.add(bytes);
+            bigStacks.add(Events.stack(e, interner));
+        }
+    }
+
+    private void vmOperation(@Transient final RecordedEvent e) {
+        vmOperationEvents++;
+        final String name = Events.stringOr(e, Fields.OPERATION, "?", interner);
+        final int index = vmOperations.keyIndex(name);
+        final Operation op = index < 0 ? vmOperations.valueAtQuick(index)
+                : vmOperations.putAt(index, name, new Operation());
+        op.times.add(Events.startNanos(e));
+        op.times.add(Events.endNanos(e));
+        op.atSafepoint += Events.booleanOr(e, Fields.SAFEPOINT, false, interner) ? 1 : 0;
+    }
+
+    /** One VM operation's tally: start and end of each, clipped to the span in {@link #vmOperationRows}. */
+    private static final class Operation {
+        final LongList times = new LongList(4);
+        long atSafepoint;
+    }
+
+    /** A {@code jdk.UnsignedLongFlag}: G1's region size, once. */
+    private void flag(@Transient final RecordedEvent e) {
+        if (regionBytes == Nulls.LONG_NULL && REGION_FLAG.equals(Events.stringOr(e, Fields.NAME, "", interner))) {
+            final long value = Events.longOr(e, Fields.VALUE, Nulls.LONG_NULL, interner);
+            if (value > 0) {
+                regionBytes = value;
+                keepFromBytes = Math.max(keepFromBytes, value / 2);
             }
         }
     }
@@ -259,9 +391,43 @@ public final class HealthCollector implements JfrReader.Sink {
         if (FULL_COLLECTORS.contains(name)) {
             when(Finding.Kind.FULL_GC, t);
         }
-        pauseNanos += Events.durationNanosOr(e, Fields.SUM_OF_PAUSES, 0, interner);
-        longestPauses.add(Events.durationNanosOr(e, Fields.LONGEST_PAUSE, 0, interner));
-        pauseTimes.add(t);
+        addCollection(pauses, t, e, interner);
+    }
+
+    /**
+     * Appends one {@code jdk.GarbageCollection}, which started at {@code startNanos}, to
+     * {@code pauses} in the five slots {@link #pausedIn} reads: start, end, sum of pauses, longest
+     * pause, GC id.
+     */
+    public static void addCollection(final LongList pauses, final long startNanos, @Transient final RecordedEvent e,
+            final Interner interner) {
+        pauses.add(startNanos);
+        pauses.add(Events.endNanos(e));
+        pauses.add(Events.durationNanosOr(e, Fields.SUM_OF_PAUSES, 0, interner));
+        pauses.add(Events.durationNanosOr(e, Fields.LONGEST_PAUSE, 0, interner));
+        pauses.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
+    }
+
+    /**
+     * Appends one {@code jdk.GCPhasePause} to {@code phases} in the three slots {@link #pausedIn}
+     * reads: start, end, GC id.
+     */
+    public static void addPhasePause(final LongList phases, @Transient final RecordedEvent e,
+            final Interner interner) {
+        phases.add(Events.startNanos(e));
+        phases.add(Events.endNanos(e));
+        phases.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
+    }
+
+    /**
+     * Appends where a run starts to {@code runs}, in the two slots {@link #pausedIn} reads: the next
+     * slot of {@code pauses} and of {@code phases}. Called as each run's events begin
+     * ({@link JfrReader.Sink#run}), so a run's collections and phase pauses are the slots up to the
+     * next run's.
+     */
+    public static void addRun(final LongList runs, final LongList pauses, final LongList phases) {
+        runs.add(pauses.size());
+        runs.add(phases.size());
     }
 
     /** A timed sleep or park that asked for {@code askedNanos}; one that woke far past it is counted. */
@@ -312,14 +478,20 @@ public final class HealthCollector implements JfrReader.Sink {
             when(Finding.Kind.OUT_OF_MEMORY, time);
         }
         final int index = byClass.keyIndex(cls);
+        final Thrown thrown;
         if (index < 0) {
-            byClass.valueAtQuick(index).times.add(time);
+            thrown = byClass.valueAtQuick(index);
+            thrown.times.add(time);
         } else {
             final String message = Events.stringOr(e, Fields.MESSAGE, null, interner);
-            byClass.putAt(index, cls, new Thrown(time, message == null || message.length() <= MESSAGE_CHARS ? message
-                    : message.substring(0, MESSAGE_CHARS) + "…"));
+            thrown = byClass.putAt(index, cls, new Thrown(time, message == null || message.length() <= MESSAGE_CHARS
+                    ? message : message.substring(0, MESSAGE_CHARS) + "…", pathClasses != null
+                    && (pathClasses.test(cls) || pathClasses.test(ClassNames.pretty(cls)))));
         }
         site(stack, cls).samples++;
+        if (thrown.listsPaths) {
+            path(stack, cls).count++;
+        }
     }
 
     /**
@@ -331,10 +503,13 @@ public final class HealthCollector implements JfrReader.Sink {
         final LongList times = new LongList(16);
         /** The first event's message, as an example; {@code null} when it had none. */
         final String message;
+        /** Whether {@code --throwable} names the class, decided once per class. */
+        final boolean listsPaths;
 
-        Thrown(final long time, final String message) {
+        Thrown(final long time, final String message, final boolean listsPaths) {
             times.add(time);
             this.message = message;
+            this.listsPaths = listsPaths;
         }
     }
 
@@ -345,9 +520,11 @@ public final class HealthCollector implements JfrReader.Sink {
      * Where a throwable was made. The top of its stack is its own construction, the same for
      * every throwable of its class: {@code Throwable.<init>}, the superclass constructors (an
      * application's own base exception among them), the class's constructor, and sometimes a
-     * static factory of the class. The site is the first frame below all that, outside the
-     * JDK; the first frame there at all when every one is the JDK's. The stack kept for it
-     * starts there too, so it shows the code that made the throwable, not how a throwable is
+     * static factory of the class. The site is the frame the site key names below all that: by
+     * default the first one outside the JDK, the first frame there at all when every one is the
+     * JDK's; under {@code --app} the first in the packages given. Only below, so the
+     * constructor of an application's own exception class is never its site. The stack kept for
+     * it starts there too, so it shows the code that made the throwable, not how a throwable is
      * built. Resolved once per distinct stack: the construction frames name the class.
      */
     private Site site(final Stack stack, final String cls) {
@@ -355,6 +532,19 @@ public final class HealthCollector implements JfrReader.Sink {
         if (index < 0) {
             return sites.valueAtQuick(index);
         }
+        final Stack below = belowConstruction(stack, cls);
+        final int site = key.frameIndex(below);
+        final String name = site < 0 ? Absent.NO_STACK : key.name(below.frameQuick(site));
+        // Stacks that differ above the site, or in line numbers the key leaves out, are one row.
+        final String rowKey = name + "\u0000" + cls;
+        final int row = bySite.keyIndex(rowKey);
+        final Site found = row < 0 ? bySite.valueAtQuick(row) : bySite.putAt(row, rowKey, new Site(name, cls,
+                site < 0 ? stack : below));
+        return sites.putAt(index, stack, found);
+    }
+
+    /** {@code stack} from the first frame below the construction of a throwable of class {@code cls}. */
+    private static Stack belowConstruction(final Stack stack, final String cls) {
         final int depth = stack.depth();
         int from = 0;
         for (int i = 0; i < depth; i++) {
@@ -367,23 +557,48 @@ public final class HealthCollector implements JfrReader.Sink {
         while (from < depth && stack.frameQuick(from).type().equals(cls)) {
             from++;
         }
-        int site = -1;
-        for (int i = from; i < depth; i++) {
-            if (!stack.frameQuick(i).isJdk()) {
-                site = i;
-                break;
-            }
+        return from == 0 ? stack : new Stack(stack.frames().subList(from, depth), stack.isTruncated());
+    }
+
+    /**
+     * The path that created a throwable of a class {@code --throwable} names: its stack below the
+     * construction, as {@link #site} cuts it, from the frame the site key names down. Two stacks
+     * whose frames the key names alike are one path. Resolved once per distinct stack.
+     */
+    private Path path(final Stack stack, final String cls) {
+        final int index = pathsByStack.keyIndex(stack);
+        if (index < 0) {
+            return pathsByStack.valueAtQuick(index);
         }
-        if (site < 0 && from < depth) {
-            site = from;
+        final Stack below = belowConstruction(stack, cls);
+        final int site = key.frameIndex(below);
+        final Stack path = site <= 0 ? below
+                : new Stack(below.frames().subList(site, below.depth()), below.isTruncated());
+        // A path is told from its neighbours by its caller: a factory every path goes through is its first frame.
+        final String name = path.isEmpty() ? Absent.NO_STACK : path.depth() == 1 ? key.name(path.frameQuick(0))
+                : key.name(path.frameQuick(0)) + " <- " + key.name(path.frameQuick(1));
+        final StringBuilder rowKey = new StringBuilder(cls);
+        for (int i = 0, depth = path.depth(); i < depth; i++) {
+            rowKey.append('\n').append(key.name(path.frameQuick(i)));
         }
-        final String name = site < 0 ? Absent.NO_STACK : stack.frameQuick(site).stableName();
-        // Stacks that differ above the site, or in their line numbers, are one row.
-        final String key = name + "\u0000" + cls;
-        final int row = bySite.keyIndex(key);
-        final Site found = row < 0 ? bySite.valueAtQuick(row) : bySite.putAt(row, key, new Site(name, cls,
-                site < 0 ? stack : new Stack(stack.frames().subList(from, depth), stack.isTruncated())));
-        return sites.putAt(index, stack, found);
+        final String k = rowKey.toString();
+        final int row = byPath.keyIndex(k);
+        final Path found = row < 0 ? byPath.valueAtQuick(row) : byPath.putAt(row, k, new Path(name, cls, path));
+        return pathsByStack.putAt(index, stack, found);
+    }
+
+    /** One creating path of one class. */
+    private static final class Path {
+        final String name;
+        final String className;
+        final Stack stack;
+        long count;
+
+        Path(final String name, final String className, final Stack stack) {
+            this.name = name;
+            this.className = className;
+            this.stack = stack;
+        }
     }
 
     /** One site of one class. */
@@ -404,7 +619,7 @@ public final class HealthCollector implements JfrReader.Sink {
     public void finish(final RecordingInfo info) {
         final Map<String, Long> collectionsMap = sorted(collections);
         final Map<String, Long> causesMap = sorted(causes);
-        final Gc gc = new Gc(collectionsMap, causesMap, oldCycles, pauseNanos, longest(), gcTimeRatio,
+        final Gc gc = new Gc(collectionsMap, causesMap, oldCycles, paused(info, false), paused(info, true), gcTimeRatio,
                 pauseTargetNanos, maxHeapBytes);
         final List<Series> trends = new ArrayList<>(5);
         heapAfterGc.series(HealthReport.HEAP_AFTER_GC, Series.Unit.BYTES, trends);
@@ -413,9 +628,14 @@ public final class HealthCollector implements JfrReader.Sink {
         jvmCpu.series(HealthReport.JVM_CPU, Series.Unit.FRACTION, trends);
         machineCpu.series("Machine CPU", Series.Unit.FRACTION, trends);
         final Threads threads = new Threads(threadsStarted.span(), peakThreads);
-        final Throwables throwables = new Throwables(created(), throwablesCreated.duration(), samples,
-                info.throttle(EventKinds.nameOf(EventKinds.JAVA_EXCEPTION_THROW)).orElse(null), classRows(),
-                siteRows(), sorted(errors));
+        // Sampled in any part of the span, the file does not hold every throwable thrown: the last
+        // throttle that sampled stands for it, and the report says when it changed.
+        final String throttle = info.settingOver(EventKinds.nameOf(EventKinds.JAVA_EXCEPTION_THROW), "throttle")
+                .stream().map(RecordingInfo.Setting::value).filter(RecordingInfo::isThrottle)
+                .reduce((a, b) -> b).orElse(null);
+        final Throwables throwables = new Throwables(created(throwablesCreated, errorTimes, errorRuns),
+                throwablesCreated.duration(), samples, throttle, classRows(), siteRows(), sorted(errors),
+                HealthReport.siteRule(key));
         final ThreadCpu.Result cpu = threadCpu.result(info);
         final List<String> warnings = new ArrayList<>(1);
         final String jvmCpuWarning = jvmCpuWarning(trends, cpu, osVersion, jvmVersion);
@@ -423,7 +643,160 @@ public final class HealthCollector implements JfrReader.Sink {
             warnings.add(jvmCpuWarning);
         }
         report = new HealthReport(info, findings(info, gc), gc, trends, threads, throwables, cpu,
-                nativeMemory(), warnings);
+                nativeMemory(), warnings, humongous(), new VmOperations(vmOperationEvents,
+                vmOperationRows(info.span())), throwablePaths(), heapAfterEachGc(info));
+    }
+
+    /**
+     * The outside-TLAB allocations of more than half a region, by site, most bytes first; none when
+     * the region size is unknown, as the threshold then is. G1 makes an object humongous when it
+     * is larger than half a region, so one of exactly half is not.
+     */
+    private Humongous humongous() {
+        final List<AllocationSite> rows = new ArrayList<>();
+        if (regionBytes != Nulls.LONG_NULL) {
+            final long thresholdBytes = regionBytes / 2;
+            final Map<String, long[]> tally = new HashMap<>();
+            final Map<String, Stack> firstStack = new HashMap<>();
+            for (int i = 0, n = bigSizes.size(); i < n; i++) {
+                final long bytes = bigSizes.getQuick(i);
+                if (bytes > thresholdBytes) {
+                    final Stack stack = bigStacks.getQuick(i);
+                    final int at = key.frameIndex(stack);
+                    final String site = at < 0 ? Absent.NO_STACK : key.name(stack.frameQuick(at));
+                    final long[] t = tally.computeIfAbsent(site, _ -> new long[2]);
+                    t[0] += bytes;
+                    t[1]++;
+                    firstStack.putIfAbsent(site, stack);
+                }
+            }
+            for (final Map.Entry<String, long[]> e : tally.entrySet()) {
+                rows.add(new AllocationSite(e.getKey(), e.getValue()[0], e.getValue()[1],
+                        firstStack.get(e.getKey())));
+            }
+            rows.sort(Comparator.comparingLong(AllocationSite::bytes).reversed()
+                    .thenComparing(Comparator.comparingLong(AllocationSite::count).reversed())
+                    .thenComparing(AllocationSite::site));
+        }
+        return new Humongous(regionBytes, outsideTlab, rows);
+    }
+
+    /**
+     * One row per VM operation, the most total time first. An operation that crosses an edge of
+     * the span counts for its part inside, as a {@code --from}/{@code --to} window promises.
+     */
+    private List<VmOperation> vmOperationRows(final Interval span) {
+        final List<VmOperation> rows = new ArrayList<>(vmOperations.size());
+        for (int s = 0, n = vmOperations.slots(); s < n; s++) {
+            if (vmOperations.hasKeyAtSlot(s)) {
+                final Operation op = vmOperations.valueAtSlot(s);
+                long totalNanos = 0;
+                long longestNanos = 0;
+                for (int i = 0, m = op.times.size(); i < m; i += 2) {
+                    final long nanos = Math.max(0, Math.min(op.times.getQuick(i + 1), span.end())
+                            - Math.max(op.times.getQuick(i), span.start()));
+                    totalNanos += nanos;
+                    longestNanos = Math.max(longestNanos, nanos);
+                }
+                rows.add(new VmOperation(vmOperations.keyAtSlot(s), op.times.size() / 2, totalNanos, longestNanos,
+                        op.atSafepoint));
+            }
+        }
+        rows.sort(Comparator.comparingLong(VmOperation::totalNanos).reversed().thenComparing(VmOperation::operation));
+        return rows;
+    }
+
+    /** The paths of the classes {@code --throwable} names, the most events first; {@code null} without it. */
+    private ThrowablePaths throwablePaths() {
+        if (pathClasses == null) {
+            return null;
+        }
+        final Map<String, List<Path>> byClassName = new HashMap<>();
+        for (int s = 0, n = byPath.slots(); s < n; s++) {
+            if (byPath.hasKeyAtSlot(s)) {
+                final Path p = byPath.valueAtSlot(s);
+                byClassName.computeIfAbsent(p.className, _ -> new ArrayList<>()).add(p);
+            }
+        }
+        final List<ClassPaths> classes = new ArrayList<>(byClassName.size());
+        for (final Map.Entry<String, List<Path>> e : byClassName.entrySet()) {
+            final List<PathRow> paths = new ArrayList<>(e.getValue().size());
+            for (final Path p : e.getValue()) {
+                paths.add(new PathRow(distinctName(p, e.getValue()), p.count, p.stack));
+            }
+            paths.sort(Comparator.comparingLong(PathRow::count).reversed().thenComparing(PathRow::site));
+            classes.add(new ClassPaths(e.getKey(), byClass.get(e.getKey()).times.size(), paths));
+        }
+        classes.sort(Comparator.comparingLong(ClassPaths::count).reversed().thenComparing(ClassPaths::className));
+        return new ThrowablePaths(pathClasses.toString(), classes);
+    }
+
+    /**
+     * The name of {@code p}, told apart from the other paths of its class that share it: those part
+     * further down, so the name adds the first frame of {@code p} that differs from all of them.
+     */
+    private String distinctName(final Path p, final List<Path> paths) {
+        int differs = -1;
+        for (final Path other : paths) {
+            if (other != p && other.name.equals(p.name)) {
+                int i = 0;
+                final int common = Math.min(p.stack.depth(), other.stack.depth());
+                while (i < common && key.name(p.stack.frameQuick(i)).equals(key.name(other.stack.frameQuick(i)))) {
+                    i++;
+                }
+                differs = Math.max(differs, i);
+            }
+        }
+        return differs < 2 || differs >= p.stack.depth() ? p.name
+                : p.name + " … <- " + key.name(p.stack.frameQuick(differs));
+    }
+
+    /**
+     * The heap used after each collection, in the order they started, matched to the
+     * {@code jdk.GCHeapSummary} taken after it: the one with its GC id taken inside it, as GC ids
+     * repeat where a file joins two JVM runs. A collection without one (a window that ends before
+     * it, a run that did not record the summaries) has no figure. {@code null} when the summaries
+     * were not recorded, or the collections were not, so that the rows would not be all of them.
+     */
+    private List<HeapAfterGc> heapAfterEachGc(final RecordingInfo info) {
+        final boolean collected = pauses.size() > 0
+                || info.isEnabledThroughout(EventKinds.nameOf(EventKinds.GARBAGE_COLLECTION));
+        final boolean summarised = afterGc.size() > 0
+                || info.isEnabledAnywhere(EventKinds.nameOf(EventKinds.GC_HEAP_SUMMARY));
+        if (!collected || !summarised) {
+            return null;
+        }
+        final LongObjHashMap<LongList> byId = new LongObjHashMap<>(afterGc.size() / 3 * 2 + 1);
+        for (int i = 0, n = afterGc.size(); i < n; i += 3) {
+            final long gcId = afterGc.getQuick(i + 1);
+            final int index = byId.keyIndex(gcId);
+            final LongList at = index < 0 ? byId.valueAtQuick(index) : byId.putAt(index, gcId, new LongList(1));
+            at.add(i);
+        }
+        final int n = pauses.size() / 5;
+        final long[][] rows = new long[n][];
+        for (int c = 0; c < n; c++) {
+            final long start = pauses.getQuick(c * 5);
+            final long end = pauses.getQuick(c * 5 + 1);
+            final long gcId = pauses.getQuick(c * 5 + 4);
+            final LongList candidates = byId.get(gcId);
+            int match = -1;
+            for (int j = 0, m = candidates == null ? 0 : candidates.size(); j < m; j++) {
+                final int i = (int) candidates.getQuick(j);
+                final long t = afterGc.getQuick(i);
+                if (t - start >= 0 && end - t >= 0) {
+                    match = i;
+                }
+            }
+            rows[c] = new long[] {start, gcId, match < 0 ? end : afterGc.getQuick(match),
+                    match < 0 ? Nulls.LONG_NULL : afterGc.getQuick(match + 2)};
+        }
+        Arrays.sort(rows, Comparator.comparingLong(r -> r[0]));
+        final List<HeapAfterGc> out = new ArrayList<>(n);
+        for (final long[] r : rows) {
+            out.add(new HeapAfterGc(r[1], r[2], r[3]));
+        }
+        return out;
     }
 
     /**
@@ -535,29 +908,401 @@ public final class HealthCollector implements JfrReader.Sink {
      * reading. The JDK's running total counts an {@code Error} twice, once in
      * {@code Throwable}'s constructor and once in {@code Error}'s ({@code OutOfMemoryError}
      * excepted, which the second skips), and {@code jdk.JavaErrorThrow} is emitted by the
-     * second: one fewer for each inside the stretch.
+     * second: one fewer for each inside the stretch. A file joined from several JVM runs adds
+     * each run's own count, and an error counts against its own run's stretch.
+     *
+     * @param counts     the {@code jdk.ExceptionStatistics} readings
+     * @param errorTimes when each {@code jdk.JavaErrorThrow} happened
+     * @param errorRuns  the run of the file each of {@code errorTimes} was read in
      */
-    private long created() {
-        final long span = throwablesCreated.span();
+    static long created(final Points counts, final LongList errorTimes, final LongList errorRuns) {
+        final long span = counts.span();
         if (span == Nulls.LONG_NULL) {
             return Nulls.LONG_NULL;
         }
-        final long from = throwablesCreated.firstTime();
-        final long to = throwablesCreated.lastTime();
+        final int runCount = counts.runCount();
+        final long[] from = new long[runCount];
+        final long[] to = new long[runCount];
+        for (int r = 0; r < runCount; r++) {
+            from[r] = counts.firstTime(r);
+            to[r] = counts.lastTime(r);
+        }
         long twice = 0;
         for (int i = 0, n = errorTimes.size(); i < n; i++) {
-            final long t = errorTimes.getQuick(i);
-            twice += t > from && t <= to ? 1 : 0;
+            final int run = (int) errorRuns.getQuick(i);
+            if (run < runCount) {
+                final long t = errorTimes.getQuick(i);
+                twice += t > from[run] && t <= to[run] ? 1 : 0;
+            }
         }
         return span - twice;
     }
 
-    private long longest() {
-        long max = 0;
-        for (int i = 0, n = longestPauses.size(); i < n; i++) {
-            max = Math.max(max, longestPauses.getQuick(i));
+    /**
+     * The collections' pauses in the span read, summed, or the longest of them. A whole file
+     * counts each collection's own longest pause. In a {@code --from}/{@code --to}
+     * window, a collection gives its pauses as one figure, not when each was: a 1 ms window
+     * inside an 8.78 ms pause said 8.78 ms paused in 1.00 ms. So the window counts the part of
+     * each collection's own phase pauses inside it (see {@link #phaseShares}); a collection with
+     * none inside counts zero when its phases were recorded (the window fell between its pauses),
+     * and otherwise at most its overlap with the window, which bounds its pauses. The sum is the
+     * pause time {@link #pausedPerBucket} places over the span read, whole file or window, so a
+     * {@code timeline} of the same span adds up to it.
+     */
+    private long paused(final RecordingInfo info, final boolean longest) {
+        return pausedIn(pauses, phasePauses, runs, info.isWindowed() || !longest ? info.span() : null,
+                phaseTimed(info), longest);
+    }
+
+    /**
+     * Whether a collection starting at a time had every phase pause recorded: {@code jdk.GCPhasePause}
+     * enabled then with no threshold to drop the short ones, both as in force at that time, since
+     * settings can change between chunks.
+     */
+    public static LongPredicate phaseTimed(final RecordingInfo info) {
+        final String phase = EventKinds.nameOf(EventKinds.GC_PHASE_PAUSE);
+        return startNanos -> info.isEnabledAt(phase, startNanos) && info.thresholdNanosAt(phase, startNanos) == 0;
+    }
+
+    /**
+     * {@link #pausedIn(LongList, LongList, Interval, LongPredicate, boolean)} of each run on its own,
+     * {@code runs} holding where each starts ({@link #addRun}; empty for one run): the sum of the
+     * runs' figures, or the longest. Each JVM of a joined file paused on its own, so an estimate
+     * takes its time only from its own run's pauses, and a phase pause belongs only to a collection
+     * of its own run, GC ids restarting in each JVM.
+     */
+    static long pausedIn(final LongList pauses, final LongList phases, final LongList runs,
+            final Interval windowOrNull, final LongPredicate phaseTimedAt, final boolean longest) {
+        if (runs.size() <= 2) {
+            return pausedIn(pauses, phases, windowOrNull, phaseTimedAt, longest);
         }
-        return max;
+        long nanos = 0;
+        for (int r = 0, n = runs.size() / 2; r < n; r++) {
+            final long runNanos = pausedIn(ofRun(pauses, runs, r, 0), ofRun(phases, runs, r, 1), windowOrNull,
+                    phaseTimedAt, longest);
+            nanos = longest ? Math.max(nanos, runNanos) : nanos + runNanos;
+        }
+        return nanos;
+    }
+
+    /** Run {@code r}'s slots of {@code list}, whose runs start at slot {@code column} of each pair in {@code runs}. */
+    private static LongList ofRun(final LongList list, final LongList runs, final int r, final int column) {
+        final int from = (int) runs.getQuick(r * 2 + column);
+        final int to = r * 2 + 2 < runs.size() ? (int) runs.getQuick(r * 2 + 2 + column) : list.size();
+        final LongList out = new LongList(Math.max(1, to - from));
+        for (int i = from; i < to; i++) {
+            out.add(list.getQuick(i));
+        }
+        return out;
+    }
+
+    /**
+     * {@link #paused} of one run over {@code pauses} (five slots per collection: start, end, sum of
+     * pauses, longest pause, GC id) and {@code phases} (three slots per pause: start, end, GC id).
+     * {@code windowOrNull} is {@code null} for no bound: the longest is then each collection's
+     * own, and the sum is placed as {@link #pausedPerBucket} places it, over all time;
+     * {@code phaseTimedAt} says whether a collection starting at a time had its phase pauses
+     * recorded, for one with none in the window.
+     */
+    static long pausedIn(final LongList pauses, final LongList phases, final Interval windowOrNull,
+            final LongPredicate phaseTimedAt, final boolean longest) {
+        if (!longest) {
+            return place(pauses, phases, windowOrNull == null ? ALL_TIME : windowOrNull, phaseTimedAt, null, null,
+                    null);
+        }
+        long longestNanos = 0;
+        if (windowOrNull == null) {
+            for (int i = 0, n = pauses.size(); i < n; i += 5) {
+                longestNanos = Math.max(longestNanos, pauses.getQuick(i + 3));
+            }
+            return longestNanos;
+        }
+        final long[] shares = phaseShares(pauses, phases, windowOrNull);
+        for (int i = 0, c = 0, n = pauses.size(); i < n; i += 5, c += 4) {
+            if (shares[c + 2] >= 0) {
+                longestNanos = Math.max(longestNanos, shares[c + 1]);
+            } else if (!isPhaseTimed(pauses, i, phaseTimedAt)) {
+                final long overlapNanos = Math.max(0, Math.min(pauses.getQuick(i + 1), windowOrNull.end())
+                        - Math.max(pauses.getQuick(i), windowOrNull.start()));
+                longestNanos = Math.max(longestNanos, Math.min(pauses.getQuick(i + 3), overlapNanos));
+            }
+        }
+        return longestNanos;
+    }
+
+    /** Whether the collection at slot {@code i} of {@code pauses} had its phase pauses recorded: it needs a GC id. */
+    private static boolean isPhaseTimed(final LongList pauses, final int i, final LongPredicate phaseTimedAt) {
+        return pauses.getQuick(i + 4) != Nulls.LONG_NULL && phaseTimedAt.test(pauses.getQuick(i));
+    }
+
+    /**
+     * Each collection's own phase pauses that overlap {@code window}, four slots per collection:
+     * their parts inside it summed, the longest part, the longest pause whole ({@code -1} when it
+     * has none), and when that pause started. A phase pause is a collection's when it carries the
+     * collection's GC id and starts within it: a file joined from two JVMs numbers both from 0.
+     */
+    static long[] phaseShares(final LongList pauses, final LongList phases, final Interval window) {
+        return phaseShares(pauses, phases, window, null);
+    }
+
+    /** {@link #phaseShares(LongList, LongList, Interval)} of each run on its own, in the runs' order. */
+    private static long[] phaseShares(final LongList pauses, final LongList phases, final LongList runs,
+            final Interval window) {
+        if (runs.size() <= 2) {
+            return phaseShares(pauses, phases, window);
+        }
+        final long[] shares = new long[pauses.size() / 5 * 4];
+        for (int r = 0, n = runs.size() / 2; r < n; r++) {
+            final long[] run = phaseShares(ofRun(pauses, runs, r, 0), ofRun(phases, runs, r, 1), window);
+            System.arraycopy(run, 0, shares, (int) runs.getQuick(r * 2) / 5 * 4, run.length);
+        }
+        return shares;
+    }
+
+    /** {@link #phaseShares}, adding each counted phase pause's part inside {@code window} to {@code insideOrNull}. */
+    private static long[] phaseShares(final LongList pauses, final LongList phases, final Interval window,
+            final LongList insideOrNull) {
+        final int collections = pauses.size() / 5;
+        final long[] shares = new long[collections * 4];
+        final LongObjHashMap<LongList> byId = new LongObjHashMap<>(16);
+        for (int c = 0; c < collections; c++) {
+            shares[c * 4 + 2] = -1;
+            final long id = pauses.getQuick(c * 5 + 4);
+            if (id != Nulls.LONG_NULL) {
+                final int index = byId.keyIndex(id);
+                (index < 0 ? byId.valueAtQuick(index) : byId.putAt(index, id, new LongList(2))).add(c);
+            }
+        }
+        for (int i = 0, n = phases.size(); i < n; i += 3) {
+            final long startNanos = phases.getQuick(i);
+            final long endNanos = phases.getQuick(i + 1);
+            final long insideNanos = Math.max(0, Math.min(endNanos, window.end())
+                    - Math.max(startNanos, window.start()));
+            final long id = phases.getQuick(i + 2);
+            final LongList candidates = id == Nulls.LONG_NULL ? null : byId.get(id);
+            // The reader delivers only the phases that overlap the window.
+            if (insideNanos == 0 || candidates == null) {
+                continue;
+            }
+            for (int k = 0, m = candidates.size(); k < m; k++) {
+                final int c = (int) candidates.getQuick(k);
+                if (startNanos >= pauses.getQuick(c * 5) && startNanos <= pauses.getQuick(c * 5 + 1)) {
+                    shares[c * 4] += insideNanos;
+                    shares[c * 4 + 1] = Math.max(shares[c * 4 + 1], insideNanos);
+                    if (endNanos - startNanos > shares[c * 4 + 2]) {
+                        shares[c * 4 + 2] = endNanos - startNanos;
+                        shares[c * 4 + 3] = startNanos;
+                    }
+                    if (insideOrNull != null) {
+                        insideOrNull.add(Math.max(startNanos, window.start()));
+                        insideOrNull.add(Math.min(endNanos, window.end()));
+                    }
+                    break;
+                }
+            }
+        }
+        return shares;
+    }
+
+    /**
+     * {@link #pausedIn} over {@code window} cut into consecutive buckets, the first starting at the
+     * window's start and bucket {@code b} ending at {@code bucketEnds[b]}: each bucket gets the
+     * pause time {@link #place} puts inside it, and the buckets an estimate's span covers are set
+     * in {@code estimated}. The buckets add up to the window's figure whatever their width, and no
+     * bucket holds more than its length unless two JVMs joined in one file paused at once. Each run
+     * of {@code runs} ({@link #addRun}; empty for one run) is placed on its own and the runs' parts
+     * added up, as {@link #pausedIn(LongList, LongList, LongList, Interval, LongPredicate, boolean)}
+     * adds them.
+     *
+     * @return the pause per bucket
+     */
+    public static long[] pausedPerBucket(final LongList pauses, final LongList phases, final LongList runs,
+            final Interval window, final LongPredicate phaseTimedAt, final long[] bucketEnds,
+            final boolean[] estimated) {
+        final long[] paused = new long[bucketEnds.length];
+        if (runs.size() <= 2) {
+            place(pauses, phases, window, phaseTimedAt, bucketEnds, paused, estimated);
+            return paused;
+        }
+        for (int r = 0, n = runs.size() / 2; r < n; r++) {
+            place(ofRun(pauses, runs, r, 0), ofRun(phases, runs, r, 1), window, phaseTimedAt, bucketEnds, paused,
+                    estimated);
+        }
+        return paused;
+    }
+
+    /**
+     * Puts the collections' pause time on the time line inside {@code window}. Pauses stop every
+     * thread, so no instant of one JVM holds two. A collection's own phase pauses go first, at
+     * their times, each counted whole: in a file joined from two JVMs that ran at the same time,
+     * the two JVMs' pauses can overlap. Then each collection without them, in file order, takes
+     * its figure (its sum of pauses, at most its overlap with the window) from the time no pause
+     * holds yet in its span, earliest first; what finds none is not placed, since its span is
+     * already paused throughout. The earliest free time does not depend on bucket edges, so any
+     * cut of the window adds up to the total. With {@code bucketEndsOrNull}, adds each bucket's
+     * part to {@code pausedOrNull} and sets {@code estimatedOrNull} over every bucket an
+     * estimate's span covers.
+     *
+     * @return the time placed
+     */
+    private static long place(final LongList pauses, final LongList phases, final Interval window,
+            final LongPredicate phaseTimedAt, final long[] bucketEndsOrNull, final long[] pausedOrNull,
+            final boolean[] estimatedOrNull) {
+        final LongList exact = new LongList(16);
+        final long[] shares = phaseShares(pauses, phases, window, exact);
+        // Start, end and figure of each collection without phase pauses, in file order.
+        final LongList estimates = new LongList(16);
+        for (int i = 0, c = 0, n = pauses.size(); i < n; i += 5, c += 4) {
+            if (shares[c + 2] >= 0 || isPhaseTimed(pauses, i, phaseTimedAt)) {
+                continue;
+            }
+            final long startNanos = Math.max(pauses.getQuick(i), window.start());
+            final long endNanos = Math.min(pauses.getQuick(i + 1), window.end());
+            final long figureNanos = Math.min(pauses.getQuick(i + 2), endNanos - startNanos);
+            if (figureNanos > 0) {
+                estimates.add(startNanos);
+                estimates.add(endNanos);
+                estimates.add(figureNanos);
+            }
+        }
+        // Every span's edges cut the time line into segments; a segment is paused from its start,
+        // since every span that holds part of it holds all of it.
+        final long[] edges = new long[exact.size() + estimates.size() / 3 * 2];
+        int k = 0;
+        for (int i = 0, n = exact.size(); i < n; i++) {
+            edges[k++] = exact.getQuick(i);
+        }
+        for (int i = 0, n = estimates.size(); i < n; i += 3) {
+            edges[k++] = estimates.getQuick(i);
+            edges[k++] = estimates.getQuick(i + 1);
+        }
+        Arrays.sort(edges);
+        k = 0;
+        for (int i = 0; i < edges.length; i++) {
+            if (i == 0 || edges[i] != edges[k - 1]) {
+                edges[k++] = edges[i];
+            }
+        }
+        final int segments = Math.max(0, k - 1);
+        final long[] usedNanos = new long[segments];
+        final boolean[] phased = new boolean[segments];
+        // The first segment not yet full at or after each one, the last being a sentinel.
+        final int[] next = new int[segments + 1];
+        for (int g = 0; g <= segments; g++) {
+            next[g] = g;
+        }
+        for (int i = 0, n = exact.size(); i < n; i += 2) {
+            final int to = Arrays.binarySearch(edges, 0, k, exact.getQuick(i + 1));
+            for (int g = notFull(next, Arrays.binarySearch(edges, 0, k, exact.getQuick(i))); g < to;
+                    g = notFull(next, g + 1)) {
+                usedNanos[g] = edges[g + 1] - edges[g];
+                phased[g] = true;
+                next[g] = g + 1;
+            }
+        }
+        for (int i = 0, n = estimates.size(); i < n; i += 3) {
+            final int to = Arrays.binarySearch(edges, 0, k, estimates.getQuick(i + 1));
+            long leftNanos = estimates.getQuick(i + 2);
+            for (int g = notFull(next, Arrays.binarySearch(edges, 0, k, estimates.getQuick(i)));
+                    leftNanos > 0 && g < to; g = notFull(next, g + 1)) {
+                final long lengthNanos = edges[g + 1] - edges[g];
+                final long takenNanos = Math.min(leftNanos, lengthNanos - usedNanos[g]);
+                usedNanos[g] += takenNanos;
+                leftNanos -= takenNanos;
+                if (usedNanos[g] == lengthNanos) {
+                    next[g] = g + 1;
+                }
+            }
+        }
+        // Each phase pause counts whole, even where another overlaps it: only two JVMs' pauses in a
+        // joined file can, and each JVM was paused for its own.
+        long totalNanos = 0;
+        for (int i = 0, n = exact.size(); i < n; i += 2) {
+            totalNanos += exact.getQuick(i + 1) - exact.getQuick(i);
+            if (bucketEndsOrNull != null) {
+                addToBuckets(window, bucketEndsOrNull, exact.getQuick(i), exact.getQuick(i + 1), pausedOrNull);
+            }
+        }
+        for (int g = 0; g < segments; g++) {
+            if (phased[g]) {
+                continue;
+            }
+            totalNanos += usedNanos[g];
+            if (bucketEndsOrNull != null && usedNanos[g] > 0) {
+                addToBuckets(window, bucketEndsOrNull, edges[g], edges[g] + usedNanos[g], pausedOrNull);
+            }
+        }
+        // An estimate's place is a convention, so every bucket its span covers is marked.
+        for (int i = 0, n = estimates.size(); bucketEndsOrNull != null && i < n; i += 3) {
+            for (int j = firstBucketAfter(bucketEndsOrNull, estimates.getQuick(i)); j < bucketEndsOrNull.length;
+                    j++) {
+                estimatedOrNull[j] = true;
+                if (bucketEndsOrNull[j] >= estimates.getQuick(i + 1)) {
+                    break;
+                }
+            }
+        }
+        return totalNanos;
+    }
+
+    /** Adds the part of {@code [startNanos, endNanos)} inside each bucket to {@code paused}. */
+    private static void addToBuckets(final Interval window, final long[] bucketEnds, final long startNanos,
+            final long endNanos, final long[] paused) {
+        for (int j = firstBucketAfter(bucketEnds, startNanos); j < bucketEnds.length; j++) {
+            final long fromNanos = j == 0 ? window.start() : bucketEnds[j - 1];
+            paused[j] += Math.min(endNanos, bucketEnds[j]) - Math.max(startNanos, fromNanos);
+            if (bucketEnds[j] >= endNanos) {
+                break;
+            }
+        }
+    }
+
+    /** The first bucket that ends after {@code nanos}. */
+    private static int firstBucketAfter(final long[] bucketEnds, final long nanos) {
+        final int i = Arrays.binarySearch(bucketEnds, nanos);
+        return i >= 0 ? i + 1 : -i - 1;
+    }
+
+    /** The first segment at or after {@code g} that is not full, shortening the path walked for the next call. */
+    private static int notFull(final int[] next, final int g) {
+        int root = g;
+        while (next[root] != root) {
+            root = next[root];
+        }
+        int j = g;
+        while (j != root) {
+            final int up = next[j];
+            next[j] = root;
+            j = up;
+        }
+        return root;
+    }
+
+    /**
+     * The collections that paused longer than {@code targetNanos}, two slots each: the pause, and
+     * when it started. A pause is over its target or not as a whole, so one that crosses a window's
+     * edge is compared and quoted whole. In a window ({@code sharesOrNull} from {@link #phaseShares})
+     * only pauses that reach into it count: a collection's own phase pauses there, none when its
+     * phases were recorded and none is there, or else the collection's longest.
+     */
+    static LongList overTarget(final LongList pauses, final long[] sharesOrNull, final LongPredicate phaseTimedAt,
+            final long targetNanos) {
+        final LongList over = new LongList(8);
+        for (int i = 0, c = 0, n = pauses.size(); i < n; i += 5, c += 4) {
+            long pauseNanos = pauses.getQuick(i + 3);
+            long atNanos = pauses.getQuick(i);
+            if (sharesOrNull != null && sharesOrNull[c + 2] >= 0) {
+                pauseNanos = sharesOrNull[c + 2];
+                atNanos = sharesOrNull[c + 3];
+            } else if (sharesOrNull != null && isPhaseTimed(pauses, i, phaseTimedAt)) {
+                continue;
+            }
+            if (pauseNanos > targetNanos) {
+                over.add(pauseNanos);
+                over.add(atNanos);
+            }
+        }
+        return over;
     }
 
     /** The conditions the JVM reports about itself, in {@link Finding.Kind} order. */
@@ -573,9 +1318,10 @@ public final class HealthCollector implements JfrReader.Sink {
         }
         final long failed = distinct(evacuationFailures);
         if (failed > 0) {
-            add(out, info, Finding.Kind.EVACUATION_FAILED, failed, failed + (failed == 1 ? " collection" : " collections")
-                    + " failed to evacuate", "live objects had nowhere to be copied to, so the collector left them in "
-                    + "place: a heap this close to full is the step before a full collection and an OutOfMemoryError");
+            add(out, info, Finding.Kind.EVACUATION_FAILED, failed,
+                    failed + (failed == 1 ? " collection" : " collections") + " failed to evacuate",
+                    "live objects had nowhere to be copied to, so the collector left them in place: "
+                    + "a heap this close to full is the step before a full collection and an OutOfMemoryError");
         }
         long full = 0;
         final StringBuilder fullNames = new StringBuilder();
@@ -602,17 +1348,20 @@ public final class HealthCollector implements JfrReader.Sink {
             }
         }
         if (gc.pauseTargetNanos() != Nulls.LONG_NULL) {
-            int over = 0;
-            for (int i = 0, n = longestPauses.size(); i < n; i++) {
-                if (longestPauses.getQuick(i) > gc.pauseTargetNanos()) {
-                    over++;
-                    when(Finding.Kind.PAUSE_OVER_TARGET, pauseTimes.getQuick(i));
-                }
+            final LongList over = overTarget(pauses, info.isWindowed()
+                    ? phaseShares(pauses, phasePauses, runs, info.span()) : null, phaseTimed(info),
+                    gc.pauseTargetNanos());
+            long longestOverNanos = 0;
+            for (int i = 0, n = over.size(); i < n; i += 2) {
+                longestOverNanos = Math.max(longestOverNanos, over.getQuick(i));
+                when(Finding.Kind.PAUSE_OVER_TARGET, over.getQuick(i + 1));
             }
-            if (over > 0) {
-                add(out, info, Finding.Kind.PAUSE_OVER_TARGET, over, over + (over == 1 ? " collection" : " collections")
-                        + " paused longer than the target of " + Durations.format(gc.pauseTargetNanos())
-                        + " (MaxGCPauseMillis)", "the longest " + Durations.format(gc.longestPauseNanos()));
+            final int count = over.size() / 2;
+            if (count > 0) {
+                add(out, info, Finding.Kind.PAUSE_OVER_TARGET, count,
+                        count + (count == 1 ? " collection" : " collections") + " paused longer than the target of "
+                        + Durations.format(gc.pauseTargetNanos()) + " (MaxGCPauseMillis)",
+                        "the longest " + Durations.format(longestOverNanos));
             }
         }
         if (lateWakeups > 0) {
@@ -627,7 +1376,7 @@ public final class HealthCollector implements JfrReader.Sink {
                     + " (JDK 25 before 25.0.3 strands virtual threads in timed parks, JDK-8369227), the process was"
                     + " stopped, or the machine had no CPU to give it");
         }
-        cause(gc, info, HUMONGOUS, Finding.Kind.HUMONGOUS_ALLOCATION, "an object of half a G1 region or more, "
+        cause(gc, info, HUMONGOUS, Finding.Kind.HUMONGOUS_ALLOCATION, "an object of more than half a G1 region, "
                 + "allocated straight into the old generation, forced a collection", out);
         cause(gc, info, METASPACE, Finding.Kind.METASPACE_GC, "class metadata reached the size at which the JVM "
                 + "collects to unload classes, a size it raises after each such collection: a few while the "
@@ -651,8 +1400,9 @@ public final class HealthCollector implements JfrReader.Sink {
         final long f = first[kind.ordinal()];
         final long l = last[kind.ordinal()];
         final String when = f == Nulls.LONG_NULL ? ""
-                : f == l ? ", at " + Durations.offset(f - info.startNanos())
-                : ", from " + Durations.offset(f - info.startNanos()) + " to " + Durations.offset(l - info.startNanos());
+                : f == l ? ", at " + Durations.offset(f - info.originNanos())
+                : ", from " + Durations.offset(f - info.originNanos()) + " to "
+                        + Durations.offset(l - info.originNanos());
         out.add(new Finding(kind, count, f, l, what + when + ": " + why));
     }
 
@@ -723,10 +1473,18 @@ public final class HealthCollector implements JfrReader.Sink {
      * Timestamped values, flat until the end and sorted there: delivery is file order, not
      * time order. Doubles are kept as their bits so one list type serves every series.
      */
-    private static final class Points {
+    static final class Points {
         private final LongList times = new LongList(256);
         private final LongList values = new LongList(256);
+        /** The run of the file each reading was read in, numbered as {@link #run} was told. */
+        private final LongList runs = new LongList(256);
         private final ObjList<double[]> sorted = new ObjList<>(1);
+        private int run;
+
+        /** The readings added from here on are of this run of the file. */
+        void run(final int run) {
+            this.run = run;
+        }
 
         void add(final long time, final long value) {
             add(time, (double) value);
@@ -735,6 +1493,7 @@ public final class HealthCollector implements JfrReader.Sink {
         void add(final long time, final double value) {
             times.add(time);
             values.add(Double.doubleToRawLongBits(value));
+            runs.add(run);
             sorted.clear();
         }
 
@@ -753,32 +1512,76 @@ public final class HealthCollector implements JfrReader.Sink {
             return out;
         }
 
-        /** The last value minus the first, for a running total; {@code Nulls.LONG_NULL} under two. */
+        /**
+         * The last value minus the first, for a running total, added up over the runs of the file:
+         * each JVM's total starts again. {@code Nulls.LONG_NULL} when no run has two readings.
+         */
         long span() {
             if (times.size() < 2) {
                 return Nulls.LONG_NULL;
             }
-            final double[] v = inOrder();
-            return (long) (v[v.length - 1] - v[0]);
+            final int runCount = runCount();
+            final int[] order = Sorts.order(times);
+            final double[] first = new double[runCount];
+            final double[] last = new double[runCount];
+            final int[] readings = new int[runCount];
+            for (final int i : order) {
+                final int r = (int) runs.getQuick(i);
+                final double v = Double.longBitsToDouble(values.getQuick(i));
+                if (readings[r]++ == 0) {
+                    first[r] = v;
+                }
+                last[r] = v;
+            }
+            long sum = 0;
+            boolean any = false;
+            for (int r = 0; r < runCount; r++) {
+                if (readings[r] > 1) {
+                    sum += (long) (last[r] - first[r]);
+                    any = true;
+                }
+            }
+            return any ? sum : Nulls.LONG_NULL;
         }
 
-        /** The time between the first reading and the last; 0 under two. */
+        /** The time between each run's first reading and its last, added up; 0 under two. */
         long duration() {
-            return times.size() < 2 ? 0 : lastTime() - firstTime();
+            long sum = 0;
+            for (int r = 0, n = runCount(); r < n; r++) {
+                final long from = firstTime(r);
+                final long to = lastTime(r);
+                sum += to > from ? to - from : 0;
+            }
+            return sum;
         }
 
-        long firstTime() {
+        /** One more than the highest run read; 0 with no readings. */
+        int runCount() {
+            long max = -1;
+            for (int i = 0, n = runs.size(); i < n; i++) {
+                max = Math.max(max, runs.getQuick(i));
+            }
+            return (int) max + 1;
+        }
+
+        /** The run's first reading time; {@code Long.MAX_VALUE} when it has none. */
+        long firstTime(final int run) {
             long min = Long.MAX_VALUE;
             for (int i = 0, n = times.size(); i < n; i++) {
-                min = Math.min(min, times.getQuick(i));
+                if (runs.getQuick(i) == run) {
+                    min = Math.min(min, times.getQuick(i));
+                }
             }
             return min;
         }
 
-        long lastTime() {
+        /** The run's last reading time; {@code Long.MIN_VALUE} when it has none. */
+        long lastTime(final int run) {
             long max = Long.MIN_VALUE;
             for (int i = 0, n = times.size(); i < n; i++) {
-                max = Math.max(max, times.getQuick(i));
+                if (runs.getQuick(i) == run) {
+                    max = Math.max(max, times.getQuick(i));
+                }
             }
             return max;
         }

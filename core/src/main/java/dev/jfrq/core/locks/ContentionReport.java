@@ -19,14 +19,19 @@ import java.util.function.Predicate;
 import dev.jfrq.core.coll.LongList;
 import dev.jfrq.core.coll.ObjList;
 import dev.jfrq.core.coll.ObjObjHashMap;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.jfr.ThreadFilter;
 import dev.jfrq.core.model.Interval;
+import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.stalls.Holders;
 import dev.jfrq.core.stalls.IdleMatcher;
 import dev.jfrq.core.stalls.Perch;
+import dev.jfrq.core.util.Durations;
+import dev.jfrq.core.util.Listing;
 import dev.jfrq.core.util.Sorts;
 
 /**
@@ -99,6 +104,16 @@ public final class ContentionReport {
     }
 
     /**
+     * The waits for one lock from one place, summed: see {@link #waitSites(Wait.LockKey)}.
+     *
+     * @param site       the site key's name for the stacks of those waits
+     * @param totalNanos their wait, in the window
+     * @param count      how many waits that was
+     */
+    public record WaitSite(String site, long totalNanos, int count) {
+    }
+
+    /**
      * A wait whose owner was itself waiting: {@code links.get(0)} is the outermost wait,
      * {@code links.get(1)} is the owner's own overlapping wait, and so on.
      */
@@ -146,10 +161,12 @@ public final class ContentionReport {
     private final List<Wait> workWaits;
     /** How many waits the recording holds before the filters. */
     private final int unfilteredCount;
-    /** How many waits inside the window the filters (--thread, --min, --lock) left out. */
+    /** How many waits inside the window the filters (--thread, --min, --class) left out. */
     private final int filteredOutCount;
     /** How many reported waits were cut down to the recording's span. */
     private final int clippedCount;
+    /** The reported waits a whole read counted with time outside the span the file states. */
+    private final OutsideSpan outside;
     /**
      * How many of the locks under {@link #workWaits} were set aside by their shape alone: no
      * listed park on them was recognised by a frame in the idle list.
@@ -166,6 +183,14 @@ public final class ContentionReport {
      */
     private List<LockStats> ranked;
     private List<Wait> byDuration;
+    /** What the place a thread waited from is called in {@link #waitSites(Wait.LockKey)}. */
+    private final SiteKey siteKey;
+    /** The bucket width {@link #timeline(List)} was asked for. */
+    private final long bucketNanos;
+    /** Every lock's waiting sites, computed once, when first asked for. */
+    private Map<Wait.LockKey, List<WaitSite>> sitesByLock;
+    /** Every lock's reported waits, grouped once when a timeline is first asked for: one pass, not one per row. */
+    private Map<Wait.LockKey, List<Wait>> waitsByLock;
     /** Every thread's waits, filters or not, so that a convoy can be followed into any thread. */
     private final ObjObjHashMap<ThreadRef, Waits> byWaiter = new ObjObjHashMap<>(256);
 
@@ -184,7 +209,8 @@ public final class ContentionReport {
         this(info, waits, 0, _ -> true);
     }
 
-    public ContentionReport(final RecordingInfo info, final List<Wait> waits, final long minNanos, final Predicate<String> waiterFilter) {
+    public ContentionReport(final RecordingInfo info, final List<Wait> waits, final long minNanos,
+                            final Predicate<String> waiterFilter) {
         this(info, waits, minNanos, waiterFilter, IdleMatcher.forWorkWaits());
     }
 
@@ -219,7 +245,25 @@ public final class ContentionReport {
     public ContentionReport(final RecordingInfo info, final List<Wait> waits, final long minNanos,
                             final Predicate<String> waiterFilter, final IdleMatcher workWaits,
                             final Predicate<Wait.LockKey> lockFilter, final LongList gcPauses) {
+        this(info, waits, minNanos, waiterFilter, workWaits, lockFilter, gcPauses, SiteKey.culpritMethod());
+    }
+
+    /** @param siteKey what the place a thread waited from is called: see {@link #waitSites(Wait.LockKey)} */
+    public ContentionReport(final RecordingInfo info, final List<Wait> waits, final long minNanos,
+                            final Predicate<String> waiterFilter, final IdleMatcher workWaits,
+                            final Predicate<Wait.LockKey> lockFilter, final LongList gcPauses,
+                            final SiteKey siteKey) {
+        this(info, waits, minNanos, waiterFilter, workWaits, lockFilter, gcPauses, siteKey, Series.AUTO);
+    }
+
+    /** @param bucketNanos the resolution of {@link #timeline(List)}, positive, or {@link Series#AUTO} */
+    public ContentionReport(final RecordingInfo info, final List<Wait> waits, final long minNanos,
+                            final Predicate<String> waiterFilter, final IdleMatcher workWaits,
+                            final Predicate<Wait.LockKey> lockFilter, final LongList gcPauses,
+                            final SiteKey siteKey, final long bucketNanos) {
         this.info = info;
+        this.siteKey = siteKey;
+        this.bucketNanos = bucketNanos;
         final ObjList<Wait> sorted = new ObjList<>(waits.size());
         for (int i = 0, n = waits.size(); i < n; i++) {
             sorted.add(waits.get(i));
@@ -242,13 +286,15 @@ public final class ContentionReport {
 
         // First pass: resolve the holders and clip, and weigh each lock while every wait is
         // still in hand. Holders are resolved on the true intervals; everything counted is
-        // the part inside the window, so the totals and the shares cannot exceed it. Clipping
-        // keeps the order: both ends move by a monotone function of themselves.
+        // the part RecordingInfo#clip keeps: inside a window, so the totals and the shares
+        // cannot exceed it; on a whole read, cut only at the start, so they can exceed the
+        // span by the clocks' few milliseconds. Clipping keeps the order: both ends move by a
+        // monotone function of themselves.
         final ObjList<Wait> insides = new ObjList<>(sorted.size());
         final Map<Wait.LockKey, Perch.Shape> shapes = new LinkedHashMap<>();
         for (int i = 0, n = sorted.size(); i < n; i++) {
             final Wait w = sorted.getQuick(i);
-            final Wait inside = clip(holders.resolve(w.waiter(), w), window);
+            final Wait inside = clip(holders.resolve(w.waiter(), w), info);
             insides.add(inside);
             if (inside.duration() > 0) {
                 shapes.computeIfAbsent(inside.lock(), _ -> new Perch.Shape())
@@ -299,6 +345,7 @@ public final class ContentionReport {
         long movedTotal = 0;
 
         int clipped = 0;
+        final OutsideSpan.Counter outsideSpan = new OutsideSpan.Counter(info);
         int filteredOut = 0;
         final Set<Wait.LockKey> byShape = new HashSet<>();
         final Set<Wait.LockKey> byName = new HashSet<>();
@@ -330,6 +377,7 @@ public final class ContentionReport {
                 if (inside.duration() < w.duration()) {
                     clipped++;
                 }
+                outsideSpan.add(inside.interval());
                 final Perch.Move move = movedOf.get(w.lock());
                 if (move != null) {
                     movedAcc.computeIfAbsent(move, _ -> new MovedAcc()).add(inside);
@@ -343,6 +391,7 @@ public final class ContentionReport {
         this.unfilteredCount = sorted.size();
         this.filteredOutCount = filteredOut;
         this.clippedCount = clipped;
+        this.outside = outsideSpan.done();
         this.perchCount = byShape.size();
         final List<MovedLock> movedLocks = new ArrayList<>(movedAcc.size());
         movedAcc.forEach((move, acc) -> movedLocks.add(new MovedLock(move.place().waiter(), acc.lockClass,
@@ -430,9 +479,9 @@ public final class ContentionReport {
         return out;
     }
 
-    /** A wait counted only for the part inside the window; the same object when it is wholly inside. */
-    private static Wait clip(final Wait w, final Interval window) {
-        final Interval inside = w.interval().clampTo(window);
+    /** A wait counted only for the part {@link RecordingInfo#clip} keeps; the same object when that is all of it. */
+    private static Wait clip(final Wait w, final RecordingInfo info) {
+        final Interval inside = info.clip(w.interval());
         return inside == w.interval() ? w : new Wait(inside, w.waiter(), w.lock(), w.owner(), w.stack(), w.via());
     }
 
@@ -442,7 +491,7 @@ public final class ContentionReport {
     }
 
     /**
-     * Whether the filters ({@code --thread}, {@code --min}, {@code --lock}) left out any wait
+     * Whether the filters ({@code --thread}, {@code --min}, {@code --class}) left out any wait
      * inside the window. Waits set apart as waiting for work are not filtered out: they are
      * reported, in their own section.
      */
@@ -465,15 +514,16 @@ public final class ContentionReport {
         }
         if (!workWaits.isEmpty()) {
             return isFiltered()
-                    ? "No contention: every wait that matches the filters (--thread, --min, --lock) was a worker "
+                    ? "No contention: every wait that matches the filters (--thread, --min, --class) was a worker "
                             + "waiting for work, not a thread held up by another; " + unfilteredCount
-                            + " in the recording."
+                            + " in " + info.spanName() + "."
                     : "No contention: every wait was a worker waiting for work, not a thread held up by another.";
         }
         return isFiltered()
-                ? "No contended monitor enters or parks match the filters (--thread, --min, --lock); "
-                        + unfilteredCount + " in the recording."
-                : "No contended monitor enters or parks in the recording (at or above the thresholds above).";
+                ? "No contended monitor enters or parks match the filters (--thread, --min, --class); "
+                        + unfilteredCount + " in " + info.spanName() + "."
+                : "No contended monitor enters or parks in " + info.spanName()
+                        + " (at or above the thresholds above).";
     }
 
     /**
@@ -485,6 +535,11 @@ public final class ContentionReport {
      */
     public int clippedCount() {
         return clippedCount;
+    }
+
+    /** The reported waits a whole read counted with time outside the span the file states. */
+    public OutsideSpan outside() {
+        return outside;
     }
 
     public RecordingInfo info() {
@@ -606,7 +661,7 @@ public final class ContentionReport {
      * site spread across forty instances outranks one big lock instead of being lost below it.
      *
      * <p>Fifteen queues of the same kind are fifteen rows in {@link #locks(int)} and one line
-     * of work to the reader; the addresses stay reachable through a {@code --lock} query.
+     * of work to the reader; the addresses stay reachable through a {@code --class} query.
      *
      * <p>A site is the stack as it prints to {@link #SITE_FRAMES} frames, whichever renderer
      * asks: the text and the HTML report must add up the same rows to the same totals, so
@@ -639,6 +694,126 @@ public final class ContentionReport {
         });
         sites.sort(Comparator.comparingLong(SiteStats::totalNanos).reversed());
         return limit(sites, top);
+    }
+
+    /**
+     * Where the threads that waited for {@code lock} waited from, most waited first: each of
+     * its reported waits under the site key's name for its stack, so the sites of a lock add
+     * up to its total in {@link #locks(int)}. Empty for a lock with no reported wait. Where
+     * the holder held it from is not known: JFR records the waiter's stack only.
+     */
+    public List<WaitSite> waitSites(final Wait.LockKey lock) {
+        if (sitesByLock == null) {
+            sitesByLock = sitesByLock(waits, siteKey);
+        }
+        return sitesByLock.getOrDefault(lock, List.of());
+    }
+
+    /**
+     * The columns of the locks timeline: the first {@code shown} ranked locks, or sites under {@code --by-site}.
+     *
+     * @param names  one heading per column
+     * @param series the contended wait of each, per bucket
+     */
+    public record Lanes(List<String> names, List<Series> series) {
+    }
+
+    public Lanes lanes(final int shown, final boolean bySite) {
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        if (bySite) {
+            int n = 1;
+            for (final SiteStats s : lockSites(shown)) {
+                names.add("Site " + n++);
+                series.add(timeline(s.locks()));
+            }
+        } else {
+            for (final LockStats l : locks(shown)) {
+                names.add(l.lock().pretty());
+                series.add(timeline(List.of(l.lock())));
+            }
+        }
+        return new Lanes(names, series);
+    }
+
+    /**
+     * The contended wait on {@code locks} per {@code --bucket} over the window: their reported
+     * waits, each split across the buckets it overlaps and any part outside the window in the
+     * bucket at that end ({@link Series.Builder#counted}), so it adds up to the row's total in
+     * {@link #locks(int)} for one lock and in {@link #lockSites(int)} for a site's.
+     */
+    public Series timeline(final List<Wait.LockKey> locks) {
+        if (waitsByLock == null) {
+            waitsByLock = new HashMap<>();
+            for (final Wait w : waits) {
+                waitsByLock.computeIfAbsent(w.lock(), _ -> new ArrayList<>()).add(w);
+            }
+        }
+        final Series.Builder timeline = Series.over(info.span(), bucketNanos);
+        for (final Wait.LockKey lock : new LinkedHashSet<>(locks)) {
+            for (final Wait w : waitsByLock.getOrDefault(lock, List.of())) {
+                timeline.counted(w.start(), w.interval().end());
+            }
+        }
+        return timeline.build();
+    }
+
+    /** What a lock's waiting sites are named by, in the words the report prints: {@link SiteKey#description()}. */
+    public String siteKey() {
+        return siteKey.description();
+    }
+
+    /**
+     * {@link #waitSites(Wait.LockKey)} of several locks summed by site, most waited first: what a
+     * renderer prints for locks it folds into one line, so their waits are still placed.
+     */
+    public List<WaitSite> waitSites(final List<Wait.LockKey> locks) {
+        final Map<String, long[]> sums = new HashMap<>();
+        for (final Wait.LockKey lock : locks) {
+            for (final WaitSite site : waitSites(lock)) {
+                final long[] sum = sums.computeIfAbsent(site.site(), _ -> new long[2]);
+                sum[0] += site.totalNanos();
+                sum[1] += site.count();
+            }
+        }
+        final List<WaitSite> sites = new ArrayList<>(sums.size());
+        sums.forEach((site, sum) -> sites.add(new WaitSite(site, sum[0], (int) sum[1])));
+        sites.sort(Comparator.comparingLong(WaitSite::totalNanos).reversed().thenComparing(WaitSite::site));
+        return sites;
+    }
+
+    /**
+     * The line both renderers print under a lock: its first {@code shown} sites, then the rest
+     * summed, {@code sites: com.x.A.run 2.0s (3 waits), com.x.B.go 400ms (1 wait), 2 more 50ms (2 waits)}.
+     */
+    public static String sitesLine(final List<WaitSite> sites, final int shown) {
+        return "sites: " + Listing.listed(sites, shown, WaitSite::site, rows -> {
+            final long waits = Listing.sum(rows, WaitSite::count);
+            return Durations.format(Listing.sum(rows, WaitSite::totalNanos)) + " (" + waits
+                    + (waits == 1 ? " wait)" : " waits)");
+        });
+    }
+
+    private static Map<Wait.LockKey, List<WaitSite>> sitesByLock(final List<Wait> waits, final SiteKey key) {
+        // Stacks are interned: each is named once, not once per wait.
+        final Map<Stack, String> names = new IdentityHashMap<>();
+        final Map<Wait.LockKey, Map<String, long[]>> sums = new HashMap<>();
+        for (final Wait w : waits) {
+            final String site = names.computeIfAbsent(w.stack(), key::of);
+            final long[] sum = sums.computeIfAbsent(w.lock(), _ -> new HashMap<>())
+                    .computeIfAbsent(site, _ -> new long[2]);
+            sum[0] += w.duration();
+            sum[1]++;
+        }
+        final Map<Wait.LockKey, List<WaitSite>> out = new HashMap<>(sums.size());
+        sums.forEach((lock, bySite) -> {
+            final List<WaitSite> sites = new ArrayList<>(bySite.size());
+            bySite.forEach((site, sum) -> sites.add(new WaitSite(site, sum[0], (int) sum[1])));
+            // Ties by name, so the same recording lists the same sites on every run.
+            sites.sort(Comparator.comparingLong(WaitSite::totalNanos).reversed().thenComparing(WaitSite::site));
+            out.put(lock, List.copyOf(sites));
+        });
+        return out;
     }
 
     /**

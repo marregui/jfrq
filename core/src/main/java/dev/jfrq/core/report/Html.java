@@ -4,6 +4,7 @@
 package dev.jfrq.core.report;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -13,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.LongFunction;
 import java.util.regex.Pattern;
 
 import dev.jfrq.core.alloc.AllocationDiff;
@@ -20,6 +22,8 @@ import dev.jfrq.core.alloc.AllocationReport;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.hot.HotReport;
+import dev.jfrq.core.io.IoReport;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.locks.Wait;
@@ -33,6 +37,7 @@ import dev.jfrq.core.stalls.Perch;
 import dev.jfrq.core.stalls.Stall;
 import dev.jfrq.core.stalls.StallReport;
 import dev.jfrq.core.stalls.Timeline.Pause;
+import dev.jfrq.core.timeline.TimelineReport;
 import dev.jfrq.core.util.Bytes;
 import dev.jfrq.core.util.ClassNames;
 import dev.jfrq.core.util.Count;
@@ -49,6 +54,8 @@ public final class Html {
     private static final int TIMELINE_WIDTH = 1000;
     private static final int ROW_HEIGHT = 22;
     private static final int LABEL_WIDTH = 220;
+    /** Height of a timeline bar chart's plot; the tallest bucket fills it. */
+    private static final int BAR_HEIGHT = 60;
     /**
      * Boxes drawn per timeline row. A recording with a 1 ms threshold can hold hundreds of
      * thousands of waits; the longest ones are the ones a reader can see anyway, and the
@@ -81,6 +88,7 @@ public final class Html {
         if (headline != null) {
             p.kv("Unseen", report.unseen().isEmpty() ? headline : headline + " (why: the last section)");
         }
+        outsideKv(p, report.outside(), "stall");
         p.warnings(report.warnings());
         p.kv("Evidence", "event: exact to the event's timestamps; samples: as good as the sampling density; "
                 + "silence: an absence of samples explained by what covered it");
@@ -94,7 +102,8 @@ public final class Html {
         p.h2("Threads, most stalled first");
         final List<StallReport.ThreadSummary> stalled = report.stalledThreads();
         final List<StallReport.ThreadSummary> shown = stalled.size() > top ? stalled.subList(0, top) : stalled;
-        final String rest = StallReport.notListed(stalled.size() - shown.size(), report.threads().size() - stalled.size());
+        final String rest = StallReport.notListed(stalled.size() - shown.size(),
+                report.threads().size() - stalled.size());
         if (!rest.isEmpty()) {
             p.kv("Not listed", rest);
         }
@@ -102,7 +111,8 @@ public final class Html {
                 "Worst");
         for (final StallReport.ThreadSummary t : shown) {
             p.row(t.thread().name(), t.samples(), Durations.formatOrDash(t.javaCadenceNanos()),
-                    Durations.formatOrDash(t.nativeCadenceNanos()), t.unseenBelow(report.info().span().duration()), t.stalls(),
+                    Durations.formatOrDash(t.nativeCadenceNanos()),
+                    t.unseenBelow(report.info().span().duration()), t.stalls(),
                     Durations.format(t.stalledNanos()), Durations.format(t.worstNanos()));
         }
         p.tableEnd();
@@ -116,6 +126,15 @@ public final class Html {
 
         p.h2("Timeline");
         p.raw(stallTimeline(report));
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        final int columns = Math.min(stalled.size(), Math.min(top, TIMELINE_ROWS));
+        final Function<ThreadRef, Series> timelines = report.timelines();
+        for (final StallReport.ThreadSummary t : stalled.subList(0, columns)) {
+            names.add(t.thread().name());
+            series.add(timelines.apply(t.thread()));
+        }
+        timelineTable(p, report.info(), "stalled time", names, series, Html::duration);
 
         final List<Stall> explained = report.explained();
         final List<Stall> listed = StallReport.top(explained, Math.max(top, MIN_LISTED));
@@ -132,9 +151,9 @@ public final class Html {
             p.h2(listedGaps.size() < gaps.size()
                     ? "Unexplained gaps, longest first (" + listedGaps.size() + " of " + gaps.size() + ")"
                     : "Unexplained gaps, longest first");
-            p.kv("No evidence", "no blocking event and too few samples to say what the thread was doing. This "
-                    + "recording holds " + report.info().eventCounts().getOrDefault("jdk.SocketWrite", 0L)
-                    + " jdk.SocketWrite events in " + Durations.format(report.info().duration())
+            p.kv("No evidence", "no blocking event and too few samples to say what the thread was doing. There are "
+                    + report.info().eventCounts().getOrDefault("jdk.SocketWrite", 0L) + " jdk.SocketWrite events "
+                    + RecordingSummary.scope(report.info()) + " (" + Durations.format(report.info().duration()) + ")"
                     + ": some HTTP stacks produce none, so a response being written is invisible here.");
             stallTable(p, report, listedGaps);
         }
@@ -156,7 +175,7 @@ public final class Html {
             p.h2("JVM-wide pauses ≥ gap");
             p.tableStart("At", "Duration", "Kind", "Detail");
             for (final Pause pause : report.pauses()) {
-                p.row(Durations.at(pause.interval().start(), report.info().startNanos()),
+                p.row(Durations.at(pause.interval().start(), report.info().originNanos()),
                         Durations.format(pause.duration()), pause.kind().label(), pause.detail());
             }
             p.tableEnd();
@@ -170,8 +189,9 @@ public final class Html {
         int n = 1;
         for (final Stall s : stalls) {
             final int row = n++;
-            p.row(row, s.thread().name(), Durations.at(s.start(), report.info().startNanos()),
-                    Durations.format(s.duration()), s.verdict(), s.detail(), s.evidence().name().toLowerCase(Locale.ROOT));
+            p.row(row, s.thread().name(), Durations.at(s.start(), report.info().originNanos()),
+                    Durations.format(s.duration()), s.verdict(), s.detail(),
+                    s.evidence().name().toLowerCase(Locale.ROOT));
             if (!s.meanwhile().isEmpty()) {
                 final StringBuilder seen = new StringBuilder(Meanwhile.LABEL).append(':');
                 for (final Meanwhile m : s.meanwhile()) {
@@ -220,10 +240,11 @@ public final class Html {
                     .append("\"></i>").append(v.name()).append("</span> ");
         }
         legend.append("</p>");
-        return timeline(span, labels, rows) + legend;
+        return timeline(span, report.info().originNanos(), labels, rows) + legend;
     }
 
-    public static String locks(final ContentionReport report, final int top, final boolean bySite) {
+    /** {@code sites} is how many of the places a lock was waited for from are listed under it. */
+    public static String locks(final ContentionReport report, final int top, final int sites, final boolean bySite) {
         final Page p = new Page("jfrq locks", report.info());
         final String none = report.noContention();
         if (none != null) {
@@ -237,9 +258,10 @@ public final class Html {
         p.kv("Total blocked time", Durations.format(report.totalNanos()) + " across " + report.waits().size()
                 + (report.waits().size() == 1 ? " wait" : " waits"));
         if (report.clippedCount() > 0) {
-            p.kv("Clipped to the window", report.clippedCount() + (report.clippedCount() == 1 ? " wait" : " waits")
-                    + " began before the recording or outlived it, and count only for the part inside it");
+            p.kv("Clipped", report.clippedCount() + (report.clippedCount() == 1 ? " wait " : " waits ")
+                    + report.info().clippedWhat() + "; " + report.info().clippedRule());
         }
+        outsideKv(p, report.outside(), "wait");
         if (!report.moved().isEmpty()) {
             p.kv("Moved by the collector", Durations.format(report.movedNanos()) + " of it on locks the collector "
                     + "probably moved from under " + report.moved().size()
@@ -266,6 +288,7 @@ public final class Html {
             for (final ContentionReport.LockStats l : report.locks(top)) {
                 p.row(l.lock().pretty(), l.lock().kind().label(), Durations.format(l.totalNanos()), l.count(),
                         Durations.format(l.maxNanos()), names(l.waiters()), names(l.owners()));
+                p.noteRow(7, ContentionReport.sitesLine(report.waitSites(l.lock()), sites));
                 if (l.longest() != null && !l.longest().stack().isEmpty()) {
                     p.stackRow(7, l.longest().stack());
                 }
@@ -300,6 +323,7 @@ public final class Html {
 
         p.h2("Timeline");
         p.raw(lockTimeline(report, top));
+        lockBuckets(p, report, top, bySite);
 
         final List<ContentionReport.Convoy> convoys = report.convoys(5, top);
         if (!convoys.isEmpty()) {
@@ -317,7 +341,7 @@ public final class Html {
                         chain.append(' ').append(w.heldBy());
                     }
                 }
-                p.row(Durations.at(c.head().start(), report.info().startNanos()), chain.toString());
+                p.row(Durations.at(c.head().start(), report.info().originNanos()), chain.toString());
             }
             p.tableEnd();
         }
@@ -325,7 +349,7 @@ public final class Html {
         p.h2("Longest waits");
         p.tableStart("At", "Duration", "Waiter", "Lock", "Held by");
         for (final Wait w : report.longest(top)) {
-            p.row(Durations.at(w.start(), report.info().startNanos()), Durations.format(w.duration()),
+            p.row(Durations.at(w.start(), report.info().originNanos()), Durations.format(w.duration()),
                     w.waiter().name(), w.lock().pretty(), w.heldBy());
             if (!w.stack().isEmpty()) {
                 p.stackRow(5, w.stack());
@@ -361,6 +385,12 @@ public final class Html {
         p.tableEnd();
     }
 
+    /** The contended wait of the first ranked locks, or of the first sites under {@code --by-site}, per bucket. */
+    private static void lockBuckets(final Page p, final ContentionReport report, final int top, final boolean bySite) {
+        final ContentionReport.Lanes lanes = report.lanes(Math.min(top, TIMELINE_ROWS), bySite);
+        timelineTable(p, report.info(), "contended wait", lanes.names(), lanes.series(), Html::duration);
+    }
+
     private static String lockTimeline(final ContentionReport report, final int top) {
         final Interval span = report.info().span();
         final List<String> labels = new ArrayList<>();
@@ -381,22 +411,21 @@ public final class Html {
             rows.add(longest(boxes));
         }
         final StringBuilder legend = new StringBuilder("<p class=\"legend\">");
-        threadColours.forEach((name, colour) -> legend.append("<span class=\"key\"><i style=\"background:").append(colour)
-                .append("\"></i>").append(escape(name)).append("</span> "));
+        threadColours.forEach((name, colour) -> legend.append("<span class=\"key\"><i style=\"background:")
+                .append(colour).append("\"></i>").append(escape(name)).append("</span> "));
         legend.append("</p>");
-        return timeline(span, labels, rows) + legend;
+        return timeline(span, report.info().originNanos(), labels, rows) + legend;
     }
 
     /** {@code jfrq hot}: the same tables as the text, cut to the same limits; {@code sites} per family. */
     public static String hot(final HotReport r, final int top, final int sites) {
         final Page p = new Page("jfrq hot", r.info());
-        p.kv("Sampling", RecordingSummary.settings(r.info(), "jdk.ExecutionSample"));
+        p.kv("Sampling", RecordingSummary.settings(r.info(), r.event()));
         if (r.samples() == 0) {
-            p.para("No execution samples. Record with the 'profile' or 'default' settings, or enable "
-                    + "jdk.ExecutionSample.");
+            p.para(r.noSamples());
             return p.finish();
         }
-        p.kv("Samples", r.samples() + " of threads running Java code, in " + r.groups().size()
+        p.kv("Samples", r.samples() + " " + r.samplesAre() + ", in " + r.groups().size()
                 + (r.groups().size() == 1 ? " family" : " families"));
         p.kv("Sites", Listing.sites(r.siteKey()));
         p.h2("By thread family");
@@ -418,37 +447,144 @@ public final class Html {
             p.row("(" + Listing.more(r.groups().size() - top, "families", "--top") + ")", "", "", "", "", "", "");
         }
         p.tableEnd();
+        for (final HotReport.Group g : Json.top(r.groups(), top)) {
+            if (!g.alsoMatches().isEmpty()) {
+                p.para(RecordingSummary.alsoMatchesNote(g.name(), g.alsoMatches()));
+            }
+        }
         p.h2("Leaf methods");
         p.tableStart("Samples", "Share", "Method");
         for (final Count c : Json.top(r.leaves(), top)) {
             p.row(c.count(), pct(r.share(c.count())), c.name());
         }
         p.tableEnd();
-        p.h2("Timeline (samples per " + Durations.format(r.bucketNanos()) + ", UTC)");
-        final List<HotReport.Group> heads = Json.top(r.groups(), HotReport.TIMELINE_GROUPS);
-        final List<String> headers = new ArrayList<>(List.of("From", "All"));
-        for (final HotReport.Group g : heads) {
-            headers.add(g.name());
+        final List<String> names = new ArrayList<>(List.of("All"));
+        final List<Series> series = new ArrayList<>(List.of(r.timeline()));
+        for (final HotReport.Group g : Json.top(r.groups(), HotReport.TIMELINE_GROUPS)) {
+            names.add(g.name());
+            series.add(g.timeline());
         }
-        p.tableStart(headers.toArray(String[]::new));
-        for (int b = 0; b < r.buckets(); b++) {
-            final List<Object> cells = new ArrayList<>(headers.size());
-            cells.add(Durations.clock(r.bucketStartNanos(b)));
-            cells.add(r.bucketTotal(b));
-            for (final HotReport.Group g : heads) {
-                cells.add(g.timeline().get(b));
-            }
-            p.row(cells.toArray());
-        }
-        p.tableEnd();
+        timelineTable(p, r.info(), "samples", names, series, n -> n);
         return p.finish();
     }
 
-    public static String procs(final ProcessReport r, final int top) {
+    /**
+     * {@code jfrq timeline}: the text's table, then one bar chart per quantity on the same axis. A
+     * bucket whose quantity was not recorded has no bar and says {@code off} in the table.
+     */
+    public static String timeline(final TimelineReport r) {
+        final RecordingInfo info = r.info();
+        final Page p = new Page("jfrq timeline", info);
+        p.kv("Sampling", RecordingSummary.settings(info, "jdk.ExecutionSample"));
+        p.kv("Allocation", RecordingSummary.settings(info, "jdk.ObjectAllocationSample",
+                "jdk.ObjectAllocationInNewTLAB"));
+        p.kv("Locks", RecordingSummary.settings(info, "jdk.JavaMonitorEnter", "jdk.ThreadPark"));
+        p.kv("GC pause", "JVM-wide: a collection stops every thread, so --thread does not select it");
+        p.h2("Timeline (per " + Durations.format(r.bucketNanos()) + " from the window's start, UTC)");
+        p.tableStart("From", "CPU samples", "GC pause", "Allocation", "Lock wait");
+        for (int b = 0; b < r.buckets().size(); b++) {
+            final TimelineReport.Bucket bucket = r.buckets().get(b);
+            final String from = Durations.at(bucket.startNanos(), info.originNanos());
+            p.row(RecordingSummary.timelineCells(b == r.buckets().size() - 1 && r.lastPartial()
+                    ? from + " (partial)" : from, bucket.row()));
+        }
+        p.row(RecordingSummary.timelineCells("Total", r.totals()));
+        p.tableEnd();
+        p.para(RecordingSummary.TIMELINE_LEGEND + ".");
+        for (final String note : r.notes()) {
+            p.para(note + ".");
+        }
+        bars(p, r, "CPU samples", TimelineReport.Row::cpuSamples, Long::toString, 0);
+        bars(p, r, "GC pause", TimelineReport.Row::gcPauseNanos, Durations::format, 1);
+        bars(p, r, "Allocation", TimelineReport.Row::allocationBytes, Bytes::format, 2);
+        bars(p, r, "Lock wait", TimelineReport.Row::lockWaitNanos, Durations::format, 3);
+        return p.finish();
+    }
+
+    /** One quantity's bars, each as wide as its bucket and as tall as its share of the largest. */
+    private static void bars(final Page p, final TimelineReport r, final String quantity,
+                             final Function<TimelineReport.Row, TimelineReport.Cell> pick,
+                             final LongFunction<String> format, final int colour) {
+        p.h2(quantity);
+        final List<TimelineReport.Bucket> buckets = r.buckets();
+        if (buckets.isEmpty()) {
+            return;
+        }
+        final long from = buckets.getFirst().startNanos();
+        final long to = buckets.getLast().startNanos() + buckets.getLast().durationNanos();
+        final double scale = to <= from ? 0 : (double) TIMELINE_WIDTH / (to - from);
+        long max = 0;
+        for (final TimelineReport.Bucket b : buckets) {
+            max = Math.max(max, pick.apply(b.row()).value());
+        }
+        final StringBuilder svg = new StringBuilder();
+        svg.append("<svg class=\"timeline\" viewBox=\"0 0 ").append(LABEL_WIDTH + TIMELINE_WIDTH + 10).append(' ')
+                .append(BAR_HEIGHT + 20).append("\" xmlns=\"http://www.w3.org/2000/svg\">\n");
+        svg.append("<text x=\"0\" y=\"15\" class=\"lbl\">").append(escape(quantity)).append("</text>\n");
+        svg.append("<rect x=\"").append(LABEL_WIDTH).append("\" y=\"0\" width=\"").append(TIMELINE_WIDTH)
+                .append("\" height=\"").append(BAR_HEIGHT).append("\" class=\"track\"/>\n");
+        for (final TimelineReport.Bucket b : buckets) {
+            final TimelineReport.Cell cell = pick.apply(b.row());
+            if (cell.isOff() || max == 0) {
+                continue;
+            }
+            final double height = (double) BAR_HEIGHT * cell.value() / max;
+            svg.append("<rect x=\"").append(fmt(LABEL_WIDTH + (b.startNanos() - from) * scale))
+                    .append("\" y=\"").append(fmt(BAR_HEIGHT - height)).append("\" width=\"")
+                    .append(fmt(Math.max(1.5, b.durationNanos() * scale))).append("\" height=\"").append(fmt(height))
+                    .append("\" fill=\"").append(PALETTE[colour]).append(cell.isPartial() ? "\" opacity=\"0.5" : "")
+                    .append("\"><title>").append(escape(Durations.at(b.startNanos(), r.info().originNanos())))
+                    .append(": ").append(escape(RecordingSummary.timelineCell(cell, format)))
+                    .append("</title></rect>\n");
+        }
+        for (int t = 0; t <= 10; t++) {
+            final double x = LABEL_WIDTH + t * (TIMELINE_WIDTH / 10.0);
+            final long nanos = from - r.info().originNanos() + (long) ((to - from) * (t / 10.0));
+            svg.append("<text x=\"").append(fmt(x)).append("\" y=\"").append(BAR_HEIGHT + 12)
+                    .append("\" class=\"axis\">").append(Durations.offset(nanos)).append("</text>\n");
+        }
+        svg.append("</svg>\n");
+        p.raw(svg.toString());
+    }
+
+    /**
+     * A timeline table: one row per bucket, the bucket's start as an offset from the file's start
+     * and the time of day, then one column per series, each value through {@code cell}. The series
+     * share one cut; the last row says when the window's end cuts it short. Nothing without a series.
+     */
+    private static void timelineTable(final Page p, final RecordingInfo info, final String quantity,
+                                      final List<String> names, final List<Series> series,
+                                      final LongFunction<Object> cell) {
+        if (series.isEmpty()) {
+            return;
+        }
+        final Series cut = series.getFirst();
+        p.h2("Timeline (" + quantity + " per " + Durations.format(cut.bucketNanos())
+                + " from the window's start, UTC)");
+        final List<String> headers = new ArrayList<>(List.of("From"));
+        headers.addAll(names);
+        p.tableStart(headers.toArray(String[]::new));
+        for (final Object[] cells : Series.rows(series, info.originNanos(), cell)) {
+            p.row(cells);
+        }
+        p.tableEnd();
+    }
+
+    /** Ranked rows given a column of their own in a waits, locks, stalls or io timeline, as hot's families. */
+    private static final int TIMELINE_ROWS = HotReport.TIMELINE_GROUPS;
+
+    /** The cell of a timeline of nanoseconds. */
+    private static Object duration(final long nanos) {
+        return Durations.format(nanos);
+    }
+
+    /** {@code jfrq procs}: the same tables as the text, cut to the same limits; {@code sites} per command. */
+    public static String procs(final ProcessReport r, final int top, final int sites) {
         final Page p = new Page("jfrq procs", r.info());
         if (r.starts() == 0) {
             p.para("No process starts. jdk.ProcessStart is on in the 'default' and 'profile' settings; a recording "
-                    + "made with either started no process in its span.");
+                    + "made with either started no process in its span (with --thread, none by the threads it "
+                    + "matches).");
             return p.finish();
         }
         p.kv("Processes", r.starts() + " started, " + r.perMinuteText(r.starts())
@@ -458,8 +594,7 @@ public final class Html {
         p.tableStart("Starts", "Per min", "Command", "Threads", "Sites", "Example");
         for (final ProcessReport.Command c : Json.top(r.commands(), top)) {
             p.row(c.starts(), r.perMinuteText(c.starts()), c.command(),
-                    Listing.listed(c.threads(), ProcessReport.SHOWN), Listing.listed(c.sites(), ProcessReport.SHOWN),
-                    c.example());
+                    Listing.listed(c.threads(), ProcessReport.SHOWN), Listing.listed(c.sites(), sites), c.example());
         }
         if (r.commands().size() > top) {
             p.row("", "", "(" + Listing.more(r.commands().size() - top, "commands", "--top") + ")", "", "", "");
@@ -475,6 +610,11 @@ public final class Html {
             p.row("", "", "(" + Listing.more(r.families().size() - top, "families", "--top") + ")", "", "");
         }
         p.tableEnd();
+        for (final ProcessReport.Family f : Json.top(r.families(), top)) {
+            if (!f.alsoMatches().isEmpty()) {
+                p.para(RecordingSummary.alsoMatchesNote(f.name(), f.alsoMatches()));
+            }
+        }
         return p.finish();
     }
 
@@ -484,13 +624,14 @@ public final class Html {
         settingsKv(p, r.info(), "Thresholds", "jdk.JavaMonitorWait", "jdk.ThreadPark");
         if (r.waits() == 0) {
             p.para("No waits match. jdk.JavaMonitorWait and jdk.ThreadPark are on in the 'default' and 'profile' "
-                    + "settings, for waits above the thresholds; check --thread and --monitor against 'jfrq info'.");
+                    + "settings, for waits above the thresholds; check --thread and --class against 'jfrq info'.");
             return p.finish();
         }
         p.kv("Waited", r.summary());
         if (r.clipped() > 0) {
             p.kv("Note", r.clippedNote());
         }
+        outsideKv(p, r.outside(), "wait");
         p.kv("Sites", Listing.sites(r.siteKey()));
         p.h2("By class waited on");
         p.tableStart("Event", "Class", "Total", "Waits", "Max", "Site", "Site total", "Site waits", "Below");
@@ -516,10 +657,100 @@ public final class Html {
                     "");
         }
         p.tableEnd();
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        for (final WaitReport.Monitor m : Json.top(r.classes(), Math.min(top, TIMELINE_ROWS))) {
+            names.add(ClassNames.pretty(m.className()));
+            series.add(m.timeline());
+        }
+        timelineTable(p, r.info(), "wait time", names, series, Html::duration);
         return p.finish();
     }
 
-    public static String alloc(final AllocationReport report, final int top, final boolean sites, final SiteKey key) {
+    /**
+     * {@code jfrq io}: the same tables as the text, cut to the same limits, each target whole;
+     * {@code top} targets per kind, {@code sites} per target.
+     */
+    public static String io(final IoReport r, final int top, final int sites) {
+        final Page p = new Page("jfrq io", r.info());
+        final String[] types = IoReport.TYPES.toArray(String[]::new);
+        settingsKv(p, r.info(), "Thresholds", types);
+        final String throttles = r.info().hasSettings() ? RecordingSummary.throttles(r.info(), types) : "";
+        if (!throttles.isEmpty()) {
+            p.kv("Throttled", throttles);
+        }
+        if (r.operations() == 0) {
+            p.para(r.noOperations());
+            return p.finish();
+        }
+        p.kv("Recorded", r.totalsLine());
+        p.kv("Note", r.recordedNote() + (r.sampledNote().isEmpty() ? "" : ". " + r.sampledNote())
+                + (r.clipped() > 0 ? ". " + r.clippedNote() : "")
+                + (r.outside().isEmpty() ? "" : ". " + r.outside().note("operation")));
+        p.kv("Sites", "a site is " + r.siteKey());
+        p.h2("By target");
+        p.tableStart("Kind", "Target", "Total", "Ops", "Bytes", "Longest", "Threads", "Site", "Site total",
+                "Site ops", "Site bytes");
+        for (final IoReport.Kind kind : IoReport.Kind.values()) {
+            final List<IoReport.Target> targets = r.targets(kind);
+            for (final IoReport.Target t : Json.top(targets, top)) {
+                boolean first = true;
+                for (final IoReport.Site site : Json.top(t.sites(), sites)) {
+                    p.row(first ? kind.label() : "", first ? t.target() : "",
+                            first ? Durations.format(t.totalNanos()) : "", first ? t.operations() : "",
+                            first ? Bytes.format(t.bytes()) : "", first ? Durations.format(t.maxNanos()) : "",
+                            first ? Listing.listed(t.threads(), IoReport.SHOWN) : "", site.frame(),
+                            Durations.format(site.totalNanos()), site.operations(), Bytes.format(site.bytes()));
+                    first = false;
+                }
+                if (t.sites().size() > sites) {
+                    p.row("", "", "", "", "", "", "",
+                            "(" + Listing.more(t.sites().size() - sites, "sites", "--sites") + ")",
+                            Durations.format(Listing.rest(t.sites(), sites, IoReport.Site::totalNanos)),
+                            Listing.rest(t.sites(), sites, IoReport.Site::operations),
+                            Bytes.format(Listing.rest(t.sites(), sites, IoReport.Site::bytes)));
+                }
+            }
+            if (targets.size() > top) {
+                p.row(kind.label(), "(" + Listing.more(targets.size() - top, "targets", "--top") + ")", "", "", "",
+                        "", "", "", "", "", "");
+            }
+        }
+        p.tableEnd();
+        p.h2("By thread family");
+        p.tableStart("Total", "Ops", "Bytes", "Family", "Threads");
+        for (final IoReport.Family f : Json.top(r.families(), top)) {
+            p.row(Durations.format(f.totalNanos()), f.operations(), Bytes.format(f.bytes()), f.name(), f.threads());
+        }
+        if (r.families().size() > top) {
+            p.row("", "", "", "(" + Listing.more(r.families().size() - top, "families", "--top") + ")", "");
+        }
+        p.tableEnd();
+        for (final IoReport.Family f : Json.top(r.families(), top)) {
+            if (!f.alsoMatches().isEmpty()) {
+                p.para(RecordingSummary.alsoMatchesNote(f.name(), f.alsoMatches()));
+            }
+        }
+        p.h2("By site");
+        p.tableStart("Total", "Ops", "Bytes", "Site");
+        for (final IoReport.Site s : Json.top(r.sites(), top)) {
+            p.row(Durations.format(s.totalNanos()), s.operations(), Bytes.format(s.bytes()), s.frame());
+        }
+        if (r.sites().size() > top) {
+            p.row("", "", "", "(" + Listing.more(r.sites().size() - top, "sites", "--top") + ")");
+        }
+        p.tableEnd();
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        for (final IoReport.Target t : r.busiest(Math.min(top, TIMELINE_ROWS))) {
+            names.add(t.kind().label() + " " + t.target());
+            series.add(t.timeline());
+        }
+        timelineTable(p, r.info(), "I/O time", names, series, Html::duration);
+        return p.finish();
+    }
+
+    public static String alloc(final AllocationReport report, final int top, final int sites, final SiteKey key) {
         final Page p = new Page("jfrq alloc", report.info());
         p.warnings(report.warnings());
         p.kv("Source", report.source());
@@ -535,10 +766,14 @@ public final class Html {
                     + (report.totalBytes() > 0
                     ? String.format(Locale.ROOT, ", %.1f%% of the estimate above", report.countedCoverage() * 100)
                     : ""));
+        } else if (report.classFiltered()) {
+            p.kv("JVM counters", AllocationReport.NOT_BY_CLASS);
+        } else if (report.isCounterOutsideWindow()) {
+            p.kv("JVM counters", AllocationReport.NO_COUNTER_IN_WINDOW);
         }
         if (report.samples() == 0) {
             if (report.events() == 0) {
-                p.para("No allocation events. Record with the 'profile' settings, or enable jdk.ObjectAllocationSample.");
+                p.para(report.noEvents());
             } else {
                 p.para("Every thread was sampled once, and a thread's first sample carries its history from before "
                         + "the recording, so none is in the estimate (docs/design/alloc.md). Record for longer, "
@@ -584,46 +819,63 @@ public final class Html {
         }
         p.tableEnd();
 
-        if (!sites) {
-            return p.finish();
-        }
         p.h2("By site: " + key.description());
         final StringBuilder packages = new StringBuilder();
         for (final AllocationReport.Row<String> root : report.packageRoots(PACKAGES_SHOWN)) {
             packages.append(packages.isEmpty() ? "" : ", ").append(root.key()).append(' ').append(pct(root.share()));
         }
         if (!packages.isEmpty()) {
-            p.kv("Packages", packages + (key == SiteKey.culpritMethod()
+            p.kv("Packages", packages + (!key.fromApp()
                     ? " — --app PREFIX ranks by the innermost frame in one of them instead" : ""));
         }
         p.tableStart("Site", "Bytes", "Rate", "Share", "Samples");
-        for (final AllocationReport.SiteRow r : report.sites(key, top)) {
+        final List<AllocationReport.SiteRow> siteRows = report.sites(key, Integer.MAX_VALUE);
+        for (final AllocationReport.SiteRow r : siteRows.subList(0, Math.min(sites, siteRows.size()))) {
             p.row(r.label() + (r.stacks() > 1 ? " (" + r.stacks() + " stacks, the biggest below)" : ""),
                     Bytes.format(r.bytes()), Bytes.rate(report.rate(r.bytes())), pct(r.share()),
                     AllocationReport.Support.withVirtual(r.samples(), r.bytes(), r.virtualBytes()));
             p.stackRow(5, r.stack());
         }
+        if (siteRows.size() > sites) {
+            p.row("(" + Listing.more(siteRows.size() - sites, "sites", "--sites") + ")", "", "", "", "");
+        }
         p.tableEnd();
         return p.finish();
     }
 
-    public static String health(final HealthReport r, final int top) {
+    /**
+     * {@code health}: {@code top} rows per table, and {@code sites} humongous sites and creating
+     * paths per class, the rest summed on one row.
+     */
+    public static String health(final HealthReport r, final int top, final int sites) {
         final Page p = new Page("jfrq health", r.info());
         p.warnings(r.warnings());
         p.h2("Findings (from the JVM's own events, the most serious first)");
+        boolean humongousListed = false;
         if (r.findings().isEmpty()) {
             p.kv("None", HealthReport.NO_FINDINGS);
         } else {
             p.tableStart("Finding", "Count", "What it means");
             for (final HealthReport.Finding f : r.findings()) {
                 p.row(f.kind().name(), f.count(), f.text());
+                if (f.kind() == HealthReport.Finding.Kind.HUMONGOUS_ALLOCATION) {
+                    p.row("Humongous sites", "", r.humongous().basis());
+                    humongousRows(p, r, sites);
+                    humongousListed = true;
+                }
             }
+            p.tableEnd();
+        }
+        if (!humongousListed) {
+            p.h2("Humongous allocations (" + r.humongous().basis() + ")");
+            p.tableStart("Site", "Allocations", "Bytes");
+            humongousRows(p, r, sites);
             p.tableEnd();
         }
         final HealthReport.Gc gc = r.gc();
         p.h2("GC");
         if (gc.count() == 0) {
-            p.kv("Collections", "no jdk.GarbageCollection events in the recording");
+            p.kv("Collections", "no jdk.GarbageCollection events " + RecordingSummary.scope(r.info()));
         } else {
             p.kv("Collections", gc.count() + " (" + HealthReport.counts(gc.collections()) + "); " + gc.oldCycles()
                     + " old-generation cycles");
@@ -631,7 +883,8 @@ public final class Html {
                     + String.format(Locale.ROOT, ", %.2f%% of the time", 100.0 * gc.pauseNanos()
                     / Math.max(1, r.info().span().duration()))
                     + (gc.gcTimeRatio() == Nulls.INT_NULL ? "" : String.format(Locale.ROOT,
-                    " (the JVM's goal: at most %.1f%%, GCTimeRatio %d)", 100.0 / (1 + gc.gcTimeRatio()), gc.gcTimeRatio())));
+                    " (the JVM's goal: at most %.1f%%, GCTimeRatio %d)", 100.0 / (1 + gc.gcTimeRatio()),
+                    gc.gcTimeRatio())));
             p.kv("Longest", Durations.format(gc.longestPauseNanos()) + (gc.pauseTargetNanos() == Nulls.LONG_NULL
                     ? " (no pause target set)" : " (target " + Durations.format(gc.pauseTargetNanos()) + ")"));
             if (gc.maxHeapBytes() != Nulls.LONG_NULL) {
@@ -639,9 +892,14 @@ public final class Html {
             }
             p.kv("Causes", HealthReport.counts(gc.causes()) + gc.causesNote());
         }
+        final String afterGc = r.heapAfterGcLine();
+        if (!afterGc.isEmpty()) {
+            p.kv("Heap after GC", afterGc);
+        }
+        vmOperations(p, r, top);
         p.h2("Trends (floor: the lowest value in the first and in the last third of the window)");
         if (r.trends().isEmpty()) {
-            p.kv("None", HealthReport.NO_TRENDS);
+            p.kv("None", HealthReport.NO_TRENDS + " " + RecordingSummary.scope(r.info()));
         } else {
             p.tableStart("Series", "Start", "End", "Min", "Max", "Mean", "Floor, first third", "Floor, last third");
             for (final HealthReport.Series s : r.trends()) {
@@ -665,7 +923,8 @@ public final class Html {
         if (!r.nativeMemory().isEmpty()) {
             p.h2("Native memory (" + HealthReport.NATIVE_MEMORY_RULE + ")");
             p.tableStart("Category", "Start", "End", "Min", "Max", "Floor, first third", "Floor, last third");
-            for (final HealthReport.Series s : r.nativeMemory().subList(0, (int) Math.min(top + 1L, r.nativeMemory().size()))) {
+            for (final HealthReport.Series s
+                    : r.nativeMemory().subList(0, (int) Math.min(top + 1L, r.nativeMemory().size()))) {
                 p.row(s.name(), s.format(s.start()), s.format(s.end()), s.format(s.min()), s.format(s.max()),
                         s.format(s.floorFirst()), s.format(s.floorLast()));
             }
@@ -675,11 +934,11 @@ public final class Html {
         p.h2("Throwables created (counted in the constructor: a rethrow does not count again)");
         final double rate = t.rate();
         p.kv("Created", Double.isNaN(rate) ? "unknown: jdk.ExceptionStatistics was not recorded twice"
-                : String.format(Locale.ROOT, "%d in %s = %.1f/s, exactly", t.created(), Durations.format(t.createdNanos()),
-                rate));
+                : String.format(Locale.ROOT, "%d in %s = %.1f/s, exactly", t.created(),
+                Durations.format(t.createdNanos()), rate));
         p.kv("Events", t.samples() == 0 ? r.noThrows() : t.samples() + " jdk.JavaExceptionThrow"
                 + (t.throttle() == null ? ", every one"
-                : " (throttled at " + t.throttle()
+                : " (throttled at " + r.throttleInWords()
                 + ": every one below that rate, a sample above it; the shares below are of the events)"));
         if (!t.errors().isEmpty()) {
             p.kv("Errors", HealthReport.counts(t.errors()));
@@ -689,10 +948,10 @@ public final class Html {
             for (final HealthReport.ClassRow c : t.byClass().subList(0, Math.min(top, t.byClass().size()))) {
                 p.row(ClassNames.pretty(c.className()), c.samples(), pct(c.share()),
                         Double.isNaN(rate) ? "" : String.format(Locale.ROOT, "~%.1f", c.share() * rate),
-                        HealthReport.when(c, r.info().startNanos()), c.message() == null ? "" : c.message());
+                        HealthReport.when(c, r.info().originNanos()), c.message() == null ? "" : c.message());
             }
             p.tableEnd();
-            p.para("By site: " + HealthReport.SITE_RULE);
+            p.para("By site: " + t.siteRule());
             p.tableStart("Site", "Class", "Events", "Share");
             for (final HealthReport.SiteRow s : t.bySite().subList(0, Math.min(top, t.bySite().size()))) {
                 p.row(s.site(), ClassNames.pretty(s.className()), s.samples(), pct(s.share()));
@@ -700,7 +959,80 @@ public final class Html {
             }
             p.tableEnd();
         }
+        throwablePaths(p, r, top, sites);
         return p.finish();
+    }
+
+    /** Three-column rows of the humongous sites, or of the note that says why there are none. */
+    private static void humongousRows(final Page p, final HealthReport r, final int sites) {
+        final List<HealthReport.AllocationSite> all = r.humongous().sites();
+        if (all.isEmpty()) {
+            p.row("", "", r.humongousNote());
+            return;
+        }
+        for (final HealthReport.AllocationSite s : Json.top(all, sites)) {
+            p.row(s.site(), s.count(), Bytes.format(s.bytes()));
+            p.stackRow(3, s.stack());
+        }
+        if (all.size() > sites) {
+            p.row("(" + Listing.more(all.size() - sites, "sites", "--sites") + ")",
+                    Listing.rest(all, sites, HealthReport.AllocationSite::count),
+                    Bytes.format(Listing.rest(all, sites, HealthReport.AllocationSite::bytes)));
+        }
+    }
+
+    private static void vmOperations(final Page p, final HealthReport r, final int top) {
+        final HealthReport.VmOperations v = r.vmOperations();
+        final String threshold = r.vmOperationThreshold();
+        p.h2("VM operations (" + HealthReport.VM_OPERATION_EVENT + (threshold.isEmpty() ? "" : ", " + threshold)
+                + ", the most total time first)");
+        if (v.byOperation().isEmpty()) {
+            p.kv("None", HealthReport.NO_VM_OPERATIONS + " " + RecordingSummary.scope(r.info()));
+        } else {
+            p.tableStart("Operation", "Count", "Total", "Longest", "At a safepoint");
+            for (final HealthReport.VmOperation o : Json.top(v.byOperation(), top)) {
+                p.row(o.operation(), o.count(), Durations.format(o.totalNanos()), Durations.format(o.longestNanos()),
+                        o.safepoint());
+            }
+            if (v.byOperation().size() > top) {
+                p.row("(" + Listing.more(v.byOperation().size() - top, "operations", "--top") + ")",
+                        Listing.rest(v.byOperation(), top, HealthReport.VmOperation::count),
+                        Durations.format(Listing.rest(v.byOperation(), top, HealthReport.VmOperation::totalNanos)),
+                        "", "");
+            }
+            p.tableEnd();
+        }
+        p.para(HealthReport.NO_HANDSHAKE + ".");
+    }
+
+    /** The creating paths of the classes {@code --throwable} names; nothing without it. */
+    private static void throwablePaths(final Page p, final HealthReport r, final int top, final int sites) {
+        final HealthReport.ThrowablePaths paths = r.throwablePaths();
+        if (paths == null) {
+            return;
+        }
+        p.h2("Creating paths of " + paths.glob() + " (below the construction, as by site)");
+        if (paths.classes().isEmpty()) {
+            p.kv("None", "no jdk.JavaExceptionThrow event of a class " + paths.glob() + " matches");
+            return;
+        }
+        p.tableStart("Class / path", "Events");
+        for (final HealthReport.ClassPaths c : Json.top(paths.classes(), top)) {
+            p.row(ClassNames.pretty(c.className()), c.count());
+            for (final HealthReport.PathRow row : Json.top(c.paths(), sites)) {
+                p.row(row.site(), row.count());
+                p.stackRow(2, row.stack());
+            }
+            if (c.paths().size() > sites) {
+                p.row("(" + Listing.more(c.paths().size() - sites, "paths", "--sites") + ")",
+                        Listing.rest(c.paths(), sites, HealthReport.PathRow::count));
+            }
+        }
+        if (paths.classes().size() > top) {
+            p.row("(" + Listing.more(paths.classes().size() - top, "classes", "--top") + ")",
+                    Listing.rest(paths.classes(), top, HealthReport.ClassPaths::count));
+        }
+        p.tableEnd();
     }
 
     /** {@code health} over several recordings: one row each, then each one's findings. */
@@ -721,6 +1053,9 @@ public final class Html {
             final HealthReport r = reports.get(i);
             p.h2(labels.get(i));
             p.kv("Recording", r.info().file().toString());
+            if (r.info().isWindowed()) {
+                p.kv("Window", RecordingSummary.window(r.info()));
+            }
             p.warnings(r.info().warnings());
             p.warnings(r.warnings());
             if (r.findings().isEmpty()) {
@@ -737,12 +1072,15 @@ public final class Html {
     }
 
     public static String info(final RecordingInfo info, final ThreadCensus.Result census) {
-        return info(info, census, null);
+        return info(info, census, null, Integer.MAX_VALUE);
     }
 
-    /** {@code info}, with how the threads {@code --thread} names were started when it was given ({@code starts}). */
+    /**
+     * {@code info}, its event types and thread families cut at {@code top}, with how the threads
+     * {@code --thread} names were started when it was given ({@code starts}).
+     */
     public static String info(final RecordingInfo info, final ThreadCensus.Result census,
-                              final RecordingSummary.Starts starts) {
+                              final RecordingSummary.Starts starts, final int top) {
         final Page p = new Page("jfrq info", info);
         final String lives = RecordingSummary.lives(census);
         p.kv("Threads", info.threads().size() + " seen in events" + (lives.isEmpty() ? "" : "; " + lives));
@@ -762,12 +1100,15 @@ public final class Html {
         p.tableStart("Event type", "Count", "Enabled", "Threshold", "Period", "Throttle");
         final List<Map.Entry<String, Long>> byCount = new ArrayList<>(info.eventCounts().entrySet());
         byCount.sort(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
-        for (final Map.Entry<String, Long> e : byCount) {
+        for (final Map.Entry<String, Long> e : byCount.subList(0, Math.min(top, byCount.size()))) {
             final String type = e.getKey();
-            p.row(type, e.getValue(), info.settings().containsKey(type) ? (info.isEnabled(type) ? "yes" : "no") : "",
-                    info.threshold(type).map(Durations::format).orElse(""),
-                    info.period(type).map(Durations::format).or(() -> info.setting(type, "period")).orElse(""),
-                    info.throttle(type).orElse(""));
+            p.row(type, e.getValue(), RecordingSummary.settingCell(info, type, "enabled"),
+                    RecordingSummary.settingCell(info, type, "threshold"),
+                    RecordingSummary.settingCell(info, type, "period"),
+                    RecordingSummary.settingCell(info, type, "throttle"));
+        }
+        if (byCount.size() > top) {
+            p.row("(" + Listing.more(byCount.size() - top, "event types", "--top") + ")", "", "", "", "", "");
         }
         p.tableEnd();
 
@@ -775,19 +1116,22 @@ public final class Html {
         if (!families.isEmpty()) {
             p.h2("Threads (the names --thread matches)");
             p.tableStart(RecordingSummary.familyHeaders(census, families).toArray(new String[0]));
-            for (final RecordingSummary.Family f : families) {
+            for (final RecordingSummary.Family f : families.subList(0, Math.min(top, families.size()))) {
                 p.row(RecordingSummary.familyCells(f, census, families));
             }
             p.tableEnd();
+            if (families.size() > top) {
+                p.para("(" + Listing.more(families.size() - top, "thread families", "--top") + ")");
+            }
             for (final String note : RecordingSummary.familyNotes(census, families)) {
                 p.para(note);
             }
         }
         if (starts != null) {
             p.h2("Starts of " + starts.glob());
-            p.kv("Starts", RecordingSummary.startsLine(starts, info.startNanos()));
+            p.kv("Starts", RecordingSummary.startsLine(starts, info));
             if (starts.starts() > 0) {
-                p.kv("Busiest", RecordingSummary.peaksLine(starts, info.startNanos()));
+                p.kv("Busiest", RecordingSummary.peaksLine(starts, info.originNanos()));
                 p.para("Created by: " + RecordingSummary.CREATOR_RULE);
                 p.tableStart("Site", "Starts", "Share", "Started from");
                 for (final RecordingSummary.Creator c : starts.creators()) {
@@ -811,19 +1155,34 @@ public final class Html {
         }
     }
 
-    public static String allocDiff(final AllocationDiff diff, final int top, final boolean sites, final SiteKey key) {
+    /** The note on what a whole read counted outside the span, {@code noun} naming one event; left out when none. */
+    private static void outsideKv(final Page p, final OutsideSpan outside, final String noun) {
+        if (!outside.isEmpty()) {
+            p.kv("Note", outside.note(noun));
+        }
+    }
+
+    /** {@code , window +1.000s ... } under {@code --from}/{@code --to}, else nothing. */
+    private static String window(final RecordingInfo info) {
+        return info.isWindowed() ? ", window " + RecordingSummary.window(info) : "";
+    }
+
+    public static String allocDiff(final AllocationDiff diff, final int top, final int sites, final SiteKey key) {
         final Page p = new Page("jfrq alloc diff", diff.current().info());
-        p.kv("Baseline", diff.baseline().info().file().toString() + " (" + Bytes.rate(diff.baseline().rate()) + ")");
+        p.kv("Baseline", diff.baseline().info().file().toString() + " (" + Bytes.rate(diff.baseline().rate()) + ")"
+                + window(diff.baseline().info()));
         final List<String> baselineWarnings = new ArrayList<>();
         for (final String w : diff.baseline().info().warnings()) {
             baselineWarnings.add("baseline: " + w);
         }
         p.warnings(baselineWarnings);
-        p.kv("Current", diff.current().info().file().toString() + " (" + Bytes.rate(diff.current().rate()) + ")");
+        p.kv("Current", diff.current().info().file().toString() + " (" + Bytes.rate(diff.current().rate()) + ")"
+                + window(diff.current().info()));
         p.warnings(diff.warnings());
         p.kv("Change", Bytes.signedRate(diff.total().delta()) + " (" + ratio(diff.total().ratio()) + ")");
         p.para("Rates are bytes/second so recordings of different length compare. The sample counts are the "
-                + "evidence behind each change: a few hundred percent on a handful of samples is noise, not a finding.");
+                + "evidence behind each change: a few hundred percent on a handful of samples "
+                + "is noise, not a finding.");
 
         final AllocationReport.Support before = diff.baseline().support();
         final AllocationReport.Support after = diff.current().support();
@@ -833,16 +1192,17 @@ public final class Html {
         p.h2("By class");
         deltaTable(p, "Class", diff.classes(top), ClassNames::pretty,
                 k -> before.samplesOfClass(k) + " -> " + after.samplesOfClass(k));
-        if (!sites) {
-            return p.finish();
-        }
         p.h2("By site: " + key.description());
         p.tableStart("Site", "Before", "After", "Change", "Samples");
-        for (final AllocationDiff.Delta<AllocationDiff.Site> d : diff.sites(key, top)) {
+        final List<AllocationDiff.Delta<AllocationDiff.Site>> deltas = diff.sites(key, Integer.MAX_VALUE);
+        for (final AllocationDiff.Delta<AllocationDiff.Site> d : deltas.subList(0, Math.min(sites, deltas.size()))) {
             p.row(d.key().label(), Bytes.rate(d.beforeRate()), Bytes.rate(d.afterRate()),
                     Bytes.signedRate(d.delta()) + " (" + ratio(d.ratio()) + ")",
                     d.key().beforeSamples() + " -> " + d.key().afterSamples());
             p.stackRow(5, d.key().stack());
+        }
+        if (deltas.size() > sites) {
+            p.row("(" + Listing.more(deltas.size() - sites, "sites", "--sites") + ")", "", "", "", "");
         }
         p.tableEnd();
         return p.finish();
@@ -860,7 +1220,7 @@ public final class Html {
     }
 
     /** {@code +25%}, {@code -96%}, {@code ×2349} beyond tenfold, {@code new} from nothing. */
-    static String ratio(final double r) {
+    public static String ratio(final double r) {
         if (Double.isInfinite(r)) {
             return "new";
         }
@@ -870,7 +1230,7 @@ public final class Html {
         return String.format(Locale.ROOT, "%+.0f%%", r * 100);
     }
 
-    static String pct(final double share) {
+    public static String pct(final double share) {
         return String.format(Locale.ROOT, "%.1f%%", share * 100);
     }
 
@@ -881,7 +1241,10 @@ public final class Html {
     private static void thresholds(final Page p, final RecordingInfo info) {
         final StringBuilder sb = new StringBuilder();
         for (final String t : List.of("jdk.JavaMonitorEnter", "jdk.ThreadPark")) {
-            info.threshold(t).ifPresent(d -> sb.append(t).append(' ').append(Durations.format(d)).append("; "));
+            final String threshold = RecordingSummary.settingCell(info, t, "threshold");
+            if (!threshold.isEmpty()) {
+                sb.append(t).append(' ').append(threshold).append("; ");
+            }
         }
         if (!sb.isEmpty()) {
             p.kv("Thresholds", sb.toString());
@@ -924,7 +1287,9 @@ public final class Html {
     private record Box(Interval interval, String colour, String title) {
     }
 
-    private static String timeline(final Interval span, final List<String> labels, final List<List<Box>> rows) {
+    /** The axis reads in offsets from {@code originNanos}, the recording's start, as every offset jfrq prints. */
+    private static String timeline(final Interval span, final long originNanos, final List<String> labels,
+            final List<List<Box>> rows) {
         final double scale = span.duration() <= 0 ? 0 : (double) TIMELINE_WIDTH / span.duration();
         final int height = rows.size() * ROW_HEIGHT + 20;
         final StringBuilder svg = new StringBuilder();
@@ -932,22 +1297,24 @@ public final class Html {
                 .append(height).append("\" xmlns=\"http://www.w3.org/2000/svg\">\n");
         for (int r = 0; r < rows.size(); r++) {
             final int y = r * ROW_HEIGHT;
-            svg.append("<text x=\"0\" y=\"").append(y + 15).append("\" class=\"lbl\">").append(escape(trunc(labels.get(r))))
-                    .append("</text>\n");
+            svg.append("<text x=\"0\" y=\"").append(y + 15).append("\" class=\"lbl\">")
+                    .append(escape(trunc(labels.get(r)))).append("</text>\n");
             svg.append("<rect x=\"").append(LABEL_WIDTH).append("\" y=\"").append(y + 3).append("\" width=\"")
-                    .append(TIMELINE_WIDTH).append("\" height=\"").append(ROW_HEIGHT - 6).append("\" class=\"track\"/>\n");
+                    .append(TIMELINE_WIDTH).append("\" height=\"").append(ROW_HEIGHT - 6)
+                    .append("\" class=\"track\"/>\n");
             for (final Box b : rows.get(r)) {
                 final double x = LABEL_WIDTH + (b.interval.start() - span.start()) * scale;
                 final double w = Math.max(1.5, b.interval.duration() * scale);
-                svg.append("<rect x=\"").append(fmt(x)).append("\" y=\"").append(y + 3).append("\" width=\"").append(fmt(w))
-                        .append("\" height=\"").append(ROW_HEIGHT - 6).append("\" fill=\"").append(b.colour)
+                svg.append("<rect x=\"").append(fmt(x)).append("\" y=\"").append(y + 3)
+                        .append("\" width=\"").append(fmt(w)).append("\" height=\"").append(ROW_HEIGHT - 6)
+                        .append("\" fill=\"").append(b.colour)
                         .append("\"><title>").append(escape(b.title)).append("</title></rect>\n");
             }
         }
         final int axisY = rows.size() * ROW_HEIGHT + 12;
         for (int t = 0; t <= 10; t++) {
             final double x = LABEL_WIDTH + t * (TIMELINE_WIDTH / 10.0);
-            final long nanos = (long) (span.duration() * (t / 10.0));
+            final long nanos = span.start() - originNanos + (long) (span.duration() * (t / 10.0));
             svg.append("<text x=\"").append(fmt(x)).append("\" y=\"").append(axisY).append("\" class=\"axis\">")
                     .append(Durations.offset(nanos)).append("</text>\n");
         }
@@ -995,7 +1362,11 @@ public final class Html {
         Page(final String title, final RecordingInfo info) {
             this(title, info.file().getFileName().toString());
             kv("Recording", info.file().toString());
-            kv("Span", Durations.format(info.duration()) + " from " + info.start());
+            kv("Span", Durations.format(info.fileSpan().duration()) + " from "
+                    + Instant.ofEpochSecond(0, info.originNanos()));
+            if (info.isWindowed()) {
+                kv("Window", RecordingSummary.window(info));
+            }
             warnings(info.warnings());
         }
 
@@ -1102,15 +1473,20 @@ public final class Html {
             dl:empty { display: none; }
             dt { font-weight: 600; } dd { margin: 0; }
             table { border-collapse: collapse; width: 100%; margin: 0.5em 0; }
-            th, td { text-align: left; padding: 0.3em 0.6em; border-bottom: 1px solid var(--cell); vertical-align: top; }
-            th { background: var(--head); } td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+            th, td { text-align: left; padding: 0.3em 0.6em; border-bottom: 1px solid var(--cell);
+                     vertical-align: top; }
+            th { background: var(--head); }
+            td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
             tr.stack td { padding: 0 0.6em 0.6em 2em; border-bottom: 1px solid var(--cell); }
             pre { margin: 0; font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
-            ul.warn { background: var(--warn-bg); border-left: 4px solid var(--warn-edge); padding: 0.6em 1em 0.6em 2em; }
+            ul.warn { background: var(--warn-bg); border-left: 4px solid var(--warn-edge);
+                      padding: 0.6em 1em 0.6em 2em; }
             svg.timeline { width: 100%; height: auto; font: 11px sans-serif; }
-            svg .track { fill: var(--track); } svg .lbl { fill: var(--fg); } svg .axis { fill: var(--faint); text-anchor: middle; }
+            svg .track { fill: var(--track); } svg .lbl { fill: var(--fg); }
+            svg .axis { fill: var(--faint); text-anchor: middle; }
             p.legend .key { white-space: nowrap; }
-            p.legend i { display: inline-block; width: 12px; height: 12px; margin: 0 4px 0 10px; vertical-align: middle; }
+            p.legend i { display: inline-block; width: 12px; height: 12px; margin: 0 4px 0 10px;
+                         vertical-align: middle; }
             p.foot { color: var(--faint); margin-top: 3em; }
             """;
 }

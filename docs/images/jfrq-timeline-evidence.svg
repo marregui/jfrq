@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="333" viewBox="0 0 860 333"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">How events land in timeline buckets</title>
+  <desc id="description">Buckets begin at the selected window start. A point on a boundary goes into the next bucket.
+    A wait contributes only its overlap to each bucket. The window ends inside the final bucket.</desc>
+  <defs>
+    <radialGradient id="ground" cx=".28" cy="0" r="1">
+      <stop stop-color="#1B1B1B"/>
+      <stop offset="1" stop-color="#121212"/>
+    </radialGradient>
+  </defs>
+  <rect width="860" height="333" rx="10" fill="url(#ground)"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · TIMELINE</text>
+  <text x="36" y="77" fill="#E8E8E8" font-size="32" font-weight="300">How events land in buckets</text>
+  <path d="M36 97H824 M36 290H824" stroke="#424850"/>
+  <g stroke="#424850" fill="#242424">
+    <rect x="36" y="135" width="314" height="105" rx="3"/>
+    <rect x="350" y="135" width="314" height="105" rx="3"/>
+    <rect x="664" y="135" width="160" height="105" rx="3" fill="#302919" stroke="#E7C55A"/>
+  </g>
+  <g fill="#AEB6C1" font-size="14">
+    <text x="36" y="122">Window start</text>
+    <text x="824" y="122" text-anchor="end">Window end</text>
+  </g>
+  <g fill="#E8E8E8" font-size="16">
+    <text x="52" y="160">First bucket</text>
+    <text x="366" y="160">Second bucket</text>
+    <text x="680" y="160">Short final bucket</text>
+    <text x="366" y="187">Sample counts here</text>
+  </g>
+  <circle cx="350" cy="181" r="5" fill="#E7C55A"/>
+  <path d="M259 216H345 M355 216H659 M669 216H824" stroke="#AEB6C1" stroke-width="6"/>
+  <text x="36" y="269" fill="#AEB6C1" font-size="15">A wait adds its overlap to each bucket. Any time beyond the window is excluded.</text>
+  <text x="36" y="314" fill="#AEB6C1" font-size="14">jfrq · docs/commands/timeline</text>
+</svg>

@@ -17,6 +17,7 @@ import dev.jfrq.core.coll.LongList;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.health.ThreadCpu;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.locks.Wait;
@@ -29,12 +30,15 @@ import dev.jfrq.core.report.Html;
 import dev.jfrq.core.report.Json;
 import dev.jfrq.core.report.JsonParser;
 import dev.jfrq.core.report.RecordingSummary;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.report.ThreadCensus;
 import dev.jfrq.core.stalls.IdleMatcher;
 import dev.jfrq.core.stalls.Stall;
 import dev.jfrq.core.stalls.StallReport;
 import dev.jfrq.core.stalls.Timeline.Pause;
 import dev.jfrq.core.stalls.Timeline.PauseKind;
+import dev.jfrq.core.util.Bytes;
+import dev.jfrq.core.util.Durations;
 import dev.jfrq.core.util.Glob;
 import dev.jfrq.core.waits.WaitReport;
 
@@ -85,9 +89,12 @@ class TextTest {
 
     @Test
     void locksSaysWhenAWaitWasCountedOnlyForThePartInsideTheWindow() {
-        final String text = Text.locks(new ContentionReport(window(), List.of(blocked(400, 1_900))), 15, false);
-        assertTrue(text.contains("Note       1 wait began before the recording or outlived it; "
-                + "only the part inside it is counted"), text);
+        final String text = Text.locks(new ContentionReport(window(), List.of(blocked(400, 1_900))), 15, 4, false);
+        // A whole read cuts a wait only at the start: the note says that much and no more.
+        assertTrue(text.contains("Note       1 wait began before the recording; "
+                + "the time before its start is not counted\n"), text);
+        final String html = Html.locks(new ContentionReport(window(), List.of(blocked(400, 1_900))), 15, 4, false);
+        assertTrue(html.contains("1 wait began before the recording; the time before its start is not counted"), html);
         // The whole wait is 1.5 s; 900 ms of it is inside the window, and that is what is reported.
         assertTrue(text.contains("Blocked    900 ms across 1 wait\n"), text);
         assertTrue(text.contains("90.0%"), text);
@@ -102,7 +109,7 @@ class TextTest {
         final Wait head = blocked(1_200, 1_500);
         final Wait link = new Wait(new Interval(1_250 * MS, 1_400 * MS), HOLDER, store,
                 new ThreadRef(3, "flusher"), Stack.EMPTY);
-        final String convoys = section(Text.locks(new ContentionReport(window(), List.of(head, link)), 15, false),
+        final String convoys = section(Text.locks(new ContentionReport(window(), List.of(head, link)), 15, 4, false),
                 "CONVOYS");
         assertTrue(convoys.contains("  +0.200s 00:00:01.200Z  logback-4 waited 300 ms for dev.app.Registry"), convoys);
         assertTrue(convoys.contains("-> housekeeper waited 150 ms for dev.app.Store"), convoys);
@@ -116,8 +123,9 @@ class TextTest {
                 "jdk.ObjectAllocationSample", 1570, 100, 100, Map.of("worker", 1000L),
                 Map.of("worker", 1070L, "short-lived", 500L), Map.of(), Map.of(), Map.of(), Map.of(),
                 AllocationReport.Support.NONE);
-        final String text = Text.alloc(r, 15, false, SiteKey.culpritMethod());
-        assertTrue(text.contains("on the 1 thread that has one; the estimate for those, over the same stretches, is 1.07 KB (+7%), 68.2% of the estimate above"), text);
+        final String text = Text.alloc(r, 15, 4, SiteKey.culpritMethod());
+        assertTrue(text.contains("on the 1 thread that has one; the estimate for those, over the same "
+                + "stretches, is 1.07 KB (+7%), 68.2% of the estimate above"), text);
     }
 
     @Test
@@ -127,10 +135,10 @@ class TextTest {
             many.add(new Wait(new Interval((1_000 + i) * MS, (1_010 + i) * MS), new ThreadRef(i, "worker-" + i),
                     REGISTRY, HOLDER, Stack.EMPTY));
         }
-        final String text = Text.locks(new ContentionReport(window(), many), 15, false);
+        final String text = Text.locks(new ContentionReport(window(), many), 15, 4, false);
         // One pool's workers are one entry, named as info names the family; the threads still
         // have their own rows in THREADS BY TIME BLOCKED, which --top governs.
-        assertTrue(text.contains("  worker-N* (20 threads)  "), text);
+        assertTrue(text.contains("  worker-* (20 threads)  "), text);
         // Threads of different families are named, four of them, and the rest counted.
         final List<Wait> mixed = new ArrayList<>();
         final String[] names = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta"};
@@ -138,18 +146,44 @@ class TextTest {
             mixed.add(new Wait(new Interval((1_000 + i) * MS, (1_010 + i) * MS), new ThreadRef(i, names[i]),
                     REGISTRY, HOLDER, Stack.EMPTY));
         }
-        final String capped = Text.locks(new ContentionReport(window(), mixed), 15, false);
+        final String capped = Text.locks(new ContentionReport(window(), mixed), 15, 4, false);
         assertTrue(capped.contains(" (+2 more)"), capped);
         // The HTML report folds and caps the same way.
-        assertTrue(Html.locks(new ContentionReport(window(), many), 15, false).contains("worker-N* (20 threads)"));
+        assertTrue(Html.locks(new ContentionReport(window(), many), 15, 4, false).contains("worker-* (20 threads)"));
         // Names that fit are all printed, pool or not.
         final List<Wait> two = List.of(
-                new Wait(new Interval(1_000 * MS, 1_010 * MS), new ThreadRef(1, "event-loop-3-1"), REGISTRY, HOLDER, Stack.EMPTY),
-                new Wait(new Interval(1_001 * MS, 1_011 * MS), new ThreadRef(2, "event-loop-3-2"), REGISTRY, HOLDER, Stack.EMPTY));
-        final String named = Text.locks(new ContentionReport(window(), two), 15, false);
+                new Wait(new Interval(1_000 * MS, 1_010 * MS), new ThreadRef(1, "event-loop-3-1"), REGISTRY, HOLDER,
+                        Stack.EMPTY),
+                new Wait(new Interval(1_001 * MS, 1_011 * MS), new ThreadRef(2, "event-loop-3-2"), REGISTRY, HOLDER,
+                        Stack.EMPTY));
+        final String named = Text.locks(new ContentionReport(window(), two), 15, 4, false);
         assertTrue(named.contains("event-loop-3-1, event-loop-3-2") || named.contains("event-loop-3-2, event-loop-3-1"),
                 named);
-        assertFalse(named.contains("event-loop-N-N*"), named);
+        assertFalse(named.contains("event-loop-*-*"), named);
+    }
+
+    /// Locks folded into `(+N more)` under one stack keep their waits placed: a sites line under the count
+    /// sums the folded locks' sites, as HTML and JSON list them.
+    @Test
+    void foldedLocksHaveTheirSitesSummedUnderTheCount() {
+        final Stack pool = new Stack(List.of(new Frame("dev.app.Pool", "take", 10, "JIT compiled")), false);
+        final List<Wait> waits = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            final Wait.LockKey lock = new Wait.LockKey("dev.app.Slot", 0x100 + i, Wait.Kind.MONITOR_ENTER);
+            final ThreadRef waiter = new ThreadRef(10 + i, "worker-" + i);
+            waits.add(new Wait(new Interval((1_000 + i * 100) * MS, (1_050 + i * 100 + i) * MS), waiter, lock, HOLDER,
+                    pool));
+            waits.add(new Wait(new Interval((1_060 + i * 100) * MS, (1_070 + i * 100) * MS), waiter, lock, HOLDER,
+                    new Stack(List.of(new Frame("dev.app.Site" + i, "call", 20, "JIT compiled")), false)));
+        }
+        final String text = Text.locks(new ContentionReport(window(), waits), 15, 4, false);
+        final List<String> lines = text.lines().toList();
+        final int more = lines.indexOf("    (+2 more)");
+        assertTrue(more > 0, text);
+        final String folded = lines.get(more + 1);
+        assertTrue(folded.startsWith("      sites: dev.app.Pool.take "), folded);
+        assertTrue(folded.contains(" (2 waits), dev.app.Site"), folded);
+        assertEquals(2, folded.split("dev\\.app\\.Site", -1).length - 1, folded);
     }
 
     @Test
@@ -162,14 +196,14 @@ class TextTest {
                 new Interval(0, 1_000 * MS), 1, Map.of(), Map.of(), Set.of(), List.of()),
                 "jdk.ObjectAllocationSample", 1000, 1, 1, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
                 AllocationReport.Support.NONE);
-        final String diff = Text.allocDiff(new AllocationDiff(r1, r2), 15, false, SiteKey.culpritMethod());
+        final String diff = Text.allocDiff(new AllocationDiff(r1, r2), 15, 4, SiteKey.culpritMethod());
         assertTrue(diff.startsWith("Baseline   " + Path.of("r1", "exit.jfr") + "  "), diff);
         assertTrue(diff.contains("\nCurrent    " + Path.of("r2", "exit.jfr") + "  "), diff);
         // Different names need no path.
         final String named = Text.allocDiff(new AllocationDiff(r1, new AllocationReport(new RecordingInfo(
                 Path.of("r2", "other.jfr"), new Interval(0, 1_000 * MS), 1, Map.of(), Map.of(), Set.of(), List.of()),
                 "jdk.ObjectAllocationSample", 1000, 1, 1, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                AllocationReport.Support.NONE)), 15, false, SiteKey.culpritMethod());
+                AllocationReport.Support.NONE)), 15, 4, SiteKey.culpritMethod());
         assertTrue(named.startsWith("Baseline   exit.jfr  "), named);
     }
 
@@ -188,16 +222,16 @@ class TextTest {
         assertTrue(text.contains("Thresholds SocketWrite 1.00 ms"), text);
         assertTrue(text.contains("Throttled  ObjectAllocationSample 1000/s"), text);
         assertTrue(text.contains("Threads    4 seen in events"), text);
-        assertTrue(text.contains("milo-shared-thread-pool-N*"), text);
+        assertTrue(text.contains("milo-shared-thread-pool-*"), text);
         assertTrue(text.contains("main"), text);
-        // A family of one is named by its thread: "event-loop-N" is not a name --thread can match.
+        // Each family is named by what --thread takes to select it: a glob, or a family of one by its thread.
         assertTrue(text.contains("  event-loop-1 "), text);
         assertFalse(text.contains("event-loop-N"), text);
     }
 
     @Test
     void locksSaysNothingWhenEveryWaitIsInsideTheWindow() {
-        final String text = Text.locks(new ContentionReport(window(), List.of(blocked(1_100, 1_400))), 15, false);
+        final String text = Text.locks(new ContentionReport(window(), List.of(blocked(1_100, 1_400))), 15, 4, false);
         assertFalse(text.contains("Note"), text);
         assertTrue(text.contains("Blocked    300 ms across 1 wait\n"), text);
     }
@@ -236,19 +270,95 @@ class TextTest {
         assertTrue(table.contains("jdk.RetransformClasses") && table.contains("0 ns"), table);
     }
 
+    /// A recording whose `jdk.GCPhasePause` was off in its first chunk and on from 500 ms, and whose
+    /// `jdk.JavaMonitorEnter` threshold of 20 ms was dropped there: the report says each value with where
+    /// it starts, where the last value alone said the event was on and unthresholded throughout. The
+    /// first stamps are 14 ms in, as JFR writes them, and stand for the start.
+    @Test
+    void infoShowsASettingThatChangedWithWhereEachValueStarts() {
+        final Interval span = new Interval(0, 1_000 * MS);
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), span, 2, Map.of("jdk.GCPhasePause", 3L),
+                Map.of("jdk.GCPhasePause", Map.of("enabled", "true"),
+                        "jdk.JavaMonitorEnter", Map.of("enabled", "true", "threshold", "0 ns")),
+                Set.of(), List.of(), span,
+                Map.of("jdk.GCPhasePause", List.of(new RecordingInfo.Setting(14 * MS, "enabled", "false"),
+                                new RecordingInfo.Setting(500 * MS, "enabled", "true")),
+                        "jdk.JavaMonitorEnter", List.of(new RecordingInfo.Setting(14 * MS, "enabled", "true"),
+                                new RecordingInfo.Setting(14 * MS, "threshold", "20 ms"),
+                                new RecordingInfo.Setting(500 * MS, "threshold", "0 ns"))));
+        final String text = Text.info(info, ThreadCensus.Result.UNKNOWN);
+        final String row = text.lines().filter(l -> l.startsWith("jdk.GCPhasePause ")).findFirst().orElseThrow();
+        assertTrue(row.contains("no from +0.000s, yes from +0.500s"), row);
+        assertTrue(text.contains("Thresholds JavaMonitorEnter 20.0 ms from +0.000s, 0 ns from +0.500s\n"), text);
+    }
+
+    /// An event type the settings say was disabled is `off`, though the throttle it kept applied to nothing; one
+    /// enabled with no threshold, period or throttle is not listed, as before.
+    @Test
+    void infoSaysOffForATypeTheSettingsDisabled() {
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1_000 * MS), 1, Map.of(),
+                Map.of("jdk.ObjectAllocationSample", Map.of("enabled", "false", "throttle", "off"),
+                        "jdk.ObjectAllocationInNewTLAB", Map.of("enabled", "true"),
+                        "jdk.ExecutionSample", Map.of("enabled", "true", "period", "20 ms"),
+                        "jdk.NativeMethodSample", Map.of("enabled", "false", "period", "20 ms")),
+                Set.of(), List.of());
+        final String text = Text.info(info, ThreadCensus.Result.UNKNOWN);
+        assertTrue(text.contains("Allocation ObjectAllocationSample off\n"), text);
+        assertTrue(text.contains("Sampling   ExecutionSample 20.0 ms, NativeMethodSample off\n"), text);
+    }
+
+    /// An enabled type whose throttle is `off` is throttled by nothing: `no limit`, never `off`, which says the type
+    /// was disabled.
+    @Test
+    void infoSaysNoLimitForAnEnabledTypeWithItsThrottleOff() {
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1_000 * MS), 1, Map.of(),
+                Map.of("jdk.ObjectAllocationSample", Map.of("enabled", "true", "throttle", "off")), Set.of(),
+                List.of());
+        final String text = Text.info(info, ThreadCensus.Result.UNKNOWN);
+        assertTrue(text.contains("Allocation ObjectAllocationSample no limit\n"), text);
+    }
+
+    /// A recording with no settings cannot say whether a type was off: the line says it does not know.
+    @Test
+    void infoSaysUnknownWithoutSettings() {
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1_000 * MS), 1, Map.of(),
+                Map.of(), Set.of(), List.of());
+        final String text = Text.info(info, ThreadCensus.Result.UNKNOWN);
+        assertTrue(text.contains("Allocation unknown: the recording has no jdk.ActiveSetting events\n"), text);
+    }
+
+    /// A type turned off partway is a changed setting: its value, then where it is on and where off.
+    @Test
+    void infoShowsWhereATypeIsTurnedOff() {
+        final Interval span = new Interval(0, 1_000 * MS);
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), span, 2, Map.of(),
+                Map.of("jdk.ObjectAllocationSample", Map.of("enabled", "false", "throttle", "150/s")),
+                Set.of(), List.of(), span,
+                Map.of("jdk.ObjectAllocationSample", List.of(new RecordingInfo.Setting(14 * MS, "enabled", "true"),
+                        new RecordingInfo.Setting(14 * MS, "throttle", "150/s"),
+                        new RecordingInfo.Setting(500 * MS, "enabled", "false"))));
+        final String text = Text.info(info, ThreadCensus.Result.UNKNOWN);
+        assertTrue(text.contains("Allocation ObjectAllocationSample 150/s (on from +0.000s, off from +0.500s)\n"),
+                text);
+    }
+
     @Test
     void locksPrintsOneStackForTheLocksThatShareIt() {
         // One mailbox per worker is one lock per worker and a single stack between them: printed
         // once per lock it was 66 lines of a 177-line report.
-        final Stack mailbox = new Stack(List.of(new Frame("dev.app.DefaultMailbox", "awaitNextMessage", 92, "JIT compiled"),
+        final Stack mailbox = new Stack(List.of(
+                new Frame("dev.app.DefaultMailbox", "awaitNextMessage", 92, "JIT compiled"),
                 new Frame("dev.app.Dispatcher", "run", 31, "JIT compiled")), false);
         final List<Wait> waits = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
             waits.add(new Wait(new Interval(1_100 * MS, (1_200 + i * 10) * MS), new ThreadRef(i, "dispatcher-" + i),
                     new Wait.LockKey("dev.app.DefaultMailbox", 0x10 + i, Wait.Kind.PARK), HOLDER, mailbox));
         }
-        final String where = section(Text.locks(new ContentionReport(window(), waits), 15, false), "WHERE THEY WAITED");
-        assertEquals(1, occurrences(where, "DefaultMailbox.awaitNextMessage"), where);
+        final String where = section(Text.locks(new ContentionReport(window(), waits), 15, 4, false),
+                "WHERE THEY WAITED");
+        // The stack once; each lock's sites line names the same method, which is not a stack.
+        assertEquals(1, occurrences(where, "at dev.app.DefaultMailbox.awaitNextMessage"), where);
+        assertEquals(3, occurrences(where, "sites: dev.app.DefaultMailbox.awaitNextMessage "), where);
         assertTrue(where.contains("3 locks with this stack, longest 120 ms"), where);
         // The locks it stands for are named, one per line because a name is a class and an
         // address, so a --lock glob can still be aimed at one of them.
@@ -273,7 +383,7 @@ class TextTest {
                     new Wait.LockKey("java.util.concurrent.LinkedBlockingQueue", 0x20 + i, Wait.Kind.PARK),
                     null, noWork));
         }
-        final String text = Text.locks(new ContentionReport(window(), parks), 15, false);
+        final String text = Text.locks(new ContentionReport(window(), parks), 15, 4, false);
         assertTrue(text.contains("No contention: every wait was a worker waiting for work"), text);
         assertFalse(text.contains("--thread"), text);
         assertTrue(text.contains("WAITING FOR WORK (not contention: 3 threads parked on an empty queue"), text);
@@ -304,8 +414,8 @@ class TextTest {
         final List<Wait> waits = new ArrayList<>(idleWorkers());
         waits.add(blocked(1_100, 1_400));
         final String text = Text.locks(new ContentionReport(window(), waits, 0, name -> name.startsWith("worker-")),
-                15, false);
-        assertTrue(text.contains("No contention: every wait that matches the filters (--thread, --min, --lock) was "
+                15, 4, false);
+        assertTrue(text.contains("No contention: every wait that matches the filters (--thread, --min, --class) was "
                 + "a worker waiting for work, not a thread held up by another; 4 in the recording.\n"), text);
         assertFalse(text.contains("every wait was a worker"), text);
         assertTrue(text.contains("WAITING FOR WORK"), text);
@@ -320,8 +430,8 @@ class TextTest {
                 new ContentionReport(window(), List.of(blocked(1_100, 1_400)), 500 * MS, _ -> true));
         for (final ContentionReport r : reports) {
             final String answer = r.noContention();
-            final String text = Text.locks(r, 15, false);
-            final String html = Html.locks(r, 15, false);
+            final String text = Text.locks(r, 15, 4, false);
+            final String html = Html.locks(r, 15, 4, false);
             assertTrue(text.contains("\n" + answer + "\n"), text);
             assertTrue(html.contains("<p>" + answer + "</p>"), html);
             // An empty page is not a report of nothing: no zero totals, no empty tables.
@@ -350,8 +460,8 @@ class TextTest {
                     new Wait.LockKey("dev.app.Queue", 0x100 + i, Wait.Kind.PARK), null, new Stack(frames, false)));
         }
         final ContentionReport r = new ContentionReport(window(), waits);
-        final String text = section(Text.locks(r, 15, true), "LOCK SITES BY TOTAL WAIT");
-        final String page = Html.locks(r, 15, true);
+        final String text = section(Text.locks(r, 15, 4, true), "LOCK SITES BY TOTAL WAIT");
+        final String page = Html.locks(r, 15, 4, true);
         final int from = page.indexOf("<h2>Lock sites by total wait");
         final String html = page.substring(from, page.indexOf("<h2>", from + 1));
         assertTrue(text.contains("2 lock instances"), text);
@@ -365,14 +475,15 @@ class TextTest {
 
     @Test
     void locksBySiteRankOneRowPerStackWithItsInstanceCount() {
-        final Stack mailbox = new Stack(List.of(new Frame("dev.app.DefaultMailbox", "awaitNextMessage", 92, "JIT compiled"),
+        final Stack mailbox = new Stack(List.of(
+                new Frame("dev.app.DefaultMailbox", "awaitNextMessage", 92, "JIT compiled"),
                 new Frame("dev.app.Dispatcher", "run", 31, "JIT compiled")), false);
         final List<Wait> waits = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
             waits.add(new Wait(new Interval(1_100 * MS, (1_200 + i * 10) * MS), new ThreadRef(i, "dispatcher-" + i),
                     new Wait.LockKey("dev.app.DefaultMailbox", 0x10 + i, Wait.Kind.PARK), HOLDER, mailbox));
         }
-        final String text = Text.locks(new ContentionReport(window(), waits), 15, true);
+        final String text = Text.locks(new ContentionReport(window(), waits), 15, 4, true);
         final String sites = section(text, "LOCK SITES BY TOTAL WAIT");
         assertTrue(sites.contains("330 ms across 3 waits, 3 lock instances, longest 120 ms"), sites);
         assertEquals(1, occurrences(sites, "DefaultMailbox.awaitNextMessage"), sites);
@@ -389,18 +500,19 @@ class TextTest {
         final AllocationReport r = new AllocationReport(window(), "jdk.ObjectAllocationSample", 1000, 1, 2,
                 Map.of(), Map.of("vt-1", 1000L), Map.of(), Map.of(), Map.of(), Map.of(), AllocationReport.Support.NONE,
                 new AllocationReport.Dropped(1, 2048));
-        final String text = Text.alloc(r, 15, false, SiteKey.culpritMethod());
+        final String text = Text.alloc(r, 15, 4, SiteKey.culpritMethod());
         assertTrue(text.contains("\nWARNING    allocation on virtual threads is under-counted, and can still be "
                 + "over-counted: 1 first sample of virtual threads, 2.05 KB, not counted"), text);
         // A diff says it once, with both recordings' counts, and names a side that had none.
         final AllocationReport none = new AllocationReport(window(), "jdk.ObjectAllocationSample", 1000, 1, 2,
                 Map.of(), Map.of("vt-1", 1000L), Map.of(), Map.of(), Map.of(), Map.of(), AllocationReport.Support.NONE,
                 AllocationReport.Dropped.NONE);
-        final String diff = Text.allocDiff(new AllocationDiff(none, r), 15, false, SiteKey.culpritMethod());
+        final String diff = Text.allocDiff(new AllocationDiff(none, r), 15, 4, SiteKey.culpritMethod());
         assertEquals(1, occurrences(diff, "allocation on virtual threads"), diff);
         assertTrue(diff.contains("\nWARNING    allocation on virtual threads is under-counted, and can still be "
-                + "over-counted: baseline none; current 1 first sample of virtual threads, 2.05 KB, not counted"), diff);
-        assertTrue(Text.allocDiff(new AllocationDiff(none, none), 15, false, SiteKey.culpritMethod())
+                + "over-counted: baseline none; current 1 first sample of virtual threads, 2.05 KB, "
+                + "not counted"), diff);
+        assertTrue(Text.allocDiff(new AllocationDiff(none, none), 15, 4, SiteKey.culpritMethod())
                 .lines().noneMatch(l -> l.startsWith("WARNING")));
     }
 
@@ -417,23 +529,24 @@ class TextTest {
                 Map.of(), Map.of(), new AllocationReport.Support(Map.of(), Map.of(),
                 Map.of(viaSubstring, 900L, viaCopy, 300L)));
 
-        final String sites = section(Text.alloc(r, 15, true, SiteKey.culpritMethod()), "BY SITE");
+        final String sites = section(Text.alloc(r, 15, Integer.MAX_VALUE, SiteKey.culpritMethod()), "BY SITE");
         assertTrue(sites.contains("1200 samples  dev.app.NodeId.parse  (2 stacks, the biggest below)"), sites);
         // A row whose bytes partly came from virtual-thread samples says what share, in bytes.
         final AllocationReport v = new AllocationReport(window(), "jdk.ObjectAllocationSample", 1000, 1200, 1200,
                 Map.of(), Map.of("worker", 1000L), Map.of(), Map.of(viaSubstring, 700L, viaCopy, 300L),
                 Map.of(), Map.of(), new AllocationReport.Support(Map.of("worker", 1200L), Map.of(),
                 Map.of(viaSubstring, 900L, viaCopy, 300L), Map.of("worker", 1000L), Map.of(), Map.of(viaCopy, 300L)));
-        final String marked = Text.alloc(v, 15, true, SiteKey.culpritMethod());
+        final String marked = Text.alloc(v, 15, Integer.MAX_VALUE, SiteKey.culpritMethod());
         assertTrue(section(marked, "BY SITE").contains("1200 samples (30% virtual)  dev.app.NodeId.parse"), marked);
         assertTrue(section(marked, "BY THREAD").contains("1200 (all virtual)"), marked);
-        assertTrue(Html.alloc(v, 15, true, SiteKey.culpritMethod()).contains("1200 (30% virtual)"));
-        assertTrue(Json.alloc(v, 15, true, SiteKey.culpritMethod(), "test").contains("\"virtualBytes\":300"));
+        assertTrue(Html.alloc(v, 15, Integer.MAX_VALUE, SiteKey.culpritMethod()).contains("1200 (30% virtual)"));
+        assertTrue(Json.alloc(v, 15, SiteKey.culpritMethod(), "test").contains("\"virtualBytes\":300"));
         assertEquals(1, occurrences(sites, "dev.app.NodeId.parse "), sites);
         // The line that tells a reader what --app could be pointed at.
         assertTrue(sites.contains("Packages dev.app 100.0%  (--app PREFIX"), sites);
         // Under --app the packages are still listed, the hint to use --app is not.
-        final String app = section(Text.alloc(r, 15, true, SiteKey.inPackages(List.of("dev.app"))), "BY SITE");
+        final String app = section(Text.alloc(r, 15, Integer.MAX_VALUE, SiteKey.inPackages(List.of("dev.app"))),
+                "BY SITE");
         assertTrue(app.contains("Packages dev.app 100.0%\n"), app);
         assertFalse(app.contains("--app PREFIX"), app);
     }
@@ -496,7 +609,8 @@ class TextTest {
             assertTrue(line.length() <= Text.PROSE_WIDTH, line);
             assertFalse(line.endsWith(" "), line);
         });
-        assertEquals(words, String.join(" ", wrapped.lines().map(String::strip).map(l -> l.replaceFirst("^- ", "")).toList()));
+        assertEquals(words, String.join(" ",
+                wrapped.lines().map(String::strip).map(l -> l.replaceFirst("^- ", "")).toList()));
         // A word longer than a line stands on its own, unbroken.
         final String longWord = "x".repeat(Text.PROSE_WIDTH + 5);
         assertEquals("  a\n  " + longWord + "\n  b\n", Text.wrap("a " + longWord + " b", "  ", "  "));
@@ -546,7 +660,7 @@ class TextTest {
     @Test
     void locksLabelALockTheCollectorMovedAndKeepItsWaits() {
         final ContentionReport r = movedMailbox();
-        final String text = Text.locks(r, 15, false);
+        final String text = Text.locks(r, 15, 4, false);
         // Counted in the total, and the total says how much of it carries the label.
         assertTrue(text.contains("Blocked    6.00 s across 100 waits\n"), text);
         assertTrue(text.contains("Moved      6.00 s of it on locks the collector probably moved from under 1 thread: "
@@ -555,7 +669,7 @@ class TextTest {
         assertTrue(section.contains("dispatcher-1  dev.app.DefaultMailbox"), section);
         assertTrue(section.contains("1 in 10^3"), section);
         assertTrue(section.contains("dev.app.DefaultMailbox.await"), section);
-        final String html = Html.locks(r, 15, false);
+        final String html = Html.locks(r, 15, 4, false);
         assertTrue(html.contains("Moved by the collector"), html);
         assertTrue(html.contains("1 in 10^3"), html);
         final Map<String, Object> doc = JsonParser.object(Json.locks(r, 15, false, "9.9.9"));
@@ -567,14 +681,48 @@ class TextTest {
         assertEquals(100L, moved.get("waits"));
         assertTrue((Double) moved.get("chanceLog10") < -3.0, moved.toString());
         // Nothing to label, nothing printed.
-        assertFalse(Text.locks(new ContentionReport(window(), List.of(blocked(400, 1_900))), 15, false)
+        assertFalse(Text.locks(new ContentionReport(window(), List.of(blocked(400, 1_900))), 15, 4, false)
                 .contains("MOVED BY THE COLLECTOR"));
+    }
+
+    /// One registry waited for from `put` for 300 ms in two waits and from `get` for 100 ms in one: every renderer
+    /// lists the sites under the lock, the text and the page cut at `--sites` with the rest summed, JSON at `--top`.
+    @Test
+    void locksListTheSitesEachLockWasWaitedForFrom() {
+        final Stack put = new Stack(List.of(new Frame("dev.app.Registry", "put", 12, "JIT compiled")), false);
+        final Stack get = new Stack(List.of(new Frame("dev.app.Registry", "get", 30, "JIT compiled")), false);
+        final ContentionReport r = new ContentionReport(window(), List.of(
+                new Wait(new Interval(1_100 * MS, 1_300 * MS), new ThreadRef(1, "loop-1"), REGISTRY, HOLDER, put),
+                new Wait(new Interval(1_400 * MS, 1_500 * MS), new ThreadRef(2, "loop-2"), REGISTRY, HOLDER, put),
+                new Wait(new Interval(1_600 * MS, 1_700 * MS), new ThreadRef(1, "loop-1"), REGISTRY, HOLDER, get)));
+        final String both = "sites: dev.app.Registry.put " + Durations.format(300 * MS) + " (2 waits), "
+                + "dev.app.Registry.get " + Durations.format(100 * MS) + " (1 wait)";
+        final String one = "sites: dev.app.Registry.put " + Durations.format(300 * MS) + " (2 waits), 1 more "
+                + Durations.format(100 * MS) + " (1 wait)";
+        final String where = section(Text.locks(r, 15, 4, false), "WHERE THEY WAITED");
+        assertTrue(where.contains(both + "\n"), where);
+        final String cut = section(Text.locks(r, 15, 1, false), "WHERE THEY WAITED");
+        assertTrue(cut.contains(one + "\n"), cut);
+        assertTrue(Html.locks(r, 15, 4, false).contains(both), "page");
+        assertTrue(Html.locks(r, 15, 1, false).contains(one), "page");
+
+        final Map<String, Object> doc = JsonParser.object(Json.locks(r, 1, false, "9.9.9"));
+        @SuppressWarnings("unchecked")
+        final Map<String, Object> lock = ((List<Map<String, Object>>) doc.get("locks")).getFirst();
+        assertEquals(2L, lock.get("sitesFound"));
+        assertEquals(List.of(Map.of("site", "dev.app.Registry.put", "totalNanos", 300 * MS, "waits", 2L)),
+                lock.get("sites"));
+        final Map<String, Object> all = JsonParser.object(Json.locks(r, 15, false, "9.9.9"));
+        @SuppressWarnings("unchecked")
+        final Map<String, Object> listed = ((List<Map<String, Object>>) all.get("locks")).getFirst();
+        assertEquals(2, ((List<?>) listed.get("sites")).size());
     }
 
     static final long S = 1_000_000_000L;
 
     static HealthReport.Series bytes(final String name, final double start, final double end) {
-        return new HealthReport.Series(name, HealthReport.Series.Unit.BYTES, 9, start, end, start, end, end, start, end);
+        return new HealthReport.Series(name, HealthReport.Series.Unit.BYTES, 9, start, end, start, end, end,
+                start, end);
     }
 
     /** A report with every section {@code health} gained, and {@code categories} NMT categories. */
@@ -590,13 +738,16 @@ class TextTest {
         return new HealthReport(info, List.of(), new HealthReport.Gc(Map.of("G1New", 4L),
                 Map.of("G1 Evacuation Pause", 4L), 0, S / 50, 30 * MS, 12, Nulls.LONG_NULL, Nulls.LONG_NULL),
                 List.of(bytes(HealthReport.HEAP_AFTER_GC, 20e6, 400e6)), new HealthReport.Threads(7, 30),
-                new HealthReport.Throwables(500, 50 * S, 0, null, List.of(), List.of(), Map.of()),
-                new ThreadCpu.Result(Map.of(), 0.086, 100, 10), nmt, List.of("the JVM's figure is wrong"));
+                new HealthReport.Throwables(500, 50 * S, 0, null, List.of(), List.of(), Map.of(),
+                        HealthReport.SITE_RULE),
+                new ThreadCpu.Result(Map.of(), 0.086, 100, 10), nmt, List.of("the JVM's figure is wrong"),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
     }
 
     @Test
     void healthSaysItsWarningsFirstAndItsNativeMemoryAndThreadCpu() {
-        final String text = Text.health(health("n1.jfr", 3, true), 2);
+        final String text = Text.health(health("n1.jfr", 3, true), 2, 4);
         final int warning = text.indexOf("WARNING    the JVM's figure is wrong\n");
         assertTrue(warning > 0 && warning < text.indexOf("\nFINDINGS"), text);
         assertTrue(text.contains("  Java threads used 8.6% of the JVM's CPUs"), text);
@@ -607,8 +758,58 @@ class TextTest {
         assertTrue(text.contains("the event was off in this recording. To record the throwables created, add "
                 + HealthReport.ENABLE_THROWS), text);
         // Without NMT there is no section at all.
-        assertFalse(Text.health(health("n1.jfr", 0, false), 2).contains("... 0 more"));
-        assertFalse(Text.health(health("n1.jfr", 0, false), 2).contains(HealthReport.ENABLE_THROWS));
+        assertFalse(Text.health(health("n1.jfr", 0, false), 2, 4).contains("... 0 more"));
+        assertFalse(Text.health(health("n1.jfr", 0, false), 2, 4).contains(HealthReport.ENABLE_THROWS));
+    }
+
+    /// A throttle in force in the first half of the recording only: the events are a sample there, and
+    /// the line says where the throttle applied rather than the `off` at the end.
+    @Test
+    void healthSaysWhereAThrottleThatChangedApplied() {
+        final Interval span = new Interval(0, 1_000 * MS);
+        final RecordingInfo info = new RecordingInfo(Path.of("a.jfr"), span, 2, Map.of(),
+                Map.of("jdk.JavaExceptionThrow", Map.of("enabled", "true", "throttle", "off")), Set.of(), List.of(),
+                span, Map.of("jdk.JavaExceptionThrow", List.of(new RecordingInfo.Setting(14 * MS, "enabled", "true"),
+                        new RecordingInfo.Setting(14 * MS, "throttle", "100/s"),
+                        new RecordingInfo.Setting(500 * MS, "throttle", "off"))));
+        final HealthReport r = new HealthReport(info, List.of(), new HealthReport.Gc(Map.of(), Map.of(), 0, 0, 0, 12,
+                Nulls.LONG_NULL, Nulls.LONG_NULL), List.of(), new HealthReport.Threads(1, 1),
+                new HealthReport.Throwables(3, 1_000 * MS, 3, "100/s", List.of(), List.of(), Map.of(),
+                        HealthReport.SITE_RULE),
+                ThreadCpu.Result.UNKNOWN, List.of(), List.of(),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
+        final String text = Text.health(r, 2, 4);
+        assertTrue(text.contains("(throttled at 100/s from +0.000s, off from +0.500s: every one below"), text);
+    }
+
+    /// Humongous sites are headed by what they were judged against, in text and HTML as in JSON: the
+    /// threshold, the region it is half of, and the outside-TLAB events read; without a region size,
+    /// only the rule.
+    @Test
+    void humongousSitesNameTheirThresholdRegionAndEventsRead() {
+        final HealthReport.Humongous known = new HealthReport.Humongous(1L << 20, 3, List.of(
+                new HealthReport.AllocationSite("com.example.Big.make", 3L << 20, 2,
+                        new Stack(List.of(new Frame("com.example.Big", "make", 7, false)), false))));
+        assertEquals(HealthReport.OUTSIDE_TLAB_EVENT + ", more than " + Bytes.format(1L << 19) + ", half a "
+                + Bytes.format(1L << 20) + " G1 region, of 3 events read", known.basis());
+        assertEquals(HealthReport.OUTSIDE_TLAB_EVENT + ", more than half a G1 region, of 0 events read",
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()).basis());
+        final RecordingInfo info = new RecordingInfo(Path.of("h.jfr"), new Interval(0, S), 1, Map.of(), Map.of(),
+                Set.of(), List.of());
+        // Listed on their own, and under the finding that names them.
+        for (final List<HealthReport.Finding> findings : List.of(List.<HealthReport.Finding>of(),
+                List.of(new HealthReport.Finding(HealthReport.Finding.Kind.HUMONGOUS_ALLOCATION, 2, 0, 0, "big")))) {
+            final HealthReport r = new HealthReport(info, findings, new HealthReport.Gc(Map.of(), Map.of(), 0, 0, 0,
+                    12, Nulls.LONG_NULL, Nulls.LONG_NULL), List.of(), new HealthReport.Threads(1, 1),
+                    new HealthReport.Throwables(0, S, 0, null, List.of(), List.of(), Map.of(), HealthReport.SITE_RULE),
+                    ThreadCpu.Result.UNKNOWN, List.of(), List.of(), known, new HealthReport.VmOperations(0, List.of()),
+                    null, null);
+            final String text = Text.health(r, 2, 4);
+            assertTrue(text.contains("(" + known.basis() + ", the most bytes first)"), text);
+            final String html = Html.health(r, 2, 4);
+            assertTrue(html.contains(known.basis()), html);
+        }
     }
 
     @Test
@@ -634,11 +835,13 @@ class TextTest {
                 Set.of(w0), Set.of(w0), starts, new ThreadCpu.Result(Map.of(w0, 0.5), 0.5, 4, 1));
         final RecordingInfo info = new RecordingInfo(Path.of("rec.jfr"), new Interval(10 * S, 110 * S), 1, Map.of(),
                 Map.of(), Set.of(w0), List.of());
-        final String text = Text.info(info, census, RecordingSummary.starts(census, Glob.of("w-*"), 2));
+        final String text = Text.info(info, census, RecordingSummary.starts(census, Glob.of("w-*"), 2),
+                Integer.MAX_VALUE);
         assertTrue(text.contains("  CREATED BY (" + RecordingSummary.CREATOR_RULE + "), showing 2 of 3\n"), text);
         assertTrue(text.contains("        started from submitter\n"), text);
         assertTrue(text.contains("  Attached: threads native code attached"), text);
-        assertTrue(text.contains("  CPU: the share of the JVM's CPUs (the machine's, unless -XX:ActiveProcessorCount"), text);
+        assertTrue(text.contains("  CPU: the share of the JVM's CPUs (the machine's, unless "
+                + "-XX:ActiveProcessorCount"), text);
         assertTrue(text.contains("50.0%"), text);
     }
 
@@ -651,8 +854,8 @@ class TextTest {
                 Set.of(t), Set.of(t), starts, ThreadCpu.Result.UNKNOWN);
         final RecordingInfo info = new RecordingInfo(Path.of("rec.jfr"), new Interval(10 * S, 110 * S), 1, Map.of(),
                 Map.of(), Set.of(t), List.of());
-        final String created = section(Text.info(info, census, RecordingSummary.starts(census, Glob.of("Thread-*"), 5)),
-                "  CREATED BY");
+        final String created = section(Text.info(info, census, RecordingSummary.starts(census, Glob.of("Thread-*"), 5),
+                Integer.MAX_VALUE), "  CREATED BY");
         assertTrue(created.endsWith("   1       1  100.0%  " + RecordingSummary.ATTACHED + "\n"), created);
         assertFalse(created.contains("started from"), created);
     }
@@ -667,7 +870,7 @@ class TextTest {
                 Map.of(), Set.of(), List.of());
         final String forward = startedFrom(info, parents);
         assertEquals(forward, startedFrom(info, parents.reversed()));
-        assertTrue(forward.contains("        started from Signal Dispatcher, alpha, main, pool-N-thread-N* (3 threads)"
+        assertTrue(forward.contains("        started from Signal Dispatcher, alpha, main, pool-*-thread-* (3 threads)"
                 + " (+1 more)\n"), forward);
         assertTrue(startedFrom(info, List.of(parents.get(4), parents.get(1), parents.get(2)))
                 .contains("        started from alpha, main, pool-2-thread-1\n"));
@@ -682,7 +885,7 @@ class TextTest {
         }
         final ThreadCensus.Result census = new ThreadCensus.Result(null, null, null, null, null, Set.of(), starts,
                 ThreadCpu.Result.UNKNOWN);
-        return Text.info(info, census, RecordingSummary.starts(census, Glob.of("w-*"), 5));
+        return Text.info(info, census, RecordingSummary.starts(census, Glob.of("w-*"), 5), Integer.MAX_VALUE);
     }
 
     /// `waits` in text and HTML: the same header with its class count, the sites cut at `--sites` with the same
@@ -695,8 +898,10 @@ class TextTest {
         final List<WaitReport.Site> sites = List.of(new WaitReport.Site("s.One.run", 100 * MS, 11, 30 * MS, below),
                 new WaitReport.Site("s.Two.run", 60 * MS, 2, 40 * MS, List.of()),
                 new WaitReport.Site("s.Three.run", 40 * MS, 1, 40 * MS, List.of()));
-        final WaitReport r = new WaitReport(window(), "the innermost frame outside the JDK", 200 * MS, 14, 0,
-                List.of(new WaitReport.Monitor(WaitReport.Kind.WAIT, "q.Queue", 200 * MS, 14, 40 * MS, sites)));
+        final WaitReport r = new WaitReport(window(), "the innermost frame outside the JDK", 0, 200 * MS, 14, 0,
+                OutsideSpan.NONE,
+                List.of(new WaitReport.Monitor(WaitReport.Kind.WAIT, "q.Queue", 200 * MS, 14, 40 * MS, sites,
+                        Series.over(window().span(), Series.AUTO).build())));
         final String text = Text.waits(r, 15, 1);
         final String html = Html.waits(r, 15, 1);
         assertTrue(text.contains("Waited     200 ms across 14 waits on 1 class\n"), text);

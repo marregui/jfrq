@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="340" viewBox="0 0 860 340" role="img" aria-labelledby="title description">
+  <title id="title">Follow I/O time from the target to a call site</title>
+  <desc id="description">JFR file and socket events are grouped by target. The ranked targets show elapsed time, counts and bytes. Thread names and stack sites connect the time to callers.</desc>
+  <defs>
+    <radialGradient id="ground" cx=".28" cy="0" r="1"><stop stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></radialGradient>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker>
+  </defs>
+  <rect width="860" height="340" rx="10" fill="url(#ground)"/>
+  <g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+    <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · IO</text>
+    <text x="36" y="77" fill="#E8E8E8" font-size="34" font-weight="300">Follow I/O time from the target to a call site</text>
+    <path d="M36 97H824" stroke="#424850"/>
+    <text x="36" y="131" fill="#AEB6C1" font-size="14" letter-spacing="1.5">RECORDED CALLS</text>
+    <text x="334" y="131" fill="#E7C55A" font-size="14" letter-spacing="1.5">RANK BY ELAPSED TIME</text>
+    <text x="631" y="131" fill="#AEB6C1" font-size="14" letter-spacing="1.5">FOLLOW THE TIME</text>
+    <rect x="36" y="151" width="200" height="109" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+    <rect x="334" y="151" width="200" height="109" rx="5" fill="#302919" stroke="#E7C55A"/>
+    <rect x="631" y="151" width="193" height="109" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+    <path d="M243 204H326 M541 204H623" fill="none" stroke="#9AA0A6" marker-end="url(#arrow)"/>
+    <text x="284" y="187" fill="#AEB6C1" font-size="13" text-anchor="middle">group</text>
+    <text x="583" y="187" fill="#AEB6C1" font-size="13" text-anchor="middle">inspect</text>
+    <text x="52" y="183" fill="#E8E8E8" font-size="18">File reads and writes</text>
+    <text x="52" y="210" fill="#E8E8E8" font-size="18">Socket I/O</text>
+    <text x="52" y="239" fill="#9AA0A6" font-size="14">Duration · bytes · stack</text>
+    <text x="350" y="183" fill="#E7C55A" font-size="18">File path or peer</text>
+    <text x="350" y="210" fill="#E8E8E8" font-size="16">Total time · longest call</text>
+    <text x="350" y="239" fill="#AEB6C1" font-size="14">Operations · bytes</text>
+    <text x="647" y="183" fill="#E8E8E8" font-size="18">Thread family</text>
+    <text x="647" y="210" fill="#E8E8E8" font-size="18">Calling site</text>
+    <text x="647" y="239" fill="#9AA0A6" font-size="14">Source line when present</text>
+    <path d="M36 294H824" stroke="#424850"/>
+    <text x="36" y="320" fill="#A5AFBB" font-size="14">jfrq · docs/commands/io</text>
+  </g>
+</svg>

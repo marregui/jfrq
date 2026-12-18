@@ -1,5 +1,11 @@
 # Design: `health`
 
+![GC, heap, throwable and VM operation events feed a report that shows the evidence behind each finding.](../images/jfrq-design-health.svg)
+
+## In one paragraph
+
+`health` uses JFR events and JVM statistics to report GC pauses, heap readings, VM operations and throwables. Each finding names the evidence that triggered it.
+
 Part of the [design](README.md). What `health` reads from the JVM's own reporting, what it calls a finding, and what the recording cannot show.
 
 The other commands answer a question about a problem already seen. A four-minute window
@@ -13,15 +19,10 @@ once-a-second statistics (`jdk.CPULoad`, `jdk.JavaThreadStatistics`,
 (`jdk.JavaExceptionThrow`, `jdk.JavaErrorThrow`). Both JDK 25 settings files enable all of
 them. On the 39-minute soak recording it takes 274 ms, against 327 ms for `info`.
 
-```mermaid
-flowchart LR
-    G["Collector events<br/>GarbageCollection, EvacuationFailed,<br/>GCHeapSummary, GCConfiguration"] --> FI["Findings<br/>ranked, first and last time"]
-    G --> TR["Trends<br/>start, end, range, floors"]
-    ST["Once-a-second statistics<br/>CPULoad, ResidentSetSize,<br/>JavaThreadStatistics"] --> TR
-    EX["ExceptionStatistics,<br/>JavaExceptionThrow, JavaErrorThrow"] --> TC["Throwables<br/>exact total, by class and site"]
-    CPU["ThreadCPULoad"] --> TCPU["The threads' own CPU,<br/>checked against JVM CPU on macOS"]
-    NMT["NativeMemoryUsage<br/>with NMT on"] --> NM["Native memory<br/>by category"]
-```
+The additional health tables use `jdk.ObjectAllocationOutsideTLAB`, the
+`G1HeapRegionSize` value of `jdk.UnsignedLongFlag`, and `jdk.ExecuteVMOperation`.
+
+![Collector and JVM events support findings, trends, throwable counts, per-thread CPU and native memory evidence.](../images/jfrq-health-sources.svg)
 
 **Findings are only what the JVM reported.** Each is one of a fixed list, ranked in this
 order: an `OutOfMemoryError` created; a collection that failed to evacuate; a full
@@ -35,6 +36,18 @@ in the first 1.2 s are a JVM starting, and the same five spread over an hour are
 loaded faster than they are unloaded. `GCConfiguration` reports a pause target only when
 one was set; it was unset in every recording examined, so the pause finding is usually
 absent rather than passed.
+
+**Humongous allocation sites.** An outside-TLAB allocation qualifies above half the G1
+region size. With the size known, the collector can reject smaller allocations before
+reading their stacks. Qualifying events then group by the same site rule as
+[`alloc`](alloc.md). A recorded site can have allocations even if none forced a
+collection. See [the recording settings](../RECORDING.md#3-what-health-needs) and
+[OpenJDK 25's size comparison](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/gc/g1/g1CollectedHeap.hpp#L1062).
+
+**VM operations.** Group `jdk.ExecuteVMOperation` by operation name. Count each event
+and sum the time inside the selected window, tracking the longest contribution and the
+number of events marked as running at a safepoint. The count outside the ranked list
+still contributes to the total.
 
 The out-of-memory finding sees only part of what its name says. JFR emits its throwable
 events from the constructors, and the JVM makes its own `OutOfMemoryError` (the heap,
@@ -76,9 +89,15 @@ measured and rejected: the 39-minute soak recording starts with the JVM, and its
 floor climbs from 18 MB to 61 MB as the application warms up. Whether 3 MB of resident
 growth in four minutes matters is left to the reader.
 
+For the [per-collection JSON rows](../JSON.md#health), match the `After GC` heap summary
+to its collection by `gcId` and time. The summary timestamp locates the measurement.
+The trend is a series of heap readings, and the collection rows show which GC each
+reading belongs to.
+
 **Throwables are counted exactly and ranked from a sample.** `jdk.ExceptionStatistics`
 carries the JVM's running total of throwables created. The difference between its first
-and last reading is exact, but it covers only that stretch, so on a short recording the
+and last reading is exact (in a file joined from several JVM runs, summed over the runs, since
+each JVM counts from its own start), but it covers only that stretch, so on a short recording the
 events can outnumber it: the demo recording has 650 events against 596 created in 14.1 s
 of its 15.2 s. An `Error` is traced twice in JDK 25, from `Throwable`'s constructor and
 again from `Error`'s (`OutOfMemoryError` excepted), each time adding one to the running
@@ -107,9 +126,14 @@ last, which the first and last alone cannot show.
 A site is the code that made the throwable. The top of every such stack is its own construction:
 `Throwable.<init>`, the superclass constructors (an application's own base exception
 among them), the class's constructor, and sometimes a static factory of the class. The
-site is the first frame outside the JDK below all that, and the stack shown starts there.
+site uses the first frame outside the JDK below all that by default. With `--app`, it uses the innermost matching frame below construction, falling back to the default. `--lines` includes the selected frame's source line when recorded. The displayed stack starts below construction.
 Naming the innermost frame outside the JDK instead would put every subclass of an
 application's base exception on the base class's constructor.
+
+`--throwable` groups stacks by the creating path below construction for each matching
+class. The selected site names the start of the displayed path. The path uses the
+site's line number when `--lines` applies. Distinct paths that begin with the same
+frames can differ farther down the stack.
 
 **What the threads used, by their own readings.** `jdk.ThreadCPULoad` gives each Java
 thread's user and system CPU as a share of the JVM's CPUs since the JVM last evaluated it,
@@ -181,7 +205,7 @@ given: span, findings, GC time, the longest pause, heap after GC floors, residen
 live threads from first to last, threads started, the JVM's and the threads' CPU, and
 throwables per second, then each recording's warnings and findings under its name. A label
 is the file name, or as many directories above it as it takes to tell the recordings apart
-(`n1/run/node.jfr`), or its whole path when the same file is given twice, which is a usage
+(`node-1/capture.jfr`), or its whole path when the same file is given twice, which is a usage
 error. The JSON has a `reports` array, each element a `health` document's `recording` and
 fields without the envelope (`tool`, `version`, `schema`, `command`), which the comparison
 document carries once.
@@ -189,9 +213,15 @@ document carries once.
 A killed JVM leaves its repository directory of chunks rather than a recording. Given that directory, or
 the `repository=` directory that holds one per JVM (named by start time and pid), `jfrq`
 points at `jfr assemble`; directories are recognised by the names the JVM gives chunks
-(`2026_10_01_13_37_14.jfr`), so a directory of finished recordings is not mistaken for one.
+(`finished-capture.jfr`), so a directory of finished recordings is not mistaken for one.
 The newest chunk is the one the JVM was writing: unfinished, and unreadable by the JDK's own
 `jfr summary` too (it reports the stream stuck in a locked state). `jfrq` refuses the
 assembled file for it and names the size to cut it to, which keeps the finished chunks: on a
 broker node killed at 14 minutes, three chunks assembled and cut read as 9m51s. A repository
 of one chunk holds nothing readable, and the hint says so.
+
+## Where next
+
+- [Run `health`](../commands/health.md)
+- [Check what the recording captured](info.md)
+- [Design index](README.md)

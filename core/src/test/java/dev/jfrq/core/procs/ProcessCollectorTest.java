@@ -17,6 +17,7 @@ import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.util.Count;
+import dev.jfrq.core.util.Glob;
 import dev.jfrq.core.util.Listing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -61,7 +62,7 @@ class ProcessCollectorTest {
     /// family table sums each family's commands; rates are per minute of the span.
     @Test
     void startsByCommandAndByFamily() {
-        final ProcessCollector c = new ProcessCollector(SiteKey.inPackages(List.of("com.app")));
+        final ProcessCollector c = new ProcessCollector(Glob.any(), SiteKey.inPackages(List.of("com.app")));
         final ThreadRef poll = new ThreadRef(1, "folder-poll");
         final ThreadRef job1 = new ThreadRef(2, "kit-jobs-1");
         final ThreadRef job2 = new ThreadRef(3, "kit-jobs-2");
@@ -82,15 +83,33 @@ class ProcessCollectorTest {
         final ProcessReport.Command git = r.commands().getFirst();
         assertEquals(4, git.starts());
         assertEquals("git -C /a status", git.example());
-        assertEquals(List.of(new Count("folder-poll", 3), new Count("kit-jobs-N", 1)),
+        // Each family by what --thread takes to select it: a family of one by its name, a pool by its glob.
+        assertEquals(List.of(new Count("folder-poll", 3), new Count("kit-jobs-*", 1)),
                 git.threads());
         assertEquals(List.of(new Count("com.app.Processes.run", 3),
                 new Count("com.app.Jobs.list", 1)), git.sites());
 
-        assertEquals(List.of(new ProcessReport.Family("folder-poll", 1, 3, List.of(new Count("git", 3))),
-                new ProcessReport.Family("kit-jobs-N", 2, 3, List.of(new Count("python3", 2),
-                        new Count("git", 1)))), r.families());
-        assertEquals("folder-poll 3, kit-jobs-N 1", Listing.listed(git.threads(), ProcessReport.SHOWN));
+        assertEquals(List.of(new ProcessReport.Family("folder-poll", 1, 3, List.of(new Count("git", 3)), List.of()),
+                new ProcessReport.Family("kit-jobs-*", 2, 3, List.of(new Count("python3", 2),
+                        new Count("git", 1)), List.of())), r.families());
+        assertEquals("folder-poll 3, kit-jobs-* 1", Listing.listed(git.threads(), ProcessReport.SHOWN));
+    }
+
+    /// `--thread` leaves another thread's starts out of every count; a family's glob that also selects
+    /// another family's starting thread names it.
+    @Test
+    void aThreadTheFilterLeavesOutStartsNothingAndAWideGlobSaysWhatElseItSelects() {
+        final ProcessCollector c = new ProcessCollector(Glob.of("kit-*"), SiteKey.culpritMethod());
+        final Stack s = stack("com.app.Jobs.run");
+        c.start(new ThreadRef(1, "kit-1"), T0, "git status", s);
+        c.start(new ThreadRef(2, "kit-2"), T0, "git status", s);
+        c.start(new ThreadRef(3, "kit-main"), T0, "git log", s);
+        c.start(new ThreadRef(4, "folder-poll"), T0, "git status", s);
+        c.finish(info());
+        final ProcessReport r = c.report();
+        assertEquals(3, r.starts());
+        assertEquals(List.of(new ProcessReport.Family("kit-*", 2, 2, List.of(new Count("git", 2)), List.of("kit-main")),
+                new ProcessReport.Family("kit-main", 1, 1, List.of(new Count("git", 1)), List.of())), r.families());
     }
 
     /// A rate under one per minute keeps two significant digits, one from one up keeps one decimal, none is `0.0`.
@@ -117,7 +136,7 @@ class ProcessCollectorTest {
     /// More distinct command lines than the name cache holds: the cache is emptied and every start still counts.
     @Test
     void theNameCacheIsBoundedAndLosesNoStart() {
-        final ProcessCollector c = new ProcessCollector(SiteKey.culpritMethod());
+        final ProcessCollector c = new ProcessCollector(Glob.any(), SiteKey.culpritMethod());
         final ThreadRef t = new ThreadRef(1, "fork-storm");
         final Stack s = stack("com.app.Fork.run");
         final int n = ProcessCollector.NAMES_CACHED * 2 + 3;
@@ -134,7 +153,7 @@ class ProcessCollectorTest {
     /// No start is an empty report with a zero rate, and asking before `finish` is an error.
     @Test
     void noStarts() {
-        final ProcessCollector c = new ProcessCollector(SiteKey.culpritMethod());
+        final ProcessCollector c = new ProcessCollector(Glob.any(), SiteKey.culpritMethod());
         assertThrows(IllegalStateException.class, c::report);
         c.finish(new RecordingInfo(Path.of("t.jfr"), new Interval(T0, T0), 1, Map.of(), Map.of(), Set.of(), List.of()));
         assertEquals(0, c.report().starts());

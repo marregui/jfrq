@@ -6,11 +6,16 @@ package dev.jfrq.core.stalls;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.function.Function;
 
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.stalls.Timeline.Pause;
 import dev.jfrq.core.util.Durations;
 
@@ -23,9 +28,16 @@ import dev.jfrq.core.util.Durations;
  * @param stalls    every stall found, longest first
  * @param pauses    JVM-wide pauses of at least the gap, in time order
  * @param warnings  things that limit what the analysis could see
+ * @param bucketNanos the resolution of {@link #timelines()}, positive, or {@link Series#AUTO}
  */
 public record StallReport(RecordingInfo info, long gapNanos, List<ThreadSummary> threads, List<Stall> stalls,
-                          List<Pause> pauses, List<String> warnings) {
+                          List<Pause> pauses, List<String> warnings, long bucketNanos) {
+
+    /** A report whose timelines take the {@code auto} width. */
+    public StallReport(final RecordingInfo info, final long gapNanos, final List<ThreadSummary> threads,
+                       final List<Stall> stalls, final List<Pause> pauses, final List<String> warnings) {
+        this(info, gapNanos, threads, stalls, pauses, warnings, Series.AUTO);
+    }
 
     /** What both renderers say when no watched thread has anything to judge it by. */
     public static final String NO_THREAD = "No thread matched that has a sample or a blocking event. `jfrq info` "
@@ -117,6 +129,15 @@ public record StallReport(RecordingInfo info, long gapNanos, List<ThreadSummary>
     private static final long WIDE_SPREAD = 10;
     /** How many threads in Java the sampler takes per period. */
     private static final int JAVA_PER_PERIOD = 5;
+
+    /** The stalls a whole read counted with time outside the span the file states. */
+    public OutsideSpan outside() {
+        final OutsideSpan.Counter counter = new OutsideSpan.Counter(info);
+        for (final Stall s : stalls) {
+            counter.add(s.interval());
+        }
+        return counter.done();
+    }
 
     /**
      * The verdict on the question itself, before any stall: which of the watched threads this
@@ -243,17 +264,26 @@ public record StallReport(RecordingInfo info, long gapNanos, List<ThreadSummary>
         Arrays.sort(cadences, 0, sampled);
         final long cadence = sampled == 0 ? 0 : cadences[sampled / 2];
         final String type = inNative ? "jdk.NativeMethodSample" : "jdk.ExecutionSample";
-        final long period = info.periodNanos(type);
+        // The longest period in force, as the analysis judged by (StallAnalysis.samplerPeriod).
+        final long period = info.largestPeriodNanos(type, StallAnalysis.RUN_FACTOR);
+        final List<RecordingInfo.Setting> periods = info.settingOver(type, "period");
         final StringBuilder sb = new StringBuilder(String.format(Locale.ROOT,
                 "on %d of %d threads, a stall no event explains is %s", limited.size(), threads.size(), seen(limited)));
+        if (periods.size() > 1) {
+            sb.append(" (the sampler's period changed: ").append(info.inWords(periods, RecordingInfo::asDuration))
+                    .append("; the longest that spaced samples, or left a silence a run cannot bridge, ")
+                    .append("is the one used)");
+        }
         if (cadence > 0) {
-            sb.append(String.format(Locale.ROOT, ": each is sampled %s every ~%s", inNative ? "in native code" : "in Java",
-                    Durations.format(cadence)));
+            sb.append(String.format(Locale.ROOT, ": each is sampled %s every ~%s",
+                    inNative ? "in native code" : "in Java", Durations.format(cadence)));
             if (period > 0 && cadence >= 2 * period) {
                 sb.append(inNative
                         ? String.format(Locale.ROOT, ", about %d threads in native code sharing the sampler's one "
-                                + "native slot per %s period", Math.round((double) cadence / period), Durations.format(period))
-                        : String.format(Locale.ROOT, ", about %d threads in Java sharing its %d Java slots per %s period",
+                                + "native slot per %s period", Math.round((double) cadence / period),
+                                Durations.format(period))
+                        : String.format(Locale.ROOT,
+                                ", about %d threads in Java sharing its %d Java slots per %s period",
                                 Math.round((double) JAVA_PER_PERIOD * cadence / period), JAVA_PER_PERIOD,
                                 Durations.format(period)));
             }
@@ -286,8 +316,10 @@ public record StallReport(RecordingInfo info, long gapNanos, List<ThreadSummary>
         final long reached = (long) (3 * (own + roundTrip * suggested / period));
         final String setting = type + "#period=" + suggested / MIN_SAMPLER_PERIOD + "ms";
         return reached <= gapNanos ? "Record with " + setting + " to see them from the gap"
-                : "Record with " + setting + (suggested == MIN_SAMPLER_PERIOD ? ", the shortest the sampler takes," : "")
-                        + " to see them from ~" + Durations.format(reached) + "; shorter ones only blocking events can show";
+                : "Record with " + setting
+                        + (suggested == MIN_SAMPLER_PERIOD ? ", the shortest the sampler takes," : "")
+                        + " to see them from ~" + Durations.format(reached)
+                        + "; shorter ones only blocking events can show";
     }
 
     /** Whether no watched thread had anything to judge it by: both renderers then say {@link #NO_THREAD}. */
@@ -404,5 +436,24 @@ public record StallReport(RecordingInfo info, long gapNanos, List<ThreadSummary>
         }
         out.sort(Comparator.comparingLong(Stall::start));
         return out;
+    }
+
+    /**
+     * Each thread's stalled time per {@code --bucket} over the window, built in one pass over the
+     * stalls: each stall split across the buckets it overlaps and any part outside the window in
+     * the bucket at that end ({@link Series.Builder#counted}), so a thread's series adds up to its
+     * {@link ThreadSummary#stalledNanos()}. A thread with no stall gets an empty series.
+     */
+    public Function<ThreadRef, Series> timelines() {
+        final Map<ThreadRef, Series.Builder> byThread = new HashMap<>();
+        for (final Stall s : stalls) {
+            byThread.computeIfAbsent(s.thread(), _ -> Series.over(info.span(), bucketNanos))
+                    .counted(s.start(), s.interval().end());
+        }
+        final Series empty = Series.over(info.span(), bucketNanos).build();
+        return thread -> {
+            final Series.Builder timeline = byThread.get(thread);
+            return timeline == null ? empty : timeline.build();
+        };
     }
 }

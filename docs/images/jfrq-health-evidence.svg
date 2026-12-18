@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="481" viewBox="0 0 860 481" role="img" aria-labelledby="title description">
+  <title id="title">Trace a finding to its evidence</title>
+  <desc id="description">Collections and pause phases feed GC findings. Post-GC heap and periodic readings feed trends. The throwable counter provides totals and the events supply rankings and creating paths. Outside-TLAB events and G1 region size identify humongous allocation sites. VM operation events supply durations and safepoint counts.</desc>
+  <defs>
+    <radialGradient id="ground" cx=".28" cy="0" r="1"><stop stop-color="#1B1B1B"/><stop offset="1" stop-color="#121212"/></radialGradient>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker>
+  </defs>
+  <rect width="860" height="481" rx="10" fill="url(#ground)"/>
+  <g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+    <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · HEALTH</text>
+    <text x="36" y="77" fill="#E8E8E8" font-size="34" font-weight="300">Trace a finding to its evidence</text>
+    <path d="M36 97 H824" stroke="#424850" />
+    <text x="36" y="132" fill="#AEB6C1" font-size="13" letter-spacing="1.7">RECORDED EVIDENCE</text>
+    <text x="420" y="132" fill="#E7C55A" font-size="13" letter-spacing="1.7">WHAT THE REPORT SHOWS</text>
+    <rect x="36" y="147" width="325" height="49" rx="4" fill="#1E1E1E" stroke="#424850"/>
+    <text x="51" y="178" fill="#E8E8E8" font-size="17" >Collections and pause phases</text>
+    <path d="M362 171 H403" stroke="#6F7883" marker-end="url(#arrow)"/>
+    <text x="420" y="167" fill="#E8E8E8" font-size="19" >GC findings</text>
+    <text x="420" y="189" fill="#A5AFBB" font-size="16" >Look for pauses and failed evacuations</text>
+    <rect x="36" y="205" width="325" height="49" rx="4" fill="#1E1E1E" stroke="#424850"/>
+    <text x="51" y="236" fill="#E8E8E8" font-size="17" >Post-GC heap and periodic readings</text>
+    <path d="M362 229 H403" stroke="#6F7883" marker-end="url(#arrow)"/>
+    <text x="420" y="225" fill="#E8E8E8" font-size="19" >Trends</text>
+    <text x="420" y="247" fill="#A5AFBB" font-size="16" >See what moved during the window</text>
+    <rect x="36" y="263" width="325" height="49" rx="4" fill="#1E1E1E" stroke="#424850"/>
+    <text x="51" y="294" fill="#E8E8E8" font-size="17" >Throwable counter and events</text>
+    <path d="M362 287 H403" stroke="#6F7883" marker-end="url(#arrow)"/>
+    <text x="420" y="283" fill="#E8E8E8" font-size="19" >Throwable totals and creating paths</text>
+    <text x="420" y="305" fill="#A5AFBB" font-size="16" >Trace a class to the code that created it</text>
+    <rect x="36" y="321" width="325" height="49" rx="4" fill="#1E1E1E" stroke="#424850"/>
+    <text x="51" y="352" fill="#E8E8E8" font-size="17">Outside-TLAB events and region size</text>
+    <path d="M362 345 H403" stroke="#6F7883" marker-end="url(#arrow)"/>
+    <text x="420" y="341" fill="#E8E8E8" font-size="19">Humongous allocation sites</text>
+    <text x="420" y="363" fill="#A5AFBB" font-size="16">Find objects larger than half a G1 region</text>
+    <rect x="36" y="379" width="325" height="49" rx="4" fill="#1E1E1E" stroke="#424850"/>
+    <text x="51" y="410" fill="#E8E8E8" font-size="17">VM operation events</text>
+    <path d="M362 403 H403" stroke="#6F7883" marker-end="url(#arrow)"/>
+    <text x="420" y="399" fill="#E8E8E8" font-size="19">Operations ranked by time</text>
+    <text x="420" y="421" fill="#A5AFBB" font-size="16">See how many ran at a safepoint</text>
+    <path d="M36 435 H824" stroke="#424850" />
+    <text x="36" y="461" fill="#A5AFBB" font-size="14">jfrq · docs/commands/health</text>
+  </g>
+</svg>

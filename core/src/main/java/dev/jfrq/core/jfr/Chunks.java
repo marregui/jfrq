@@ -22,12 +22,12 @@ import dev.jfrq.core.coll.Nulls;
  *   <li>the recording's <em>data span</em>: from the first chunk's start to the last
  *       chunk's end, independent of which events were subscribed and of any other
  *       recording that happened to be active in the JVM;</li>
- *   <li>a structural check: a chunk whose declared size runs past the end of the file,
- *       or whose last constant pool and metadata do not sit where its header says, was cut
- *       off or damaged, and a chunk whose file-state byte is not zero is one still being
- *       written. The JDK parser stops silently at the first, reading nothing after it,
- *       and waits forever at the second, which would turn a damaged file into an empty
- *       answer or a hung process.</li>
+ *   <li>a structural check: a chunk whose declared size runs past the end of the file or
+ *       past the start of a chunk inside it, or whose constant pools and metadata do not
+ *       sit where its header says, was cut off or damaged, and a chunk whose file-state
+ *       byte is not zero is one still being written. The JDK parser stops silently at the
+ *       first, reading nothing after it, and waits forever at the second, which would turn
+ *       a damaged file into an empty answer or a hung process.</li>
  * </ul>
  *
  * <p>A damaged chunk is not the end of the file: the scan looks for the next chunk header
@@ -52,6 +52,13 @@ public record Chunks(List<Header> headers, List<Damage> damaged) {
     private static final int COMPRESSED_INTS = 1;
     /** An event's size and type, compressed: two LEB128 numbers of at most nine bytes each. */
     private static final int EVENT_HEADER_MAX = 18;
+    /** A constant pool event's size, type, start, duration and delta: five numbers of at most nine bytes each. */
+    private static final int POOL_HEADER_MAX = 5 * 9;
+    /**
+     * The smallest constant pool event the JDK parser reads: one byte for each of those five numbers, the flush
+     * byte and the pool count.
+     */
+    private static final int POOL_EVENT_MIN = 7;
     private static final int SCAN_BLOCK = 64 * 1024;
 
     /**
@@ -126,7 +133,7 @@ public record Chunks(List<Header> headers, List<Damage> damaged) {
                     if (offset == 0) {
                         throw new IOException("not a Flight Recorder file: " + file);
                     }
-                    final long next = nextChunk(ch, offset + 1, length);
+                    final long next = nextChunk(ch, offset + 1, length, length);
                     damaged.add(new Damage(offset, next - offset, Nulls.LONG_NULL, 0));
                     offset = next;
                     continue;
@@ -146,13 +153,25 @@ public record Chunks(List<Header> headers, List<Damage> damaged) {
                 if (!isIntact(ch, buf, header, length)) {
                     // Cut off mid-write or mid-copy, possibly with another file appended, or a
                     // damaged size field. What follows may still be whole chunks.
-                    final long next = nextChunk(ch, offset + 1, length);
+                    final long next = nextChunk(ch, offset + 1, length, length);
                     damaged.add(new Damage(offset, next - offset, header.startNanos(), header.durationNanos()));
                     offset = next;
                     continue;
                 }
+                // A chunk cut inside its last pool keeps everything the checks read, and the chunk joined
+                // behind it starts before the declared end. Where no header sits at that end, a chunk that
+                // starts inside this one marks the cut; with none, this chunk is whole and the bytes after
+                // it are the damage.
+                final long end = offset + header.size();
+                final long inner = end == length || startsWithMagic(ch, buf, end) ? end
+                        : nextChunk(ch, offset + 1, end, length);
+                if (inner < end) {
+                    damaged.add(new Damage(offset, inner - offset, header.startNanos(), header.durationNanos()));
+                    offset = inner;
+                    continue;
+                }
                 headers.add(header);
-                offset += header.size();
+                offset = end;
             }
         }
         return new Chunks(headers, damaged);
@@ -166,16 +185,24 @@ public record Chunks(List<Header> headers, List<Damage> damaged) {
         buf.flip();
     }
 
+    private static boolean startsWithMagic(final FileChannel ch, final ByteBuffer buf, final long at)
+            throws IOException {
+        readFully(ch, buf, at);
+        return buf.limit() >= Integer.BYTES && buf.getInt(0) == MAGIC;
+    }
+
     private static Header header(final ByteBuffer buf, final long offset) {
         return new Header(offset, buf.getLong(8), buf.getLong(32), buf.getLong(40), buf.get(64) & 0xff);
     }
 
     /**
-     * Whether a finished chunk is what its header says: it fits in the file, and its last
-     * constant pool and its metadata, which the header points at, are events of those types
-     * that end inside the chunk. A chunk cut short and followed by another file has the right
-     * size by accident and the wrong bytes at both places. The size is compared as a
-     * remainder so a huge one cannot overflow.
+     * Whether a finished chunk is what its header says: it fits in the file, its metadata,
+     * which the header points at, is an event of that type that ends inside the chunk, and
+     * its constant pools chain back from the last one, which the header also points at, the
+     * way the JDK parser walks them. A chunk cut short and followed by another file has the
+     * right size by accident and mostly the wrong bytes at those places; where it has not,
+     * {@link #scan(Path)} finds the chunk that starts before its declared end. The size is
+     * compared as a remainder so a huge one cannot overflow.
      */
     private static boolean isIntact(final FileChannel ch, final ByteBuffer headerBuf, final Header h, final long length)
             throws IOException {
@@ -183,8 +210,57 @@ public record Chunks(List<Header> headers, List<Damage> damaged) {
             return false;
         }
         final boolean compressed = (headerBuf.get(HEADER_SIZE - 1) & COMPRESSED_INTS) != 0;
-        return isEvent(ch, h, headerBuf.getLong(16), CONSTANT_POOL, compressed)
+        return isPoolChain(ch, h, headerBuf.getLong(16), compressed)
                 && isEvent(ch, h, headerBuf.getLong(24), METADATA, compressed);
+    }
+
+    /**
+     * Whether the constant pools chain from {@code last} as the JDK parser walks them: each
+     * pool's delta leads to the one before it, and a delta of 0 ends the chain. Every step must
+     * land after the header on a pool event that ends before the pool it came from begins (the
+     * last one before the chunk ends). The first pool need not be the chunk's first event: the
+     * JVM writes it when it first needs one, which on JDK 11 can be well into the chunk.
+     */
+    private static boolean isPoolChain(final FileChannel ch, final Header h, final long last,
+            final boolean compressed) throws IOException {
+        final ByteBuffer buf = ByteBuffer.allocate(POOL_HEADER_MAX);
+        long position = last;
+        long end = h.size();
+        // Pools do not overlap and each takes at least POOL_EVENT_MIN bytes, so no chunk
+        // holds more than this many; a chain longer than that loops or is not one.
+        for (long steps = (h.size() - HEADER_SIZE) / POOL_EVENT_MIN; steps > 0; steps--) {
+            if (position < HEADER_SIZE || position >= end) {
+                return false;
+            }
+            buf.clear();
+            buf.limit((int) Math.min(POOL_HEADER_MAX, end - position));
+            while (buf.hasRemaining() && ch.read(buf, h.offset() + position + buf.position()) >= 0) {
+                // As in readFully.
+            }
+            buf.flip();
+            final long size = number(buf, compressed);
+            final long type = number(buf, compressed);
+            number(buf, compressed); // start
+            number(buf, compressed); // duration
+            final long delta = number(buf, compressed);
+            if (type != CONSTANT_POOL || size < POOL_EVENT_MIN || size > end - position) {
+                return false;
+            }
+            if (delta == 0) {
+                return true;
+            }
+            end = position;
+            position += delta;
+        }
+        return false;
+    }
+
+    /** One of an event's numbers, as the JDK parser reads a long; -1 when cut short. */
+    private static long number(final ByteBuffer buf, final boolean compressed) {
+        if (compressed) {
+            return leb128(buf);
+        }
+        return buf.remaining() >= 8 ? buf.getLong() : -1;
     }
 
     private static boolean isEvent(final FileChannel ch, final Header h, final long position, final long type,
@@ -230,17 +306,19 @@ public record Chunks(List<Header> headers, List<Damage> damaged) {
     }
 
     /**
-     * The first offset at or after {@code from} where a finished and intact chunk starts; the
-     * file length when there is none. The magic alone proves nothing: every flush writes a
-     * copy of the chunk header into the chunk, with the file-state byte of a chunk still being
-     * written, so a damaged chunk is full of headers that are not chunks. Those, and any four
-     * bytes of event data that happen to spell the magic, fail the checks a real chunk passes.
+     * The first offset at or after {@code from}, and before {@code until}, where a finished and
+     * intact chunk starts; {@code until} or more when there is none. The magic alone proves
+     * nothing: every flush writes a copy of the chunk header into the chunk, with the
+     * file-state byte of a chunk still being written, so a damaged chunk is full of headers
+     * that are not chunks. Those, and any four bytes of event data that happen to spell the
+     * magic, fail the checks a real chunk passes.
      */
-    private static long nextChunk(final FileChannel ch, final long from, final long length) throws IOException {
+    private static long nextChunk(final FileChannel ch, final long from, final long until, final long length)
+            throws IOException {
         final ByteBuffer block = ByteBuffer.allocate(SCAN_BLOCK);
         final ByteBuffer candidate = ByteBuffer.allocate(HEADER_SIZE);
         long base = from;
-        while (length - base >= HEADER_SIZE) {
+        while (base < until && length - base >= HEADER_SIZE) {
             block.clear();
             block.limit((int) Math.min(SCAN_BLOCK, length - base));
             while (block.hasRemaining() && ch.read(block, base + block.position()) >= 0) {
@@ -248,7 +326,7 @@ public record Chunks(List<Header> headers, List<Damage> damaged) {
             }
             block.flip();
             // Stop three bytes short so a magic that straddles two blocks is found in the second.
-            final int last = block.limit() - 4;
+            final int last = (int) Math.min(block.limit() - 4, until - base - 1);
             for (int i = 0; i <= last; i++) {
                 if (block.getInt(i) != MAGIC) {
                     continue;
@@ -268,7 +346,7 @@ public record Chunks(List<Header> headers, List<Damage> damaged) {
             }
             base += Math.max(1, last + 1);
         }
-        return length;
+        return until;
     }
 
     /** Whether some part of the file is not a readable chunk. */

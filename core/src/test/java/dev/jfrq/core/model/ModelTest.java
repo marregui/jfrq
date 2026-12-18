@@ -204,13 +204,10 @@ class ModelTest {
         }
     }
 
+    /// Rendering uses the display name and a missing recorded thread stays absent.
     @Test
-    void threadRefUsesNameForDisplay() {
-        final ThreadRef t = new ThreadRef(7, "event-loop-1");
-        assertEquals("event-loop-1", t.toString());
-        assertEquals(new ThreadRef(7, "event-loop-1"), t);
-        assertFalse(t.isVirtual());
-        assertTrue(new ThreadRef(8, "vt-1", true).isVirtual());
-        assertNull(ThreadRef.of(null));
+    void threadRefUsesNameForDisplayAndPreservesAbsence() {
+        assertEquals("event-loop-1", new ThreadRef(7, "event-loop-1").toString());
+        assertNull(ThreadRef.of(null, 0));
     }
 }

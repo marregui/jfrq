@@ -531,7 +531,7 @@ public final class StallAnalysis {
             final ThreadTimeline tl = ordered.getQuick(i);
             final Cadence cadence = Cadence.of(tl.samples(), period);
             final int before = stalls.size();
-            analyseThread(tl, cadence, windows, stalls, info.span());
+            analyseThread(tl, cadence, windows, stalls, info);
             final int busyRuns = alwaysBusyRuns(tl, stalls, before, period);
             if (busyRuns > 0) {
                 alwaysBusy.add(tl.thread().name() + " (" + busyRuns + " of its stalls, " + tl.samples().size()
@@ -704,11 +704,16 @@ public final class StallAnalysis {
                 + "): scheduled idle, not stalls; --idle none turns this off");
     }
 
-    /** The finer of the two sampler periods in the recording's settings, or 0 if unknown. */
+    /**
+     * The finer of the two sampler periods in the recording's settings, or 0 if unknown. Each is
+     * the longest in force in the window ({@link RecordingInfo#largestPeriodNanos}): a run chains
+     * samples up to three periods apart, and at the shorter of two periods the samples of the part
+     * recorded at the longer one fall apart into silences judged as stalls.
+     */
     static long samplerPeriod(final RecordingInfo info) {
         long period = 0;
         for (final int kind : SAMPLER_EVENTS) {
-            final long p = info.periodNanos(EventKinds.nameOf(kind));
+            final long p = info.largestPeriodNanos(EventKinds.nameOf(kind), RUN_FACTOR);
             if (p != Nulls.LONG_NULL && p > 0 && (period == 0 || p < period)) {
                 period = p;
             }
@@ -754,10 +759,8 @@ public final class StallAnalysis {
         return runs;
     }
 
-    private static void warnAlwaysBusy(final List<String> threads, final List<String> warnings) {
-        if (threads.isEmpty()) {
-            return;
-        }
+    /** The first {@link #SILENT_THREADS_SHOWN} of {@code threads}, then how many more there are. */
+    private static String shownNames(final List<String> threads) {
         final StringBuilder names = new StringBuilder();
         final int shown = Math.min(threads.size(), SILENT_THREADS_SHOWN);
         for (int i = 0; i < shown; i++) {
@@ -766,6 +769,14 @@ public final class StallAnalysis {
         if (threads.size() > shown) {
             names.append(" and ").append(threads.size() - shown).append(" more");
         }
+        return names.toString();
+    }
+
+    private static void warnAlwaysBusy(final List<String> threads, final List<String> warnings) {
+        if (threads.isEmpty()) {
+            return;
+        }
+        final String names = shownNames(threads);
         warnings.add((threads.size() == 1 ? "1 matching thread was" : threads.size() + " matching threads were")
                 + " never sampled at an idle point, so busy for the whole window (" + names + "): their BUSY and "
                 + "SATURATED stalls are one stretch of work, split wherever the samples paused; a batch thread's "
@@ -783,14 +794,7 @@ public final class StallAnalysis {
         if (silent.isEmpty()) {
             return;
         }
-        final StringBuilder names = new StringBuilder();
-        final int shown = Math.min(silent.size(), SILENT_THREADS_SHOWN);
-        for (int i = 0; i < shown; i++) {
-            names.append(i > 0 ? ", " : "").append(silent.get(i));
-        }
-        if (silent.size() > shown) {
-            names.append(" and ").append(silent.size() - shown).append(" more");
-        }
+        final String names = shownNames(silent);
         warnings.add(silent.size() + (silent.size() == 1 ? " matching thread has" : " matching threads have")
                 + " no samples and no blocking events, so nothing to judge by (" + names + "): the sampler "
                 + "visits only threads running Java or native code, and a thread blocked through the whole "
@@ -805,17 +809,32 @@ public final class StallAnalysis {
         final StringBuilder throttled = new StringBuilder();
         for (final int kind : THRESHOLDED_BLOCK_EVENTS) {
             final String type = EventKinds.nameOf(kind);
-            if (!info.isEnabled(type)) {
+            if (!info.isEnabledAnywhere(type)) {
                 continue;
             }
-            final long threshold = info.thresholdNanos(type);
-            if (threshold != Nulls.LONG_NULL && threshold > gap) {
-                warnings.add(type + " threshold " + Durations.format(threshold) + " exceeds gap "
-                        + Durations.format(gap) + ": shorter blocks of this kind are not in the file");
+            final List<RecordingInfo.Setting> thresholds = info.settingOver(type, "threshold");
+            boolean over = false;
+            boolean everywhere = true;
+            for (final RecordingInfo.Setting s : thresholds) {
+                final long threshold = Durations.parseNanosQuiet(s.value());
+                over |= threshold != Nulls.LONG_NULL && threshold > gap;
+                everywhere &= threshold != Nulls.LONG_NULL && threshold > gap;
             }
-            final String throttle = info.throttle(type).orElse(null);
-            if (throttle != null) {
-                throttled.append(throttled.isEmpty() ? "" : ", ").append(type).append(' ').append(throttle);
+            // A threshold that changed in the window is named with where each value starts, rather
+            // than the last one standing for all of it.
+            if (over && thresholds.size() == 1) {
+                warnings.add(type + " threshold " + RecordingInfo.asDuration(thresholds.getFirst().value())
+                        + " exceeds gap " + Durations.format(gap)
+                        + ": shorter blocks of this kind are not in the file");
+            } else if (over) {
+                warnings.add(type + " threshold " + info.inWords(thresholds, RecordingInfo::asDuration)
+                        + (everywhere ? ": each exceeds gap " : ": in part of " + info.spanName() + " it exceeds gap ")
+                        + Durations.format(gap)
+                        + ", and shorter blocks of this kind are not in the file where it does");
+            }
+            if (info.isThrottledAnywhere(type)) {
+                throttled.append(throttled.isEmpty() ? "" : ", ").append(type).append(' ')
+                        .append(info.inWords(info.settingOver(type, "throttle"), v -> v));
             }
         }
         if (!throttled.isEmpty()) {
@@ -894,7 +913,8 @@ public final class StallAnalysis {
     }
 
     private void analyseThread(final ThreadTimeline tl, final Cadence cadence, final Windows windows,
-                               final ObjList<Stall> stalls, final Interval span) {
+                               final ObjList<Stall> stalls, final RecordingInfo info) {
+        final Interval span = info.span();
         // 1. Event-based stalls: precise, independent of sampling.
         findTimerLoops(tl, span);
         final List<Block> blocks = tl.blocks();
@@ -902,10 +922,10 @@ public final class StallAnalysis {
         long claimedTo = Long.MIN_VALUE;
         for (int i = 0, n = blocks.size(); i < n; i++) {
             final Block b = blocks.get(i);
-            // A block that began before the recording, or was still running at its end, is in
-            // the file whole; only the part inside the span happened in the window the report
-            // is about, and the gap applies to that part.
-            final Interval inside = b.interval().clampTo(span);
+            // A block that began before the recording, or was still running at a window's end,
+            // is in the file whole; only the part RecordingInfo#clip keeps happened in what the
+            // report is about, and the gap applies to that part.
+            final Interval inside = info.clip(b.interval());
             if (inside.duration() >= gap) {
                 // A worker parked on its own empty queue is not stalled, it is unemployed. The
                 // block stays in the timeline below, because it is still what explains the
@@ -1331,12 +1351,12 @@ public final class StallAnalysis {
         }
         final StringBuilder note = new StringBuilder("; ");
         if ((edge & FROM_START) != 0 && silence.start() == tl.lifeStart()) {
-            note.append("from the thread's first moment in the recording");
+            note.append("from the thread's first moment in the span read");
             if ((edge & TO_END) != 0 && silence.end() == tl.lifeEnd()) {
                 note.append(" to its last, without a single sample");
             }
         } else if ((edge & TO_END) != 0 && silence.end() == tl.lifeEnd()) {
-            note.append("runs to the thread's last moment in the recording")
+            note.append("runs to the thread's last moment in the span read")
                     .append(tl.samples().isEmpty() ? ", which has no sample of it" : ", after its last sample")
                     .append(": a call still in progress when the recording stopped has written no event");
         } else {
@@ -1749,7 +1769,7 @@ public final class StallAnalysis {
                 top.stack, Evidence.SAMPLES, n);
     }
 
-    /** The culprit frame's {@link Frame#stableName()}, or {@link Absent#NO_STACK}; the name is built once per frame. */
+    /** The culprit frame as the culprit key names it, or {@link Absent#NO_STACK}; the name is built once per frame. */
     private String culpritName(final Stack stack) {
         final Frame culprit = stack.culpritOrNull();
         if (culprit == null) {
@@ -1761,7 +1781,7 @@ public final class StallAnalysis {
         }
         final int index = culpritNames.keyIndex(culprit);
         return index < 0 ? culpritNames.valueAtQuick(index)
-                : culpritNames.putAt(index, culprit, culprit.stableName());
+                : culpritNames.putAt(index, culprit, culpritKey.name(culprit));
     }
 
     static Verdict verdictOf(final BlockKind kind) {

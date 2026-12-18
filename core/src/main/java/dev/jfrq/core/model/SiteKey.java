@@ -9,7 +9,7 @@ import dev.jfrq.core.jfr.Absent;
 
 /**
  * What a stack is called when sites are ranked, and therefore which stacks are one row:
- * {@code alloc --sites}, {@code hot}, {@code procs}, {@code waits} and the sites of
+ * {@code alloc}, {@code hot}, {@code procs}, {@code waits} and the sites of
  * {@code stalls} share it.
  *
  * <p>A single logical allocation reaches the sampler down many different paths: the same
@@ -49,7 +49,15 @@ public interface SiteKey {
     /** The name this stack is ranked under; stacks with the same name are one row. */
     default String of(final Stack stack) {
         final int index = frameIndex(stack);
-        return index < 0 ? NO_STACK : method(stack.frameQuick(index));
+        return index < 0 ? NO_STACK : name(stack.frameQuick(index));
+    }
+
+    /**
+     * What a frame is called in this key's rows: its method, named without a hidden class's
+     * per-JVM address so a lambda's row is the same row in two recordings.
+     */
+    default String name(final Frame frame) {
+        return frame.stableName();
     }
 
     /**
@@ -73,16 +81,49 @@ public interface SiteKey {
      * everything below it is JDK code ({@code invokeLater}, not the {@code HashMap} inside it);
      * {@link #AT_SITE} when the site is the leaf. {@code hot} and {@code waits} split their sites by it.
      */
-    static String below(final Stack stack, final int at) {
+    default String below(final Stack stack, final int at) {
         if (at <= 0) {
             return AT_SITE;
         }
         for (int i = at - 1; i >= 0; i--) {
             if (!stack.frameQuick(i).isJdk()) {
-                return stack.frameQuick(i).stableName();
+                return name(stack.frameQuick(i));
             }
         }
-        return stack.frameQuick(at - 1).stableName();
+        return name(stack.frameQuick(at - 1));
+    }
+
+    /**
+     * This key with each frame named with its line number, {@code com.example.Parser.parse:123},
+     * where the recording has one: a native frame, which has none, and a hidden one, whose line
+     * {@link Frame#pretty()} does not print either, keep their plain name.
+     * Two lines of one method become two rows. {@code --lines} builds it.
+     */
+    default SiteKey withLines() {
+        final SiteKey plain = this;
+        return new SiteKey() {
+
+            @Override
+            public int frameIndex(final Stack stack) {
+                return plain.frameIndex(stack);
+            }
+
+            @Override
+            public String name(final Frame frame) {
+                final String method = plain.name(frame);
+                return frame.line() > 0 && !frame.isHidden() ? method + ':' + frame.line() : method;
+            }
+
+            @Override
+            public boolean fromApp() {
+                return plain.fromApp();
+            }
+
+            @Override
+            public String description() {
+                return plain.description() + ", with its line number";
+            }
+        };
     }
 
     /** The innermost non-JDK frame, without its line: {@code com.example.Parser.parse}. */
@@ -138,10 +179,5 @@ public interface SiteKey {
         }
         final char next = type.charAt(prefix.length());
         return next == '.' || next == '$';
-    }
-
-    /** Named without a hidden class's per-JVM address, so a lambda's row is the same row in two recordings. */
-    private static String method(final Frame frame) {
-        return frame.stableName();
     }
 }

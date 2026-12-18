@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.LongFunction;
 
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
@@ -22,6 +23,8 @@ import dev.jfrq.core.jfr.Absent;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.timeline.TimelineReport;
+import dev.jfrq.core.util.Bytes;
 import dev.jfrq.core.util.Durations;
 import dev.jfrq.core.util.Glob;
 
@@ -53,16 +56,34 @@ public final class RecordingSummary {
      * @param cpu          the family's share of the JVM's CPUs across the window ({@link ThreadCpu}); NaN when the
      *                     recording cannot say, which it cannot for a thread outside the census either
      * @param example      the first of them in name order
+     * @param alsoMatches  the other families the printed glob of this one selects threads of, by their printed
+     *                     names: {@code probe-*-thread-*} selects {@code probe-3-thread-main}, since a glob cannot
+     *                     tell a number from a name; empty for a family of one, printed as its literal name
      */
     public record Family(String name, int count, int seen, int virtual, int aliveAtStart, int started, int ended,
-                         int aliveAtEnd, int attached, double cpu, String example) {
+                         int aliveAtEnd, int attached, double cpu, String example, List<String> alsoMatches) {
+
+        public Family {
+            alsoMatches = List.copyOf(alsoMatches);
+        }
+
+        /** A family whose glob selects no other family. */
+        public Family(final String name, final int count, final int seen, final int virtual, final int aliveAtStart,
+                final int started, final int ended, final int aliveAtEnd, final int attached, final double cpu,
+                final String example) {
+            this(name, count, seen, virtual, aliveAtStart, started, ended, aliveAtEnd, attached, cpu, example,
+                    List.of());
+        }
     }
 
     /**
      * The setting in force for each of {@code types} that has one, as
      * {@code ExecutionSample 10.0 ms, NativeMethodSample 10.0 ms}: its threshold, else its
-     * period, else its throttle. Empty when none of them has any, and when the recording
-     * holds no settings at all ({@link RecordingInfo#hasSettings()} tells the two apart).
+     * period, else its throttle. A type the settings say was disabled in all of the span is
+     * {@code off}; one turned on or off inside it has where each state starts after its value,
+     * {@code ExecutionSample 10.0 ms (on from +0.000s, off from +5.000s)}. Empty when none of
+     * them has any, and when the recording holds no settings at all
+     * ({@link RecordingInfo#hasSettings()} tells the two apart).
      */
     public static String settings(final RecordingInfo info, final String... types) {
         return list(info, false, types);
@@ -80,12 +101,31 @@ public final class RecordingSummary {
     private static String list(final RecordingInfo info, final boolean throttles, final String... types) {
         final StringBuilder sb = new StringBuilder();
         for (final String t : types) {
-            final String value = throttles ? info.throttle(t).orElse(null)
-                    : info.threshold(t).map(Durations::format)
-                            .or(() -> info.period(t).map(Durations::format))
-                            .or(() -> info.setting(t, "throttle"))
-                            .orElse(null);
-            if (value == null) {
+            final String value;
+            final List<RecordingInfo.Setting> enabled = info.settingOver(t, "enabled");
+            if (throttles) {
+                value = info.isThrottledAnywhere(t) ? settingCell(info, t, "throttle") : "";
+            } else if (!enabled.isEmpty() && !info.isEnabledAnywhere(t)) {
+                // The settings say the type was disabled: that is an answer, unlike a type with none.
+                value = "off";
+            } else {
+                final String inForce;
+                if (info.threshold(t).isPresent() || isChanged(info, t, "threshold")) {
+                    inForce = settingCell(info, t, "threshold");
+                } else if (info.period(t).isPresent() || isChanged(info, t, "period")) {
+                    inForce = settingCell(info, t, "period");
+                } else {
+                    // A throttle of "off" lets every event through: said as such, it would read as a disabled type.
+                    inForce = info.setting(t, "throttle").map(v -> v.equals("off") ? "no limit" : v).orElse("");
+                }
+                if (enabled.size() > 1) {
+                    final String onOff = info.inWords(enabled, v -> Boolean.parseBoolean(v) ? "on" : "off");
+                    value = inForce.isEmpty() ? onOff : inForce + " (" + onOff + ")";
+                } else {
+                    value = inForce;
+                }
+            }
+            if (value.isEmpty()) {
                 continue;
             }
             if (!sb.isEmpty()) {
@@ -97,7 +137,41 @@ public final class RecordingSummary {
     }
 
     /**
-     * Every enabled event type whose threshold suppresses something, in name order. A threshold
+     * The {@code name} setting of the event type as a cell of the {@code info} table: {@code yes} or
+     * {@code no} for {@code enabled}, a duration for {@code threshold} and {@code period}. When it
+     * changed in the span, each value with where it starts ({@link RecordingInfo#inWords}), since the
+     * last alone would describe the whole span by its end; empty when the type has no such setting.
+     * Where the setting is unknown in part of the span, {@code unknown from +offset} among them, and
+     * {@code unknown} alone where nothing of it is known.
+     */
+    public static String settingCell(final RecordingInfo info, final String type, final String name) {
+        final List<RecordingInfo.Setting> over = info.settingOver(type, name);
+        if (over.size() > 1) {
+            return info.inWords(over, switch (name) {
+                case "enabled" -> v -> Boolean.parseBoolean(v) ? "yes" : "no";
+                case "threshold", "period" -> RecordingInfo::asDuration;
+                default -> v -> v;
+            });
+        }
+        if (over.isEmpty() && info.isUnknownAnywhere(type, name)) {
+            return "unknown";
+        }
+        return switch (name) {
+            case "enabled" -> info.settings().containsKey(type) ? (info.isEnabled(type) ? "yes" : "no") : "";
+            case "threshold" -> info.threshold(type).map(Durations::format).orElse("");
+            case "period" -> info.period(type).map(Durations::format).or(() -> info.setting(type, name)).orElse("");
+            case "throttle" -> info.throttle(type).orElse("");
+            default -> info.setting(type, name).orElse("");
+        };
+    }
+
+    private static boolean isChanged(final RecordingInfo info, final String type, final String name) {
+        return info.settingOver(type, name).size() > 1;
+    }
+
+    /**
+     * Every event type enabled in some part of the span whose threshold suppresses something in
+     * some part of it, in name order. A threshold
      * of zero lets every event through, so it is the absence of one: the JDK's own profiles set
      * it on dozens of types nobody chose, and listing those buried the handful that were chosen
      * under 41 entries. The zeroes are still in the per-type table, where they answer a
@@ -106,18 +180,32 @@ public final class RecordingSummary {
     public static String[] thresholded(final RecordingInfo info) {
         final List<String> types = new ArrayList<>();
         for (final String type : info.settings().keySet()) {
-            if (info.isEnabled(type) && info.threshold(type).filter(d -> !d.isZero()).isPresent()) {
+            if (info.isEnabledAnywhere(type) && isThresholdAnywhere(info, type)) {
                 types.add(type);
             }
         }
         return sorted(types);
     }
 
-    /** Every enabled event type that is throttled: those are sampled, so the file is not complete for them. */
+    /** Whether a threshold above zero was in force anywhere in the span: a later zero does not undo it. */
+    private static boolean isThresholdAnywhere(final RecordingInfo info, final String type) {
+        for (final RecordingInfo.Setting s : info.settingOver(type, "threshold")) {
+            final long nanos = Durations.parseNanosQuiet(s.value());
+            if (nanos != Nulls.LONG_NULL && nanos > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Every event type enabled and throttled in some part of the span: those are sampled, so the
+     * file is not complete for them there.
+     */
     public static String[] throttled(final RecordingInfo info) {
         final List<String> types = new ArrayList<>();
         for (final String type : info.settings().keySet()) {
-            if (info.isEnabled(type) && info.throttle(type).filter(v -> !v.isBlank()).isPresent()) {
+            if (info.isEnabledAnywhere(type) && info.isThrottledAnywhere(type)) {
                 types.add(type);
             }
         }
@@ -132,8 +220,10 @@ public final class RecordingSummary {
 
     /**
      * The threads in the file, folded into families by the numbers a pool varies per worker,
-     * in family order. {@code stalls} and {@code locks} take a {@code --thread} glob and this
-     * is the only place that can say what to pass them. The threads are those seen in events
+     * the largest family first, then in family order: {@code --top} cuts the table, and a cut
+     * in name order kept the Attach Listener and dropped the pools. {@code stalls} and {@code locks}
+     * take a {@code --thread} glob and this is the only place that can say what to pass them.
+     * The threads are those seen in events
      * and those only the census names: a thread parked through the whole window is in no
      * event, and is alive all the same. A family with a thread the census does not cover
      * ({@link ThreadCensus.Result#covered}: a virtual thread, a GC worker) has no life counts,
@@ -146,9 +236,11 @@ public final class RecordingSummary {
         addAll(all, census.started() == null ? null : census.started().keySet());
         addAll(all, census.ended() == null ? null : census.ended().keySet());
         addAll(all, census.aliveAtEnd());
+        // Keyed by the glob, which escapes a literal '*', so 'pool-1-worker-N' and 'pool-3-worker-2' are
+        // two families; keyed by family() they were one, as both fold to 'pool-N-worker-N'.
         final Map<String, List<ThreadRef>> families = new TreeMap<>();
         for (final ThreadRef t : all) {
-            families.computeIfAbsent(family(t.name()), _ -> new ArrayList<>()).add(t);
+            families.computeIfAbsent(glob(t.name()), _ -> new ArrayList<>()).add(t);
         }
         final List<Family> out = new ArrayList<>(families.size());
         for (final Map.Entry<String, List<ThreadRef>> e : families.entrySet()) {
@@ -165,7 +257,8 @@ public final class RecordingSummary {
                 measured |= !Double.isNaN(share);
                 cpu += Double.isNaN(share) ? 0 : share;
             }
-            out.add(new Family(e.getKey(), threads.size(), count(threads, info.threads()), virtual,
+            out.add(new Family(family(threads.getFirst().name()), threads.size(), count(threads, info.threads()),
+                    virtual,
                     outside ? Nulls.INT_NULL : count(threads, census.aliveAtStart()),
                     outside ? Nulls.INT_NULL : events(threads, census.started()),
                     outside ? Nulls.INT_NULL : events(threads, census.ended()),
@@ -174,8 +267,11 @@ public final class RecordingSummary {
                     // The readings stand on their own, census or not. A Java thread with none used under a
                     // millisecond a period; a family outside the census with none (a collector's threads,
                     // virtual threads) is not measured at all.
-                    !census.cpu().isKnown() || outside && !measured ? Double.NaN : cpu, threads.getFirst().name()));
+                    !census.cpu().isKnown() || outside && !measured ? Double.NaN : cpu, threads.getFirst().name(),
+                    alsoMatches(e.getKey(), families)));
         }
+        // Stable: equal counts keep the TreeMap's family order.
+        out.sort(Comparator.comparingInt(Family::count).reversed());
         return out;
     }
 
@@ -243,13 +339,13 @@ public final class RecordingSummary {
     }
 
     /**
-     * One family's row under {@link #familyHeaders}. A family of one is named by its thread,
-     * since {@code event-loop-N} is not a name {@code --thread} can match; a larger one by its
-     * pattern with a {@code *}, and its first thread as the example.
+     * One family's row under {@link #familyHeaders}. Each is named by what {@code --thread}
+     * takes to select it: a family of one by its thread, a larger one by its glob
+     * ({@code event-loop-*}), with its first thread as the example.
      */
     public static Object[] familyCells(final Family f, final ThreadCensus.Result census, final List<Family> families) {
         final List<Object> cells = new ArrayList<>(11);
-        cells.add(f.count() > 1 ? f.name() + "*" : f.example());
+        cells.add(selector(f.example(), f.count()));
         cells.add(f.count());
         cells.add(f.seen());
         if (hasVirtual(families)) {
@@ -296,6 +392,11 @@ public final class RecordingSummary {
                     + "starts carry no stack and no parent thread. Each attach is a thread of its own, so a library "
                     + "that attaches for every callback starts one each time. The java launcher attaches main.");
         }
+        for (final Family f : families) {
+            if (!f.alsoMatches().isEmpty()) {
+                notes.add(alsoMatchesNote(glob(f.example()), f.alsoMatches()));
+            }
+        }
         if (census.cpu().isKnown()) {
             notes.add("CPU: the share of the JVM's CPUs (the machine's, unless -XX:ActiveProcessorCount, a container "
                     + "limit or a CPU affinity mask sets fewer) across the window, from jdk.ThreadCPULoad"
@@ -303,6 +404,61 @@ public final class RecordingSummary {
                     + "(the collector's threads, virtual threads).");
         }
         return notes;
+    }
+
+    /**
+     * Fills, per family glob of {@code familyThreads}, its threads in {@link ThreadRef#ORDER} into {@code members}
+     * and what {@code --thread} takes to select it ({@link #selector}) into {@code selectors}.
+     */
+    public static void selectors(final Map<String, Set<ThreadRef>> familyThreads,
+            final Map<String, List<ThreadRef>> members, final Map<String, String> selectors) {
+        for (final Map.Entry<String, Set<ThreadRef>> e : familyThreads.entrySet()) {
+            final List<ThreadRef> sorted = new ArrayList<>(e.getValue());
+            sorted.sort(ThreadRef.ORDER);
+            members.put(e.getKey(), sorted);
+            selectors.put(e.getKey(), selector(sorted.getFirst().name(), sorted.size()));
+        }
+    }
+
+    /**
+     * What {@code --thread} takes to select a family of {@code count} threads whose first is
+     * {@code example}: a family of one by its thread's name, a larger one by its glob
+     * ({@code event-loop-*}). {@code info}, {@code hot} and {@code procs} print a family by it.
+     */
+    public static String selector(final String example, final int count) {
+        return count > 1 ? glob(example) : literal(example);
+    }
+
+    /** The note under a family table for a family whose glob also selects threads of {@code also}. */
+    public static String alsoMatchesNote(final String selector, final List<String> also) {
+        return selector + " also matches " + String.join(", ", also)
+                + " (a glob cannot tell a number from a name); name the threads to select one family alone.";
+    }
+
+    /**
+     * The other families of {@code families}, keyed by {@link #glob}, that the glob {@code key}
+     * selects a thread of, by their printed names ({@link #selector}); every thread of every
+     * other family is tried, not one example. None for a family of one, printed literally.
+     */
+    public static List<String> alsoMatches(final String key, final Map<String, List<ThreadRef>> families) {
+        if (families.get(key).size() == 1) {
+            return List.of();
+        }
+        final Glob glob = Glob.of(key);
+        final List<String> also = new ArrayList<>();
+        for (final Map.Entry<String, List<ThreadRef>> other : families.entrySet()) {
+            if (other.getKey().equals(key)) {
+                continue;
+            }
+            for (final ThreadRef t : other.getValue()) {
+                if (glob.test(t.name())) {
+                    also.add(other.getValue().size() > 1 ? other.getKey()
+                            : literal(other.getValue().getFirst().name()));
+                    break;
+                }
+            }
+        }
+        return also;
     }
 
     /** The windows {@link #starts} reports the busiest of: a burst, and a sustained second. */
@@ -314,7 +470,7 @@ public final class RecordingSummary {
      * which code. A pool that makes one thread per task when none is idle shows as a count of
      * starts far above its size and a burst of them in a hundred milliseconds; the code that
      * submitted the tasks is the creator. The creator is the innermost frame outside the JDK in
-     * the starting thread's stack, the same rule {@code alloc --sites} uses, since the frames
+     * the starting thread's stack, the same rule {@code alloc}'s site table uses, since the frames
      * above it ({@code Thread.start}, a pool's {@code addWorker}) are the same for every pool.
      *
      * @param top creators listed, the most starts first
@@ -390,6 +546,22 @@ public final class RecordingSummary {
         }
     }
 
+    /**
+     * The part of the recording {@code --from}/{@code --to} chose, as both renderers print it:
+     * {@code +30.000s 15:15:08.631Z to +60.000s 15:15:38.631Z, 30.0 s of 2m22s}, in offsets
+     * that paste back into the options.
+     */
+    public static String window(final RecordingInfo info) {
+        return Durations.at(info.startNanos(), info.originNanos()) + " to " + Durations.at(info.endNanos(),
+                info.originNanos()) + ", " + Durations.format(info.span().duration()) + " of "
+                + Durations.format(info.fileSpan().duration());
+    }
+
+    /** Where an absence was looked for: {@code in the window} under {@code --from}/{@code --to}. */
+    public static String scope(final RecordingInfo info) {
+        return "in " + info.spanName();
+    }
+
     /** What a creator is, in the words both renderers print above them. */
     public static final String CREATOR_RULE = "the innermost frame outside the JDK in the stack of the thread that "
             + "started it";
@@ -398,9 +570,10 @@ public final class RecordingSummary {
      * {@code 2155 starts of 2155 threads from +5.200s 11:37:19.748Z to +1056.0s ...}, as both
      * renderers print it; says so when there were none.
      */
-    public static String startsLine(final Starts s, final long recordingStart) {
+    public static String startsLine(final Starts s, final RecordingInfo info) {
+        final long recordingStart = info.originNanos();
         if (s.starts() == 0) {
-            return "no jdk.ThreadStart of a thread matching " + s.glob() + " in the recording";
+            return "no jdk.ThreadStart of a thread matching " + s.glob() + " " + scope(info);
         }
         return s.starts() + (s.starts() == 1 ? " start" : " starts") + " of " + s.threads()
                 + (s.threads() == 1 ? " thread" : " threads") + ", from " + Durations.at(s.firstNanos(), recordingStart)
@@ -415,6 +588,28 @@ public final class RecordingSummary {
 
     private static String peak(final Peak p, final long recordingStart) {
         return p.count() + " in " + Durations.format(p.windowNanos()) + " from " + Durations.at(p.startNanos(), recordingStart);
+    }
+
+    /** What the marks of a {@code timeline} cell mean, in the words both renderers print under the table. */
+    public static final String TIMELINE_LEGEND = "~ partial evidence: recorded over part of the bucket only, one of "
+            + "the column's event types off, or estimated; off: not recorded, which is not zero";
+
+    /**
+     * A {@code timeline} row as both renderers print it: {@code from}, then each quantity in its
+     * unit, {@code off} where its events were not recorded over the bucket (which is not 0) and
+     * marked {@code ~} where its evidence is partial.
+     */
+    public static Object[] timelineCells(final String from, final TimelineReport.Row row) {
+        return new Object[] {from, timelineCell(row.cpuSamples(), Long::toString),
+                timelineCell(row.gcPauseNanos(), Durations::format), timelineCell(row.allocationBytes(), Bytes::format),
+                timelineCell(row.lockWaitNanos(), Durations::format)};
+    }
+
+    static String timelineCell(final TimelineReport.Cell cell, final LongFunction<String> format) {
+        if (cell.isOff()) {
+            return "off";
+        }
+        return (cell.isPartial() ? "~" : "") + format.apply(cell.value());
     }
 
     /** What a creator row says for a thread native code attached: its start has no stack to name a site. */
@@ -547,8 +742,9 @@ public final class RecordingSummary {
     /**
      * Thread names for a table cell or a line, as every renderer prints them: all of them when
      * they are at most {@code shown}; otherwise the threads of one pool are one entry,
-     * {@code ForkJoinPool.commonPool-worker-N* (11 threads)}, named as the families table names
-     * it, and the entries past {@code shown} are counted. Four workers of one pool by name made a
+     * {@code ForkJoinPool.commonPool-worker-* (11 threads)}, named by the glob {@code --thread}
+     * selects them with, as the families table names it, and the entries past {@code shown} are
+     * counted. Four workers of one pool by name made a
      * 251-character row that still said "+7 more"; two event loops folded into a pattern lost
      * the names for nothing.
      */
@@ -559,15 +755,23 @@ public final class RecordingSummary {
                 entries.add(t.name());
             }
         } else {
+            // Grouped by the glob itself, as the families table is: folding to N would put
+            // pool-N-worker-3 and pool-1-worker-N in one entry no glob selects whole.
             final Map<String, List<String>> families = new LinkedHashMap<>();
             for (final ThreadRef t : threads) {
-                families.computeIfAbsent(family(t.name()), _ -> new ArrayList<>()).add(t.name());
+                families.computeIfAbsent(glob(t.name()), _ -> new ArrayList<>()).add(t.name());
             }
             for (final Map.Entry<String, List<String>> f : families.entrySet()) {
                 final List<String> members = f.getValue();
-                entries.add(members.size() == 1 ? members.getFirst()
-                        : (f.getKey().equals(members.getFirst()) ? f.getKey() : f.getKey() + "*")
-                                + " (" + members.size() + " threads)");
+                if (members.size() == 1) {
+                    entries.add(members.getFirst());
+                } else if (reachesAnother(f.getKey(), families)) {
+                    // pool-*-worker-N also selects pool-N-worker-N: the names, then, not a glob that
+                    // selects more threads than it counts.
+                    entries.addAll(members);
+                } else {
+                    entries.add(f.getKey() + " (" + members.size() + " threads)");
+                }
             }
         }
         final StringBuilder sb = new StringBuilder();
@@ -579,6 +783,21 @@ public final class RecordingSummary {
             sb.append(i > 0 ? ", " : "").append(entries.get(i));
         }
         return sb.toString();
+    }
+
+    /** Whether the glob {@code key} selects a thread of a group other than its own. */
+    private static boolean reachesAnother(final String key, final Map<String, List<String>> groups) {
+        final Glob glob = Glob.of(key);
+        for (final Map.Entry<String, List<String>> other : groups.entrySet()) {
+            if (!other.getKey().equals(key)) {
+                for (final String name : other.getValue()) {
+                    if (glob.test(name)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /**

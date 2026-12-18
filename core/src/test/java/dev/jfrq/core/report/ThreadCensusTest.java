@@ -170,6 +170,29 @@ class ThreadCensusTest {
         assertEquals(1, family.aliveAtEnd());
     }
 
+    /// A recording whose first chunk had the lifetime events off and the second on: the lives in the
+    /// first chunk are missing, so starts and ends are unknown, though the file's last settings and
+    /// the events in it say they were recorded.
+    @Test
+    void livesRecordedInPartOfTheRecordingAreUnknown() throws Exception {
+        final Path file = JfrFixtures.recordTwoChunks(dir, "census-later", r -> {
+            r.disable("jdk.ThreadStart");
+            r.disable("jdk.ThreadEnd");
+            r.enable("jdk.ThreadAllocationStatistics").with("period", "everyChunk");
+        }, () -> JfrFixtures.onThread("unseen", () -> JfrFixtures.sleep(1)), r -> {
+            r.enable("jdk.ThreadStart");
+            r.enable("jdk.ThreadEnd");
+        }, () -> {
+            JfrFixtures.onThread("seen", () -> JfrFixtures.sleep(1));
+            JfrFixtures.sleep(300);
+        });
+        final ThreadCensus census = new ThreadCensus();
+        final RecordingInfo info = JfrReader.read(file, census);
+        assertTrue(info.isEnabled("jdk.ThreadStart") && info.has("jdk.ThreadStart"));
+        assertNull(census.result().started(), census.result().toString());
+        assertNull(census.result().ended(), census.result().toString());
+    }
+
     @Test
     void aStartWithNeitherParentNorStackIsAnAttachAndTheStartsKeepTheirOrder() {
         final ThreadCensus census = new ThreadCensus();
@@ -270,7 +293,7 @@ class ThreadCensusTest {
     private static void await(final CountDownLatch latch) {
         try {
             latch.await();
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
     }

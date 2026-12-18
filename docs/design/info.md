@@ -1,5 +1,11 @@
 # Design: `info`
 
+![Event counts, settings, chunk headers and thread events give the recording span and thread census.](../images/jfrq-design-info.svg)
+
+## In one paragraph
+
+`info` reads chunk headers, event counts, recorded settings and thread events. Its report shows the file span, which evidence is available and what the recording says about its threads.
+
 Part of the [design](README.md). What `info` reports about the file and its threads: settings, thread families and their census, attached threads, CPU per family, and thread starts.
 
 **Thresholds and throttles.** The thresholds and throttles it prints are derived from the settings in the
@@ -11,9 +17,9 @@ and the line now leaves those out and sorts by name, so two runs of the same fil
 the same line and two reports diff. The zeroes are still in the per-type table below,
 where they are a fact about one event type rather than a claim about the recording. The
 thread count is the threads *seen in events*, which is why it moves with the window's activity rather than matching a thread dump, and it is
-labelled as such; the `THREADS` section folds them into families by replacing each run
-of digits with `N`, because that is what a pool varies per worker and what a `--thread`
-glob has to match.
+labelled as such. Internally, family keys replace digit runs with `N`. The text
+`THREADS` table prints a selector accepted by `--thread`, and notes when the
+selector can also reach another family's threads.
 
 **The census.** Seen is not alive, and on a live node the difference read as a leak: one family was 28
 threads in one window and 42 in the next, another 39 then 64, while `jstack` a minute
@@ -98,10 +104,16 @@ reading is left out too, and the line under the table counts both kinds.
 **Starts of `--thread`.** `info --thread GLOB` counts the starts of the matching threads, the
 most in any 100 ms and in any second (a window is half open, so two starts one window apart
 are in different windows) and when, and groups them by creator: the innermost frame outside
-the JDK in the starting thread's stack, the rule `alloc --sites` uses, since `Thread.start`
+the JDK in the starting thread's stack, the default naming rule `alloc` uses, since `Thread.start`
 and a pool's `addWorker` are the same for every pool. The stack shown starts at that frame.
 The threads that ran a creator are listed in name order (ties by thread id), so two runs over
 one file print the same list and fold the same pools when it is over the cap.
 On a server under overload, its cached pool's threads started 470 times in 100 ms, and 1 890 of
 1 891 starts came from `MoreExecutors$ListeningDecorator.execute`, a future listener
 dispatched to a pool that makes a thread whenever none is idle.
+
+## Where next
+
+- [Run `info`](../commands/info.md)
+- [Read about JVM findings and their evidence](health.md)
+- [Design index](README.md)

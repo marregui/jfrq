@@ -14,7 +14,11 @@ import org.junit.jupiter.api.Test;
 import dev.jfrq.core.alloc.AllocationDiff;
 import dev.jfrq.core.alloc.AllocationReport;
 import dev.jfrq.core.coll.Nulls;
+import dev.jfrq.core.health.HealthReport;
+import dev.jfrq.core.health.ThreadCpu;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
+import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.model.Frame;
 import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.SiteKey;
@@ -25,6 +29,7 @@ import dev.jfrq.core.stalls.StallReport;
 import dev.jfrq.core.stalls.Timeline.Pause;
 import dev.jfrq.core.stalls.Timeline.PauseKind;
 import dev.jfrq.core.util.Glob;
+import dev.jfrq.core.waits.WaitReport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -122,6 +127,9 @@ class JsonTest {
         assertEquals(2_000 * MS, recording.get("durationNanos"));
         assertEquals(List.of("a file warning"), recording.get("warnings"));
         assertEquals(50 * MS, doc.get("gapNanos"));
+        // A sleep or park may read 1 % short of its timeout and still have waited it out; the
+        // recording's own clock error is not measured, so the margin says it is the fallback.
+        assertEquals(0.01, doc.get("timerMargin"));
         assertEquals(20 * MS, map(doc, "samplingPeriodNanos").get("native"));
         assertNull(map(doc, "samplingPeriodNanos").get("java"));
         assertEquals(10 * MS, map(doc, "thresholdNanos").get("jdk.JavaMonitorEnter"));
@@ -177,8 +185,9 @@ class JsonTest {
 
     @Test
     void everyFamilyGlobMatchesItsThreadsAndAThreadOfOneMatchesOnlyItself() {
-        final List<ThreadRef> threads = List.of(new ThreadRef(1, "pool-3-thread-1"), new ThreadRef(2, "pool-12-thread-7"),
-                new ThreadRef(3, "Netty-worker-1"), new ThreadRef(4, "Netty-worker-2"), new ThreadRef(5, "G1 Main Marker"),
+        final List<ThreadRef> threads = List.of(new ThreadRef(1, "pool-3-thread-1"),
+                new ThreadRef(2, "pool-12-thread-7"), new ThreadRef(3, "Netty-worker-1"),
+                new ThreadRef(4, "Netty-worker-2"), new ThreadRef(5, "G1 Main Marker"),
                 new ThreadRef(6, "odd[1]*,name"), new ThreadRef(7, "odd[2]*,name"), new ThreadRef(8, "main"),
                 new ThreadRef(9, "Netty-worker-main"), new ThreadRef(10, " idle "));
         final RecordingInfo recording = new RecordingInfo(Path.of("a.jfr"), new Interval(0, 1), 1, Map.of(), Map.of(),
@@ -208,6 +217,41 @@ class JsonTest {
         assertNull(map(doc, "threadsAlive").get("atEnd"));
     }
 
+    /// A file that joins a run without settings to one with them, either way round: where a setting is
+    /// unknown in part of the span, `changes` lists it with `null` from where it is unknown, and `enabled`
+    /// is `null` where it is unknown at the span's end.
+    @Test
+    void aSettingUnknownInPartIsListedWithNullWhereUnknown() {
+        final long second = 1_000_000_000L;
+        final Interval span = new Interval(5 * second, 7 * second);
+        final Map<String, List<RecordingInfo.Setting>> history = Map.of(
+                "jdk.ThreadSleep", List.of(new RecordingInfo.Setting(5 * second, "enabled", null),
+                        new RecordingInfo.Setting(6 * second, "enabled", "true")),
+                "jdk.ThreadPark", List.of(new RecordingInfo.Setting(5 * second, "enabled", "true"),
+                        new RecordingInfo.Setting(6 * second, "enabled", null)));
+        final RecordingInfo recording = new RecordingInfo(Path.of("fwd.jfr"), span, 2,
+                Map.of("jdk.ThreadSleep", 3L, "jdk.ThreadPark", 2L),
+                Map.of("jdk.ThreadSleep", Map.of("enabled", "true"), "jdk.ThreadPark", Map.of("enabled", "true")),
+                Set.of(), List.of(), span, history);
+        final Map<String, Object> doc = JsonParser.object(Json.info(recording, ThreadCensus.Result.UNKNOWN, "9.9.9"));
+        assertEquals(2L, doc.get("schema"));
+        final List<Map<String, Object>> types = list(doc, "eventTypes");
+        final Map<String, Object> sleep = types.get(0);
+        assertEquals("jdk.ThreadSleep", sleep.get("type"));
+        assertEquals(true, sleep.get("enabled"));
+        final List<Map<String, Object>> changes = list(sleep, "changes");
+        assertEquals(2, changes.size(), changes.toString());
+        assertEquals("enabled", changes.get(0).get("setting"));
+        assertEquals(0L, changes.get(0).get("atOffsetNanos"));
+        assertTrue(changes.get(0).containsKey("value") && changes.get(0).get("value") == null, changes.toString());
+        assertEquals(second, changes.get(1).get("atOffsetNanos"));
+        assertEquals("true", changes.get(1).get("value"));
+        final Map<String, Object> park = types.get(1);
+        assertEquals("jdk.ThreadPark", park.get("type"));
+        assertTrue(park.containsKey("enabled") && park.get("enabled") == null, park.toString());
+        assertEquals(2, list(park, "changes").size(), park.toString());
+    }
+
     @Test
     void aDiffHasNoRatioWhereTheBaselineHadNothing() {
         final AllocationReport before = new AllocationReport(info(), "jdk.ObjectAllocationSample", 0, 0, 0, Map.of(),
@@ -215,7 +259,7 @@ class JsonTest {
         final AllocationReport after = new AllocationReport(info(), "jdk.ObjectAllocationSample", 2_000, 10, 10,
                 Map.of(), Map.of("worker-1", 2_000L), Map.of("byte[]", 2_000L), Map.of(), Map.of(), Map.of(),
                 AllocationReport.Support.NONE);
-        final Map<String, Object> doc = JsonParser.object(Json.allocDiff(new AllocationDiff(before, after), 15, false,
+        final Map<String, Object> doc = JsonParser.object(Json.allocDiff(new AllocationDiff(before, after), 15,
                 SiteKey.culpritMethod(), "9.9.9"));
         final Map<String, Object> thread = list(doc, "threads").getFirst();
         assertEquals("worker-1", thread.get("thread"));
@@ -227,5 +271,94 @@ class JsonTest {
         assertEquals("rec.jfr", map(map(doc, "baseline"), "recording").get("file"));
         assertEquals("rec.jfr", map(doc, "recording").get("file"));
         assertEquals(1_000L, map(doc, "change").get("bytesPerSecondAfter"));
+    }
+
+    /// A threshold that changed in the span: locks keeps the value at the end beside where each value applied,
+    /// and names what its sites are called.
+    @Test
+    @SuppressWarnings("unchecked") // JsonParser gives nested objects as Map<String, Object>
+    void locksSayWhereAChangedThresholdAppliedAndWhatTheirSitesAreNamedBy() {
+        final Interval span = new Interval(0, 1_000 * MS);
+        final RecordingInfo info = new RecordingInfo(Path.of("rec.jfr"), span, 2, Map.of(),
+                Map.of("jdk.JavaMonitorEnter", Map.of("enabled", "true", "threshold", "0 ns")), Set.of(), List.of(),
+                span, Map.of("jdk.JavaMonitorEnter", List.of(new RecordingInfo.Setting(14 * MS, "threshold", "20 ms"),
+                        new RecordingInfo.Setting(500 * MS, "threshold", "0 ns"))));
+        final Map<String, Object> doc = JsonParser.object(Json.locks(
+                new ContentionReport(info, List.of()), 5, false, "9.9.9"));
+        final List<Map<String, Object>> changes = (List<Map<String, Object>>)
+                ((Map<String, Object>) doc.get("thresholdChanges")).get("jdk.JavaMonitorEnter");
+        assertEquals(List.of("20 ms", "0 ns"), changes.stream().map(c -> c.get("value")).toList());
+        assertEquals(500 * MS, ((Number) changes.get(1).get("atOffsetNanos")).longValue());
+        assertEquals(SiteKey.culpritMethod().description(), doc.get("siteKey"));
+        // A threshold that did not change adds nothing.
+        final Map<String, Object> steady = JsonParser.object(Json.locks(new ContentionReport(
+                new RecordingInfo(Path.of("rec.jfr"), span, 1, Map.of(), Map.of(), Set.of(), List.of()), List.of()),
+                5, false, "9.9.9"));
+        assertNull(steady.get("thresholdChanges"));
+    }
+
+    /// waits, stalls and health say where a changed setting applied, as locks does; a value set while its
+    /// type was off applied to nothing and is not listed.
+    @Test
+    void waitsStallsAndHealthSayWhereAChangedSettingApplied() {
+        final Interval span = new Interval(0, 1_000 * MS);
+        final RecordingInfo info = new RecordingInfo(Path.of("rec.jfr"), span, 2, Map.of(),
+                Map.of("jdk.ThreadPark", Map.of("enabled", "true", "threshold", "0 ns"),
+                        "jdk.ExecutionSample", Map.of("enabled", "true", "period", "10 ms"),
+                        "jdk.JavaExceptionThrow", Map.of("enabled", "true", "throttle", "100/s"),
+                        "jdk.ThreadSleep", Map.of("enabled", "true", "threshold", "20 ms"),
+                        "jdk.JavaMonitorWait", Map.of("enabled", "false", "threshold", "0 ns")),
+                Set.of(), List.of(), span, Map.of(
+                        "jdk.ThreadPark", List.of(new RecordingInfo.Setting(14 * MS, "threshold", "20 ms"),
+                                new RecordingInfo.Setting(500 * MS, "threshold", "0 ns")),
+                        "jdk.ExecutionSample", List.of(new RecordingInfo.Setting(14 * MS, "period", "20 ms"),
+                                new RecordingInfo.Setting(600 * MS, "period", "10 ms")),
+                        "jdk.JavaExceptionThrow", List.of(new RecordingInfo.Setting(14 * MS, "throttle", "off"),
+                                new RecordingInfo.Setting(700 * MS, "throttle", "100/s")),
+                        // 90 ms while off: only 20 ms applied.
+                        "jdk.ThreadSleep", List.of(new RecordingInfo.Setting(14 * MS, "enabled", "true"),
+                                new RecordingInfo.Setting(14 * MS, "threshold", "20 ms"),
+                                new RecordingInfo.Setting(200 * MS, "enabled", "false"),
+                                new RecordingInfo.Setting(200 * MS, "threshold", "90 ms"),
+                                new RecordingInfo.Setting(400 * MS, "enabled", "true"),
+                                new RecordingInfo.Setting(400 * MS, "threshold", "20 ms")),
+                        "jdk.JavaMonitorWait", List.of(new RecordingInfo.Setting(14 * MS, "enabled", "true"),
+                                new RecordingInfo.Setting(14 * MS, "threshold", "20 ms"),
+                                new RecordingInfo.Setting(500 * MS, "enabled", "false"),
+                                new RecordingInfo.Setting(500 * MS, "threshold", "0 ns"))));
+
+        final Map<String, Object> waits = JsonParser.object(Json.waits(
+                new WaitReport(info, SiteKey.culpritMethod().description(), 0, 0, 0, 0, OutsideSpan.NONE,
+                        List.of()), 5, "9.9.9"));
+        assertEquals(List.of(Map.of("atOffsetNanos", 0L, "value", "20 ms"),
+                Map.of("atOffsetNanos", 500 * MS, "value", "0 ns")),
+                map(waits, "thresholdChanges").get("jdk.ThreadPark"));
+        // Turned off with 0 ns set: the threshold that applied was 20 ms, and it did not change while on.
+        assertEquals(20 * MS, map(waits, "thresholdNanos").get("jdk.JavaMonitorWait"));
+        assertNull(map(waits, "thresholdChanges").get("jdk.JavaMonitorWait"));
+
+        final Map<String, Object> stalls = JsonParser.object(Json.stalls(
+                new StallReport(info, 50 * MS, List.of(), List.of(), List.of(), List.of()), 5, "9.9.9"));
+        assertEquals(List.of(Map.of("atOffsetNanos", 0L, "value", "20 ms"),
+                Map.of("atOffsetNanos", 600 * MS, "value", "10 ms")),
+                map(stalls, "samplingPeriodChanges").get("jdk.ExecutionSample"));
+        assertEquals(List.of(Map.of("atOffsetNanos", 0L, "value", "20 ms"),
+                Map.of("atOffsetNanos", 500 * MS, "value", "0 ns")),
+                map(stalls, "thresholdChanges").get("jdk.ThreadPark"));
+        assertNull(map(stalls, "thresholdChanges").get("jdk.ThreadSleep"));
+
+        final HealthReport health = new HealthReport(info, List.of(), new HealthReport.Gc(Map.of(), Map.of(), 0, 0, 0,
+                0, Nulls.LONG_NULL, Nulls.LONG_NULL), List.of(), new HealthReport.Threads(1, 1),
+                new HealthReport.Throwables(10, 1_000 * MS, 5, "100/s", List.of(), List.of(), Map.of(),
+                        HealthReport.SITE_RULE),
+                ThreadCpu.Result.UNKNOWN, List.of(), List.of(),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
+        final Map<String, Object> throwables = map(JsonParser.object(Json.health(health, 5, 5, "9.9.9")),
+                "throwables");
+        assertEquals("100/s", throwables.get("throttle"));
+        assertEquals(List.of(Map.of("atOffsetNanos", 0L, "value", "off"),
+                Map.of("atOffsetNanos", 700 * MS, "value", "100/s")),
+                map(throwables, "throttleChanges").get("jdk.JavaExceptionThrow"));
     }
 }

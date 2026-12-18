@@ -1,5 +1,11 @@
 # Design: `locks`
 
+![Monitor enters and parks are grouped into contention by lock, with waiters, recorded holders and overlapping waits.](../images/jfrq-design-locks.svg)
+
+## In one paragraph
+
+`locks` uses contended monitor entries and thread parks to rank locks by wait time. It names holders where the recorded evidence allows and uses overlapping waits to identify chains.
+
 Part of the [design](README.md). How `locks` separates contention from waiting for work, names the thread that held a lock, follows convoys and labels locks the collector moved.
 
 **Events.** `jdk.JavaMonitorEnter` (a contended `synchronized` entry; carries the
@@ -15,37 +21,25 @@ sleeps and pacing loops.
 
 How `locks` files each wait; the rules are explained in the paragraphs that follow:
 
-```mermaid
-flowchart TD
-    W["Wait event"] --> K{"Event type"}
-    K -->|"JavaMonitorWait"| X1["Excluded:<br/>a chosen wait"]
-    K -->|"ThreadPark,<br/>no blocker object"| X2["Excluded:<br/>a sleep or pacing loop"]
-    K -->|"JavaMonitorEnter, or<br/>ThreadPark with a blocker"| I{"A pool's idle frame, or an<br/>--idle frame, in the<br/>innermost ten frames?"}
-    I -->|yes| WW["WAITING FOR WORK"]
-    I -->|no| P{"Perch shape?<br/>one waiter, no holder seen,<br/>two parks or more,<br/>over half the window"}
-    P -->|yes| WS["WAITING FOR WORK<br/>recognised by shape"]
-    P -->|no| M{"Pieces of one lock<br/>the collector moved?"}
-    M -->|yes| MV["Contention, labelled<br/>MOVED BY THE COLLECTOR"]
-    M -->|no| C["Contention"]
-```
+![Classify monitor enters and parks with blockers as contention or waiting for work using stack and lock shape. A lock moved by GC keeps its contention label.](../images/jfrq-lock-kind.svg)
 
 **Waiting for work is not contention.** On a server most parks are workers sitting on
 their own empty queue. Ranked by duration they outrank every contended lock: in one 2m39s
 window of a loaded node, twelve idle pools filled both `LOCKS BY TOTAL WAIT` and `LONGEST
 WAITS`, and the one contended monitor (33.8 s across 1 028 waits) appeared in neither.
-So a park whose stack shows the *pool's own* idle frame goes to a `WAITING FOR WORK`
-section with its own total, and the contention sections are what is left.
+So a park whose stack shows the thread's own work-wait frame goes to a
+`WAITING FOR WORK` section with its own total.
 
 The patterns name that frame and nothing else: `ThreadPoolExecutor.getTask`,
 `ForkJoinPool.awaitWork`, `DelayedWorkQueue.take`, the common pool's
 `DelayScheduler.loop` (its thread only hands due tasks to the pool, so it parks nowhere
 else), Netty's `SingleThreadEventExecutor.takeTask`, logback's
-`AsyncAppenderBase$Worker.run`. Not the queue class: a request thread waiting for a reply
-on a `SynchronousQueue` is contention and looks identical one frame up. Not the worker loop either: `runWorker` is on the
-stack while a task is running too. Not `ForkJoinPool.managedBlock`: on JDK 25 every
-`CompletableFuture.get` and `join` and every untimed `Condition.await` blocks through it,
-so it is under a caller waiting for a result as often as under a worker waiting for work;
-listed, it filed 660 stalls of one loaded node's dispatchers as idleness. The frame that
+`AsyncAppenderBase$Worker.run`, and `java.awt.EventQueue.getNextEvent` when the AWT event
+thread is waiting for its next event. A request thread waiting for a reply on a
+`SynchronousQueue` is contention and looks identical one frame up. The stack also contains
+`runWorker` while a task is running. On JDK 25, `ForkJoinPool.managedBlock` appears beneath
+`CompletableFuture.get`, `join` and untimed `Condition.await`. Using it as an idle frame
+once classified 660 real dispatcher stalls as idle on a loaded node. The frame that
 decides sits below the park, the queue and that managed-blocker machinery —
 `ThreadPoolExecutor.getTask` is the eighth frame of an idle fixed pool on JDK 25 — so the
 innermost ten frames are examined rather than the three a sampled stack needs.
@@ -82,21 +76,9 @@ queue on the registry while the housekeeper holds it; the housekeeper releases i
 event of `event-loop-3-1` names `event-loop-3-2` as the previous owner; the chain names the
 housekeeper:
 
-```mermaid
-sequenceDiagram
-    participant H as housekeeper
-    participant L2 as event-loop-3-2
-    participant L1 as event-loop-3-1
-    Note over H: holds SessionRegistry
-    L2->>H: blocks entering the monitor
-    L1->>H: blocks entering the monitor
-    H-->>L2: releases after about 170 ms
-    L2-->>L1: releases after microseconds
-    Note over L1: event: previousOwner = event-loop-3-2
-    Note over L1: jfrq: held by housekeeper,<br/>handed on through event-loop-3-2
-```
+![The housekeeper holds the monitor while two event loops wait. The previous owner was a brief intermediary; following its wait identifies the longer holder.](../images/jfrq-lock-handoff.svg)
 
-`--thread`, `--min` and `--lock` apply *after* resolution, to what is listed, never to
+`--thread`, `--min` and `--class` apply *after* resolution, to what is listed, never to
 what is walked: the wait that names the real holder is usually a short one by a thread
 the question was not about, and a convoy is followed into whichever thread holds the
 lock and whichever lock that thread was waiting for. Convoys are listed for the waits
@@ -110,7 +92,7 @@ waiting. Co-waiters for the same lock are not links; they are already folded int
 **Every row carries a stack.** `LOCKS BY TOTAL WAIT` ranks by total, `LONGEST WAITS`
 by duration, so a lock made of thousands of short waits tops the first and never appears
 in the second, which is where stacks were printed; its row named the lock but not where
-it was waited on. Each row takes the stack of its own longest wait, listed under `WHERE THEY WAITED`, and `--lock`
+it was waited on. Each row takes the stack of its own longest wait, listed under `WHERE THEY WAITED`, and `--class`
 filters the whole report down to one lock by class or by `class@address`.
 
 **`--by-site` ranks the stack, not the instance.** One queue per in-flight request is as
@@ -120,7 +102,7 @@ With `--by-site` the ranking table is grouped the same way the stacks are — on
 stack, with the instance count, the summed wait and the longest of them — and the grouping
 runs over *every* lock rather than the top N, so a site spread across seventy-four
 instances outranks one big lock instead of being lost below it. It is an option rather
-than the default because the addresses are what `--lock` takes, and a report that never
+than the default because the addresses are what `--class` accepts for a single instance, and a report that never
 prints them cannot be narrowed to one. A site is the stack as it prints to six frames,
 whichever report asks, and both print it to that depth: when the text grouped at the six
 frames it prints and the HTML at its twelve, the same file gave the two reports different
@@ -216,3 +198,9 @@ intervals — who held a lock does not depend on where the window starts. `--min
 to the clipped duration, because it is the duration the report is about, and `LONGEST
 WAITS` ranks on it for the same reason; a line under the `Blocked` total says how many
 waits were cut. The same rule is applied to `stalls` in [stalls.md, section 5](stalls.md#5-merging-and-reporting).
+
+## Where next
+
+- [Run `locks`](../commands/locks.md)
+- [See how monitor waits and parks are grouped](waits.md)
+- [Design index](README.md)

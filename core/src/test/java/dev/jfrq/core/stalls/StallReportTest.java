@@ -4,13 +4,17 @@
 package dev.jfrq.core.stalls;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import dev.jfrq.core.jfr.JfrFixtures;
+import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.ThreadRef;
@@ -29,6 +33,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * of its remedy, and the classification behind it on hand-built timelines.
  */
 class StallReportTest {
+
+    @TempDir
+    Path dir;
 
     /** A 10 s recording whose native sampler ran at {@code nativePeriodMs}. */
     static RecordingInfo info(final long nativePeriodMs) {
@@ -86,6 +93,25 @@ class StallReportTest {
         // The PER THREAD cell says the same: a dash, as for a thread seen too little to have a bound.
         assertEquals("—", summary(2, Sight.NATIVE_SAMPLER, 12_000, 4_000, 4_000).unseenBelow(10_000 * MS));
         assertEquals("10.0 s", summary(2, Sight.NATIVE_SAMPLER, 10_000, 4_000, 4_000).unseenBelow(10_000 * MS));
+    }
+
+    /// A real recording whose native sampler ran every 20 ms in the first chunk and every 10 ms in the
+    /// second: the line reasons from the longer period, the one the analysis judged by, and says the
+    /// period changed, though the settings at the end have the shorter.
+    @Test
+    void aPeriodThatChangedIsReasonedFromTheLongestAndSaidToHaveChanged() throws Exception {
+        final Path file = JfrFixtures.recordTwoChunks(dir, "native-later",
+                r -> r.enable("jdk.NativeMethodSample").withPeriod(Duration.ofMillis(20)),
+                () -> JfrFixtures.sleep(100),
+                r -> r.enable("jdk.NativeMethodSample").withPeriod(Duration.ofMillis(10)),
+                () -> JfrFixtures.sleep(100));
+        final RecordingInfo info = JfrReader.read(file);
+        assertEquals(10 * MS, info.periodNanos("jdk.NativeMethodSample"));
+        final String line = new StallReport(info, 50 * MS, List.of(summary(1, Sight.NATIVE_SAMPLER, 1_750, 571, 571)),
+                List.of(), List.of(), List.of()).unseen().getFirst();
+        assertTrue(line.contains("one native slot per 20.0 ms period"), line);
+        assertTrue(line.contains("(the sampler's period changed: 20.0 ms from +0"), line);
+        assertTrue(line.contains(", 10.0 ms from +"), line);
     }
 
     @Test

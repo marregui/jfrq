@@ -19,11 +19,10 @@ import java.nio.file.NotDirectoryException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,8 +37,12 @@ import dev.jfrq.core.health.HealthCollector;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.hot.HotCollector;
 import dev.jfrq.core.hot.HotReport;
+import dev.jfrq.core.io.IoCollector;
+import dev.jfrq.core.io.IoReport;
+import dev.jfrq.core.jfr.EventKinds;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
+import dev.jfrq.core.jfr.Window;
 import dev.jfrq.core.locks.ContentionCollector;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.procs.ProcessCollector;
@@ -47,9 +50,12 @@ import dev.jfrq.core.procs.ProcessReport;
 import dev.jfrq.core.report.Html;
 import dev.jfrq.core.report.Json;
 import dev.jfrq.core.report.RecordingSummary;
+import dev.jfrq.core.report.Series;
 import dev.jfrq.core.report.ThreadCensus;
 import dev.jfrq.core.stalls.IdleMatcher;
 import dev.jfrq.core.stalls.StallCollector;
+import dev.jfrq.core.timeline.TimelineCollector;
+import dev.jfrq.core.timeline.TimelineReport;
 import dev.jfrq.core.util.Durations;
 import dev.jfrq.core.util.Glob;
 import dev.jfrq.core.util.Listing;
@@ -60,128 +66,14 @@ import dev.jfrq.core.waits.WaitReport;
  * {@code jfrq}: ask a JFR recording one question and get the answer.
  *
  * <pre>
- *   jfrq info   recording.jfr [--thread GLOB [--top N]] [--html out.html] [--json]
- *   jfrq hot    recording.jfr [--app PREFIX] [--bucket 5m] [--sites N] [--top N] [--html out.html] [--json]
- *   jfrq procs  recording.jfr [--app PREFIX] [--top N] [--html out.html] [--json]
- *   jfrq waits  recording.jfr [--thread GLOB] [--monitor GLOB] [--app PREFIX] [--sites N] [--top N]
- *               [--html out.html] [--json]
- *   jfrq alloc  recording.jfr [--baseline before.jfr] [--top N] [--sites] [--app PREFIX] [--html out.html] [--json]
- *   jfrq locks  recording.jfr [--min 10ms] [--thread GLOB] [--lock GLOB] [--idle REGEX,...] [--by-site] [--top N] [--html out.html] [--json]
- *   jfrq stalls recording.jfr --thread GLOB [--gap 50ms] [--idle REGEX,...] [--app PREFIX] [--top N] [--html out.html] [--json]
- *   jfrq health recording.jfr [more.jfr ...] [--top N] [--html out.html] [--json]
+ *   jfrq &lt;command&gt; recording.jfr [options]     (commands and options: {@link Options})
+ *   jfrq help [command], jfrq &lt;command&gt; --help
  * </pre>
  */
 public final class Main {
 
-    public static final String VERSION = "0.2.1";
+    public static final String VERSION = "0.3.0";
 
-    static final String USAGE = """
-            jfrq %s - ask a JFR recording one question
-
-            usage: jfrq <command> <recording.jfr> [options]
-
-            commands:
-              info    what is in the recording: span, threads (with their CPU, and which native
-                      code attached), event counts, active thresholds
-              hot     where the CPU went: Java samples by thread family, site and the code below
-                      it, leaf methods, and a timeline
-              procs   which processes the JVM started: by command, thread family and site, per minute
-              waits   what threads waited on in Object.wait and LockSupport.park: by class waited
-                      on, site and the code below it, from the waiting thread's side
-              alloc   allocation pressure by thread, class and site; --baseline diffs two recordings
-              locks   lock contention: which locks, who waited, who held them, convoys
-              stalls  when a thread did not return to its idle point, and why
-              health  what the JVM reported about itself (failed evacuations, full GCs, GC over
-                      its own goals), how heap, memory, threads and CPU moved, which throwables
-                      were created where; given several recordings, one table comparing them
-
-            common options:
-              --top N        rows per table (default 15; for info, the creators --thread lists)
-              --html FILE    also write a self-contained HTML report (never over a recording read)
-              --json         print the answer as one JSON document instead of text: stable
-                             field names, units in the names, UTC instants (docs/JSON.md)
-              --timing       print how long reading and analysing took, to stderr
-              --version, --help
-
-            info:
-              --thread GLOB  also say how the matching threads were started: how many, the most
-                             in 100 ms and in 1 s, and the code that started them
-
-            hot:
-              --app PREFIX   name each family's sites by the innermost frame under one of these
-                             comma-separated prefixes, as alloc's --app does, instead of the
-                             innermost frame outside the JDK; under each site, the outermost
-                             frame outside the JDK below it says what a container dispatched to
-              --bucket D     the timeline's resolution (default 5m)
-              --sites N      sites listed per family (default 4); the rest are summed on one
-                             line. --top ranks the families; --json lists --top sites
-
-            procs:
-              --app PREFIX   name each command's sites by the innermost frame under one of
-                             these comma-separated prefixes, as alloc's --app does
-
-            waits:
-              --thread GLOB  only waits by threads matching GLOB (e.g. 'AWT-EventQueue-*')
-              --monitor GLOB only waits on these classes: the monitor's class for a wait, the
-                             blocker's for a park (e.g. '*QueueFlusher,*ReentrantLock*');
-                             a park with no blocker is '(no blocker object)'
-              --app PREFIX   name each class's sites by the innermost frame under one of these
-                             comma-separated prefixes, as hot's --app does; under each site,
-                             the code below it as hot splits it. A wait that crosses an end of
-                             the recording counts only the part inside it
-              --sites N      sites listed per class (default 4); the rest are summed on one
-                             line. --top ranks the classes; --json lists --top sites
-
-            alloc:
-              --baseline F   compare against recording F (rates, so lengths may differ)
-              --sites        list allocation sites with stacks, one row per allocating method
-                             (every path through it summed, so one site is one row)
-              --app PREFIX   rank those sites by the innermost frame under one of these
-                             comma-separated class or package prefixes instead, e.g.
-                             'com.example,org.example'; a prefix ends at a '.' or '$', so
-                             'io.nett' is not 'io.netty' and 'com.x.Handler' covers
-                             'com.x.Handler$Inner'; the report names the packages it saw
-
-            locks:
-              --min D        ignore waits shorter than D (default 0; e.g. 10ms); a wait that
-                             crosses an end of the recording counts only the part inside it
-              --thread GLOB  only waits by threads matching GLOB (e.g. 'event-loop-*,worker-?')
-              --idle REGEX   comma-separated regexes naming the frame of a pool waiting for work;
-                             those parks are reported apart from contention, as is any lock one
-                             thread sits on for most of the recording with nobody holding it.
-                             'none' reports every park as contention (default: the JDK pools,
-                             Netty, logback)
-              --lock GLOB    only these locks, by class or by 'class@address'
-                             (e.g. 'java.lang.Object@714697020', '*Registry')
-              --by-site      rank one row per stack rather than per lock instance: fifteen
-                             queues of the same kind are one site with fifteen instances
-
-            stalls:
-              --thread GLOB  threads to watch (required; e.g. 'event-loop-*')
-              --gap D        a stall is at least D without returning to idle (default 50ms);
-                             a block that crosses an end of the recording counts only the
-                             part inside it
-              --idle REGEX   comma-separated regexes that mean "idle", each matching a whole
-                             'pkg.Class.method' (so no commas inside one); replaces the defaults
-                             (JDK selectors, Netty transports, park, Object.wait). A sleep, wait
-                             or park under a frame you name is idle too. 'none' also turns off
-                             the split of workers waiting for their own queue and of timer
-                             loops waiting out their own timeout
-              --app PREFIX   name a busy thread's culprit by the innermost frame under one of
-                             these comma-separated prefixes, as alloc's --app does, instead of
-                             the innermost frame outside the JDK, which on a framework-heavy
-                             program is always the framework's
-
-            durations take a unit: 50ms, 1.5s, 2m. Options belong to their command; a stalls
-            option on locks is an error, as is an option given twice, so a typo never passes
-            silently.
-            exit status: 0 ok, 1 could not read the recording, write the HTML report or write
-            to standard output, 2 usage error (a directory for the recording, an --html target
-            that cannot be written or is a recording being read)
-            """.formatted(VERSION);
-
-    private static final List<String> COMMANDS = List.of("info", "hot", "procs", "waits", "alloc", "locks", "stalls",
-            "health");
     /** Words people reach for that name no command, each with the command that answers it. */
     private static final Map<String, String> MEANT = Map.of(
             "gc", "collections and pauses are in 'health'",
@@ -190,32 +82,12 @@ public final class Main {
             "profile", "CPU samples are in 'hot'",
             "memory", "'alloc' for allocation, 'health' for the heap after each collection",
             "threads", "'info --thread GLOB' for threads by name, 'hot' for their CPU");
-    private static final Set<String> COMMON_VALUED = Set.of("top", "html");
-    private static final Set<String> COMMON_FLAGS = Set.of("help", "version", "timing", "json");
 
-    /** The options each command accepts, so an option in the wrong place is a usage error. */
+    /** The options {@code command} accepts ({@link Options}), so an option in the wrong place is a usage error. */
     private static Args parse(final String command, final String[] rest) {
-        final Set<String> valued = new HashSet<>(COMMON_VALUED);
-        final Set<String> flags = new HashSet<>(COMMON_FLAGS);
-        switch (command) {
-            case "info" -> valued.add("thread");
-            case "hot" -> valued.addAll(Set.of("app", "bucket", "sites"));
-            case "procs" -> valued.add("app");
-            case "waits" -> valued.addAll(Set.of("thread", "monitor", "app", "sites"));
-            case "alloc" -> {
-                valued.addAll(Set.of("baseline", "app"));
-                flags.add("sites");
-            }
-            case "locks" -> {
-                valued.addAll(Set.of("min", "thread", "idle", "lock"));
-                flags.add("by-site");
-            }
-            case "stalls" -> valued.addAll(Set.of("thread", "gap", "idle", "app"));
-            case "health" -> {
-            }
-            default -> throw Args.unknownCommand(command, COMMANDS, MEANT);
-        }
-        return Args.parse(rest, valued, flags);
+        final Options.Command c = Options.command(command)
+                .orElseThrow(() -> Args.unknownCommand(command, Options.names(), MEANT));
+        return Args.parse(rest, c.valued(), c.flags(), Options.notes(c), command, Options.elsewhere(c));
     }
 
     private final PrintStream out;
@@ -223,6 +95,8 @@ public final class Main {
     private boolean timing;
     /** {@code --json}: the answer as one JSON document on standard output instead of text. */
     private boolean json;
+    /** {@code --from} and {@code --to}; the whole recording without them. */
+    private Window window = Window.WHOLE;
     private long phaseStart;
 
     Main(final PrintStream out, final PrintStream err) {
@@ -304,18 +178,35 @@ public final class Main {
         // Before the rest: a recording that is the dump target would otherwise read as given twice.
         for (int i = 1; i < args.positional().size(); i++) {
             if (sameFile(Path.of(args.positional().get(i)), recording)) {
-                throw new Args.UsageException(args.positional().get(i)
-                        + " is the file the dump is written to; the dump would replace it");
+                throw new Args.UsageException("Choose a different dump output file. This path is also an input to the "
+                        + "question [file=" + args.positional().get(i) + "].");
             }
         }
+        window(args, recording);
         resolve(argv[0], args, recordingPath(argv[0], args));
         // Unlike a recording given to run, this one is about to be written: over a baseline it
         // would replace the file it is compared with before either is read.
         final Optional<String> baseline = args.option("baseline");
         if (baseline.isPresent() && sameFile(Path.of(baseline.orElseThrow()), recording)) {
-            throw new Args.UsageException("--baseline " + baseline.orElseThrow()
-                    + " is the file the dump is written to; the dump would replace it");
+            throw new Args.UsageException("Choose a different dump output file. This path is also an input to the "
+                    + "question [file=" + baseline.orElseThrow() + "].");
         }
+    }
+
+    /**
+     * The files a question {@link #check} accepted will write, by the name of the option that
+     * names each, for the options the registry marks as writing one ({@link Options.Option#writes}):
+     * a caller that keeps files of its own can refuse a question that would write over one.
+     */
+    public static Map<String, Path> writes(final String[] question) {
+        final Args args = parse(question[0], Arrays.copyOfRange(question, 1, question.length));
+        final Map<String, Path> files = new LinkedHashMap<>();
+        for (final Options.Use u : Options.command(question[0]).orElseThrow().all()) {
+            if (u.option().writes()) {
+                args.option(u.option().name()).ifPresent(v -> files.put(u.option().name(), Path.of(v)));
+            }
+        }
+        return files;
     }
 
     /**
@@ -362,10 +253,14 @@ public final class Main {
     }
 
     private int answer(final String[] argv) {
+        final Optional<Options.Command> asked = argv.length == 0 ? Optional.empty() : Options.command(argv[0]);
         try {
-            if (argv.length == 0 || argv[0].equals("--help") || argv[0].equals("-h") || argv[0].equals("help")) {
-                out.print(USAGE);
+            if (argv.length == 0 || argv[0].equals("--help") || argv[0].equals("-h")) {
+                out.print(Options.usage(VERSION));
                 return 0;
+            }
+            if (argv[0].equals("help")) {
+                return help(argv);
             }
             if (argv[0].equals("--version")) {
                 line(out, "jfrq " + VERSION);
@@ -373,9 +268,13 @@ public final class Main {
             }
             final String command = argv[0];
             final String[] rest = Arrays.copyOfRange(argv, 1, argv.length);
+            if (command.startsWith("--")) {
+                throw new Args.UsageException("Give a command before " + command
+                        + ". For example, run 'jfrq info FILE --json'.");
+            }
             final Args args = parse(command, rest);
             if (args.flag("help")) {
-                out.print(USAGE);
+                out.print(Options.usage(Options.command(command).orElseThrow(), VERSION));
                 return 0;
             }
             if (args.flag("version")) {
@@ -384,9 +283,11 @@ public final class Main {
             }
             timing = args.flag("timing");
             json = args.flag("json");
+            final Path recording = recordingPath(command, args);
+            window = window(args, recording);
             // Every option is resolved and checked before the recording is opened (G-9.4): a bad
             // --html target is found in a millisecond, not after the whole analysis.
-            final Question question = resolve(command, args, recordingPath(command, args));
+            final Question question = resolve(command, args, recording);
             existing(question.recording());
             phase(null);
             return switch (question) {
@@ -394,14 +295,20 @@ public final class Main {
                 case final Hot q -> hot(q);
                 case final Procs q -> procs(q);
                 case final Waits q -> waits(q);
+                case final Io q -> io(q);
                 case final Alloc q -> alloc(q);
                 case final Locks q -> locks(q);
                 case final Stalls q -> stalls(q);
                 case final Health q -> health(q);
+                case final Timeline q -> timeline(q);
             };
         } catch (final Args.UsageException e) {
             line(err, "jfrq: " + e.getMessage());
-            line(err, "Run 'jfrq --help' for usage.");
+            line(err, asked.isPresent() ? "Run 'jfrq help " + argv[0] + "' for its options."
+                    : "Run 'jfrq --help' for usage.");
+            return 2;
+        } catch (final Window.Outside e) {
+            line(err, "jfrq: " + e.getMessage());
             return 2;
         } catch (final HtmlWriteException e) {
             line(err, "jfrq: cannot write HTML report " + e.target + ": " + describe(e.getCause()));
@@ -417,8 +324,60 @@ public final class Main {
         }
     }
 
+    /** {@code jfrq help [command]}: the whole help, or one command's. */
+    private int help(final String[] argv) {
+        if (argv.length > 2) {
+            throw new Args.UsageException("Choose one command, for example 'jfrq help hot'.");
+        }
+        if (argv.length == 1 || argv[1].equals("--help") || argv[1].equals("-h")) {
+            out.print(Options.usage(VERSION));
+            return 0;
+        }
+        if (argv[1].equals("--version")) {
+            line(out, "jfrq " + VERSION);
+            return 0;
+        }
+        final Options.Command c = Options.command(argv[1])
+                .orElseThrow(() -> Args.unknownCommand(argv[1], Options.names(), MEANT));
+        out.print(Options.usage(c, VERSION));
+        return 0;
+    }
+
+    /**
+     * {@code --from} and {@code --to} as a window, before any file is read: a bound that is not one
+     * of the forms is a usage error naming its option, and so is a window that holds nothing of any
+     * file; one that misses only some files is found on reading each.
+     */
+    private static Window window(final Args args, final Path recording) {
+        final Window window = new Window(boundOrNull(args, "from"), boundOrNull(args, "to"));
+        // Found here, an empty or inverted window costs jfrq-live no dump and no cursor move.
+        if (window.missesEveryFile()) {
+            final Window.Bound empty = window.emptyEdgeOrNull();
+            if (empty != null) {
+                throw new Args.UsageException("--" + (empty == window.fromOrNull() ? "from " : "to ") + empty.text()
+                        + " selects no recording time [file=" + recording + "].");
+            }
+            throw new Args.UsageException("Set --from earlier than --to [from=" + window.fromOrNull().text()
+                    + ", to=" + window.toOrNull().text() + ", file=" + recording + "].");
+        }
+        return window;
+    }
+
+    private static Window.Bound boundOrNull(final Args args, final String name) {
+        final Optional<String> text = args.option(name);
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            return Window.bound(text.orElseThrow());
+        } catch (final IllegalArgumentException e) {
+            throw new Args.UsageException("--" + name + " " + e.getMessage());
+        }
+    }
+
     /** A question with every option resolved into a final value, before any file is read. */
-    private sealed interface Question permits Info, Hot, Procs, Waits, Alloc, Locks, Stalls, Health {
+    private sealed interface Question permits Info, Hot, Procs, Waits, Io, Alloc, Locks, Stalls, Health,
+            Timeline {
         Path recording();
     }
 
@@ -426,30 +385,46 @@ public final class Main {
     private record Info(Path recording, int top, Glob threads, Path html) implements Question {
     }
 
-    private record Hot(Path recording, int top, int sites, SiteKey key, long bucket, Path html) implements Question {
+    /** {@code sampleKind} is the {@code EventKinds} tag of the samples read, native under {@code --native}. */
+    private record Hot(Path recording, int top, int sites, Glob threads, SiteKey key, int sampleKind, long bucket,
+            Path html) implements Question {
     }
 
-    private record Procs(Path recording, int top, SiteKey key, Path html) implements Question {
-    }
-
-    private record Waits(Path recording, int top, int sites, Glob threads, Glob monitors, SiteKey key, Path html)
+    private record Procs(Path recording, int top, int sites, Glob threads, SiteKey key, Path html)
             implements Question {
     }
 
-    private record Alloc(Path recording, Path baseline, int top, boolean sites, SiteKey key, Path html)
-            implements Question {
+    private record Waits(Path recording, int top, int sites, Glob threads, Glob monitors, long min, SiteKey key,
+            long bucket, Path html) implements Question {
     }
 
-    private record Locks(Path recording, int top, long min, Glob threads, Glob locks, IdleMatcher workWaits,
-            boolean bySite, Path html) implements Question {
+    private record Io(Path recording, int top, int sites, Glob threads, long min, SiteKey key, long bucket,
+            Path html) implements Question {
+    }
+
+    /** {@code classes} is empty without {@code --class}. */
+    private record Alloc(Path recording, Path baseline, int top, int sites, Glob threads, Optional<Glob> classes,
+            SiteKey key, Path html) implements Question {
+    }
+
+    private record Locks(Path recording, int top, int sites, long min, Glob threads, Glob locks,
+            IdleMatcher workWaits, boolean bySite, SiteKey key, long bucket, Path html) implements Question {
     }
 
     private record Stalls(Path recording, int top, Glob threads, long gap, IdleMatcher idle,
-            IdleMatcher workWaits, SiteKey culprit, Path html) implements Question {
+            IdleMatcher workWaits, SiteKey culprit, long bucket, Path html) implements Question {
     }
 
-    /** {@code others} are the recordings after the first, compared with it; empty for one. */
-    private record Health(Path recording, List<Path> others, int top, Path html) implements Question {
+    /**
+     * {@code others} are the recordings after the first, compared with it; empty for one.
+     * {@code throwables} names the classes whose creating paths are listed; {@code null} lists none.
+     */
+    private record Health(Path recording, List<Path> others, int top, int sites, Glob throwables, SiteKey key,
+            Path html) implements Question {
+    }
+
+    /** {@code threads} selects the CPU samples, allocation and lock waits; GC pauses are JVM-wide. */
+    private record Timeline(Path recording, Glob threads, long bucket, Path html) implements Question {
     }
 
     private static Question resolve(final String command, final Args args, final Path recording) throws IOException {
@@ -458,41 +433,62 @@ public final class Main {
             case "hot" -> hot(args, recording);
             case "procs" -> procs(args, recording);
             case "waits" -> waits(args, recording);
+            case "io" -> io(args, recording);
             case "alloc" -> alloc(args, recording);
             case "locks" -> locks(args, recording);
             case "stalls" -> stalls(args, recording);
             case "health" -> health(args, recording);
+            case "timeline" -> new Timeline(recording, args.globs("thread").orElse(Glob.any()), bucket(args),
+                    htmlTarget(args, recording, null));
             default -> throw new IllegalStateException(command);
         };
     }
 
     private static Hot hot(final Args args, final Path recording) {
-        final long bucket = args.durationOption("bucket", "5m", false);
-        if (bucket == Durations.INFINITE) {
-            throw new Args.UsageException("--bucket must be finite");
-        }
-        return new Hot(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN), siteKey(args), bucket,
+        return new Hot(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("thread").orElse(Glob.any()), siteKey(args),
+                args.flag("native") ? EventKinds.NATIVE_METHOD_SAMPLE : EventKinds.EXECUTION_SAMPLE, bucket(args),
                 htmlTarget(args, recording, null));
     }
 
+    /** {@code --bucket}: a positive finite duration, or {@link Series#AUTO} for {@code auto} and when absent. */
+    static long bucket(final Args args) {
+        final Optional<String> value = args.option("bucket");
+        if (value.isEmpty() || value.orElseThrow().equals("auto")) {
+            return Series.AUTO;
+        }
+        final long bucket = args.durationOption("bucket", "auto", false);
+        if (bucket == Durations.INFINITE) {
+            throw new Args.UsageException("--bucket must be finite");
+        }
+        return bucket;
+    }
+
     private static Procs procs(final Args args, final Path recording) {
-        return new Procs(recording, args.top(), siteKey(args), htmlTarget(args, recording, null));
+        return new Procs(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("thread").orElse(Glob.any()), siteKey(args), htmlTarget(args, recording, null));
     }
 
     private static Waits waits(final Args args, final Path recording) {
         return new Waits(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
-                args.globs("thread").orElse(Glob.any()), args.globs("monitor").orElse(Glob.any()), siteKey(args),
+                args.globs("thread").orElse(Glob.any()), args.globs("class").orElse(Glob.any()),
+                args.durationOption("min", "0", true), siteKey(args), bucket(args),
                 htmlTarget(args, recording, null));
+    }
+
+    private static Io io(final Args args, final Path recording) {
+        return new Io(recording, args.top(), args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("thread").orElse(Glob.any()), args.durationOption("min", "0", true), siteKey(args),
+                bucket(args), htmlTarget(args, recording, null));
     }
 
     private static Alloc alloc(final Args args, final Path recording) throws IOException {
         final int top = args.top();
         final Optional<String> baselineOption = args.option("baseline");
         final Path baseline = baselineOption.isPresent() ? existing(Path.of(baselineOption.orElseThrow())) : null;
-        final SiteKey key = siteKey(args);
-        // --app says how to group the sites, so asking for it is asking for them.
-        final boolean sites = args.flag("sites") || args.option("app").isPresent();
-        return new Alloc(recording, baseline, top, sites, key, htmlTarget(args, recording, baseline));
+        return new Alloc(recording, baseline, top, args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("thread").orElse(Glob.any()), args.globs("class"), siteKey(args),
+                htmlTarget(args, recording, baseline));
     }
 
     private static Health health(final Args args, final Path recording) throws IOException {
@@ -502,11 +498,11 @@ public final class Main {
             final Path other = existing(Path.of(positional.get(i)));
             // The same file twice is one row twice: a typo, most likely, and never a comparison.
             if (sameFile(other, recording)) {
-                throw new Args.UsageException(other + " is given twice");
+                throw new Args.UsageException(sameRecording(other, recording));
             }
             for (final Path earlier : others) {
                 if (sameFile(other, earlier)) {
-                    throw new Args.UsageException(other + " is given twice");
+                    throw new Args.UsageException(sameRecording(other, earlier));
                 }
             }
             others.add(other);
@@ -514,22 +510,33 @@ public final class Main {
         final Path html = htmlTarget(args, recording, null);
         for (final Path other : others) {
             if (html != null && sameFile(html, other)) {
-                throw new Args.UsageException("--html " + html + " is a recording being read; the report would replace it");
+                throw new Args.UsageException(htmlIsInput(html));
             }
         }
-        return new Health(recording, List.copyOf(others), args.top(), html);
+        if (!others.isEmpty()) {
+            // The comparison table has one row per recording and no place for sites or paths.
+            for (final String option : List.of("throwable", "sites")) {
+                if (args.option(option).isPresent()) {
+                    throw new Args.UsageException("Use --" + option + " with one recording. "
+                            + "Remove the other file arguments to "
+                            + ("sites".equals(option) ? "see sites." : "see creation paths."));
+                }
+            }
+        }
+        return new Health(recording, List.copyOf(others), args.top(), args.positive("sites", Listing.SITES_SHOWN),
+                args.globs("throwable").orElse(null), siteKey(args), html);
     }
 
     private int health(final Health q) throws IOException {
         if (!q.others().isEmpty()) {
             return healthCompared(q);
         }
-        final HealthCollector collector = new HealthCollector();
-        JfrReader.read(q.recording(), collector);
+        final HealthCollector collector = new HealthCollector(q.key(), q.throwables());
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         final HealthReport report = collector.report();
-        out.print(json ? Json.health(report, q.top(), VERSION) : Text.health(report, q.top()));
-        html(q.html(), () -> Html.health(report, q.top()));
+        out.print(json ? Json.health(report, q.top(), q.sites(), VERSION) : Text.health(report, q.top(), q.sites()));
+        html(q.html(), () -> Html.health(report, q.top(), q.sites()));
         phase("render");
         return 0;
     }
@@ -541,45 +548,40 @@ public final class Main {
         files.addAll(q.others());
         final List<HealthCollector> collectors = new ArrayList<>(files.size());
         for (int i = 0; i < files.size(); i++) {
-            collectors.add(new HealthCollector());
+            collectors.add(new HealthCollector(q.key(), q.throwables()));
         }
-        readAll(files, collectors);
+        readAll(files, window, collectors);
         phase("read");
         final List<HealthReport> reports = new ArrayList<>(files.size());
         for (final HealthCollector c : collectors) {
             reports.add(c.report());
         }
-        out.print(json ? Json.healthCompared(reports, q.top(), VERSION) : Text.healthCompared(reports));
+        out.print(json ? Json.healthCompared(reports, q.top(), q.sites(), VERSION) : Text.healthCompared(reports));
         html(q.html(), () -> Html.healthCompared(reports));
         phase("render");
         return 0;
     }
 
     private static Info info(final Args args, final Path recording) {
-        final int top = args.top();
-        if (args.option("top").isPresent() && args.option("thread").isEmpty()) {
-            // --top bounds the creators --thread lists; on its own it would change nothing, silently.
-            throw new Args.UsageException("info takes --top only with --thread");
-        }
-        return new Info(recording, top, args.globs("thread").orElse(null), htmlTarget(args, recording, null));
+        return new Info(recording, args.top(), args.globs("thread").orElse(null), htmlTarget(args, recording, null));
     }
 
     private int info(final Info q) throws IOException {
         final ThreadCensus census = new ThreadCensus();
-        final RecordingInfo info = JfrReader.read(q.recording(), census);
+        final RecordingInfo info = JfrReader.read(q.recording(), window, census);
         phase("read");
         final ThreadCensus.Result result = census.result();
         final RecordingSummary.Starts starts = q.threads() == null ? null
                 : RecordingSummary.starts(result, q.threads(), q.top());
-        out.print(json ? Json.info(info, result, starts, VERSION) : Text.info(info, result, starts));
-        html(q.html(), () -> Html.info(info, result, starts));
+        out.print(json ? Json.info(info, result, starts, q.top(), VERSION) : Text.info(info, result, starts, q.top()));
+        html(q.html(), () -> Html.info(info, result, starts, q.top()));
         phase("render");
         return 0;
     }
 
     private int hot(final Hot q) throws IOException {
-        final HotCollector collector = new HotCollector(q.key(), q.bucket());
-        JfrReader.read(q.recording(), collector);
+        final HotCollector collector = new HotCollector(q.threads(), q.key(), q.sampleKind(), q.bucket());
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         final HotReport report = collector.report();
         out.print(json ? Json.hot(report, q.top(), VERSION) : Text.hot(report, q.top(), q.sites()));
@@ -588,20 +590,32 @@ public final class Main {
         return 0;
     }
 
+    private int timeline(final Timeline q) throws IOException {
+        final TimelineCollector collector = new TimelineCollector(q.threads(), q.bucket());
+        JfrReader.read(q.recording(), window, collector);
+        phase("read");
+        final TimelineReport report = collector.report();
+        out.print(json ? Json.timeline(report, VERSION) : Text.timeline(report));
+        html(q.html(), () -> Html.timeline(report));
+        phase("render");
+        return 0;
+    }
+
     private int procs(final Procs q) throws IOException {
-        final ProcessCollector collector = new ProcessCollector(q.key());
-        JfrReader.read(q.recording(), collector);
+        final ProcessCollector collector = new ProcessCollector(q.threads(), q.key());
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         final ProcessReport report = collector.report();
-        out.print(json ? Json.procs(report, q.top(), VERSION) : Text.procs(report, q.top()));
-        html(q.html(), () -> Html.procs(report, q.top()));
+        out.print(json ? Json.procs(report, q.top(), VERSION) : Text.procs(report, q.top(), q.sites()));
+        html(q.html(), () -> Html.procs(report, q.top(), q.sites()));
         phase("render");
         return 0;
     }
 
     private int waits(final Waits q) throws IOException {
-        final WaitCollector collector = new WaitCollector(q.threads(), q.monitors(), q.key());
-        JfrReader.read(q.recording(), collector);
+        final WaitCollector collector = new WaitCollector(q.threads(), q.monitors(), q.key(), q.min(),
+                q.bucket());
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         final WaitReport report = collector.report();
         out.print(json ? Json.waits(report, q.top(), VERSION) : Text.waits(report, q.top(), q.sites()));
@@ -610,21 +624,32 @@ public final class Main {
         return 0;
     }
 
+    private int io(final Io q) throws IOException {
+        final IoCollector collector = new IoCollector(q.threads(), q.key(), q.min(), q.bucket());
+        JfrReader.read(q.recording(), window, collector);
+        phase("read");
+        final IoReport report = collector.report();
+        out.print(json ? Json.io(report, q.top(), VERSION) : Text.io(report, q.top(), q.sites()));
+        html(q.html(), () -> Html.io(report, q.top(), q.sites()));
+        phase("render");
+        return 0;
+    }
+
     private int alloc(final Alloc q) throws IOException {
-        final AllocationCollector current = new AllocationCollector();
+        final AllocationCollector current = new AllocationCollector(q.threads(), q.classes());
         if (q.baseline() != null) {
-            final AllocationCollector baseline = new AllocationCollector();
-            readBoth(q.recording(), current, q.baseline(), baseline);
+            final AllocationCollector baseline = new AllocationCollector(q.threads(), q.classes());
+            readBoth(window, q.recording(), current, q.baseline(), baseline);
             phase("read");
             final AllocationDiff diff = new AllocationDiff(baseline.report(), current.report());
-            out.print(json ? Json.allocDiff(diff, q.top(), q.sites(), q.key(), VERSION)
+            out.print(json ? Json.allocDiff(diff, q.top(), q.key(), VERSION)
                     : Text.allocDiff(diff, q.top(), q.sites(), q.key()));
             html(q.html(), () -> Html.allocDiff(diff, q.top(), q.sites(), q.key()));
         } else {
-            JfrReader.read(q.recording(), current);
+            JfrReader.read(q.recording(), window, current);
             phase("read");
             final AllocationReport report = current.report();
-            out.print(json ? Json.alloc(report, q.top(), q.sites(), q.key(), VERSION)
+            out.print(json ? Json.alloc(report, q.top(), q.key(), VERSION)
                     : Text.alloc(report, q.top(), q.sites(), q.key()));
             html(q.html(), () -> Html.alloc(report, q.top(), q.sites(), q.key()));
         }
@@ -635,30 +660,35 @@ public final class Main {
     private static Locks locks(final Args args, final Path recording) {
         final int top = args.top();
         final long min = args.durationOption("min", "0", true);
-        return new Locks(recording, top, min, args.globs("thread").orElse(Glob.any()),
-                args.globs("lock").orElse(Glob.any()), workWaits(args), args.flag("by-site"),
-                htmlTarget(args, recording, null));
+        return new Locks(recording, top, args.positive("sites", Listing.SITES_SHOWN), min,
+                args.globs("thread").orElse(Glob.any()), args.globs("class").orElse(Glob.any()), workWaits(args),
+                args.flag("by-site"), siteKey(args), bucket(args), htmlTarget(args, recording, null));
     }
 
     private int locks(final Locks q) throws IOException {
         final Glob locks = q.locks();
         final ContentionCollector collector = new ContentionCollector(q.min(), q.threads(), q.workWaits(),
-                lock -> locks.test(lock.pretty()) || locks.test(lock.prettyClass()));
-        JfrReader.read(q.recording(), collector);
+                lock -> locks.test(lock.pretty()) || locks.test(lock.prettyClass()), q.key(), q.bucket());
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
         out.print(json ? Json.locks(collector.report(), q.top(), q.bySite(), VERSION)
-                : Text.locks(collector.report(), q.top(), q.bySite()));
-        html(q.html(), () -> Html.locks(collector.report(), q.top(), q.bySite()));
+                : Text.locks(collector.report(), q.top(), q.sites(), q.bySite()));
+        html(q.html(), () -> Html.locks(collector.report(), q.top(), q.sites(), q.bySite()));
         phase("render");
         return 0;
     }
 
     /**
-     * What {@code alloc --sites} ranks by and what {@code stalls} names a busy run after: the
+     * What {@code alloc}'s site table ranks by and what {@code stalls} names a busy run after: the
      * innermost non-JDK frame, or, when {@code --app} names package prefixes, the innermost
-     * frame in one of them.
+     * frame in one of them; with {@code --lines}, that frame's line number too.
      */
     private static SiteKey siteKey(final Args args) {
+        final SiteKey key = siteKeyWithoutLines(args);
+        return args.flag("lines") ? key.withLines() : key;
+    }
+
+    private static SiteKey siteKeyWithoutLines(final Args args) {
         final Optional<String> app = args.option("app");
         if (app.isEmpty()) {
             return SiteKey.culpritMethod();
@@ -670,7 +700,7 @@ public final class Main {
             }
         }
         if (prefixes.isEmpty()) {
-            throw new Args.UsageException("--app must name at least one package prefix");
+            throw new Args.UsageException("--app needs a package or class prefix, for example 'com.example'.");
         }
         return SiteKey.inPackages(List.copyOf(prefixes));
     }
@@ -691,14 +721,15 @@ public final class Main {
         try {
             return IdleMatcher.workWaits(spec);
         } catch (final IllegalArgumentException e) {
-            throw new Args.UsageException("--idle: " + e.getMessage());
+            throw new Args.UsageException("--idle has an invalid regular expression: " + e.getMessage());
         }
     }
 
     private static Stalls stalls(final Args args, final Path recording) {
         final int top = args.top();
         final Glob threads = args.globs("thread")
-                .orElseThrow(() -> new Args.UsageException("stalls needs --thread GLOB (see 'jfrq info' for names)"));
+                .orElseThrow(() -> new Args.UsageException("stalls needs --thread GLOB. Run 'jfrq info FILE' to find a "
+                        + "thread name or family pattern."));
         final long gap = args.durationOption("gap", "50ms", false);
         final Optional<String> idleOption = args.option("idle");
         // Here --idle replaces the patterns that say a *sample* is at the thread's idle point,
@@ -710,17 +741,20 @@ public final class Main {
         try {
             idle = none ? IdleMatcher.none() : idleOption.map(IdleMatcher::of).orElse(IdleMatcher.defaults());
         } catch (final IllegalArgumentException e) {
-            throw new Args.UsageException("--idle: " + e.getMessage());
+            throw new Args.UsageException("--idle has an invalid regular expression: " + e.getMessage());
         }
-        return new Stalls(recording, top, threads, gap, idle, none ? IdleMatcher.none() : IdleMatcher.forWorkWaits(idle),
-                siteKey(args), htmlTarget(args, recording, null));
+        return new Stalls(recording, top, threads, gap, idle,
+                none ? IdleMatcher.none() : IdleMatcher.forWorkWaits(idle), siteKey(args), bucket(args),
+                htmlTarget(args, recording, null));
     }
 
     private int stalls(final Stalls q) throws IOException {
-        final StallCollector collector = new StallCollector(q.threads(), q.idle(), q.workWaits(), q.gap(), q.culprit());
-        JfrReader.read(q.recording(), collector);
+        final StallCollector collector = new StallCollector(q.threads(), q.idle(), q.workWaits(), q.gap(), q.culprit(),
+                q.bucket());
+        JfrReader.read(q.recording(), window, collector);
         phase("read");
-        out.print(json ? Json.stalls(collector.report(), q.top(), VERSION) : Text.stalls(collector.report(), q.top()));
+        out.print(json ? Json.stalls(collector.report(), q.top(), VERSION)
+                : Text.stalls(collector.report(), q.top()));
         html(q.html(), () -> Html.stalls(collector.report(), q.top()));
         phase("render");
         return 0;
@@ -731,21 +765,24 @@ public final class Main {
      * per file, so a diff otherwise costs two sequential passes. A failure names its file; when
      * both fail the second is suppressed into the first, and an {@link Error} stays an error.
      */
-    static void readBoth(final Path a, final JfrReader.Sink sinkA, final Path b, final JfrReader.Sink sinkB) throws IOException {
-        readAll(List.of(a, b), List.of(sinkA, sinkB));
+    static void readBoth(final Window window, final Path a, final JfrReader.Sink sinkA, final Path b,
+            final JfrReader.Sink sinkB) throws IOException {
+        readAll(List.of(a, b), window, List.of(sinkA, sinkB));
     }
 
     /**
-     * Reads recordings concurrently, one per virtual thread, each into its own sink. A failure
+     * Reads recordings concurrently, one per virtual thread, each into its own sink and each in
+     * {@code window} resolved against its own span ({@code +30s} is 30 s into each). A failure
      * names its file; later failures are suppressed into the first, and an {@link Error} stays an error.
      */
-    static void readAll(final List<Path> files, final List<? extends JfrReader.Sink> sinks) throws IOException {
+    static void readAll(final List<Path> files, final Window window, final List<? extends JfrReader.Sink> sinks)
+            throws IOException {
         try (final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             final List<Future<RecordingInfo>> reads = new ArrayList<>(files.size());
             for (int i = 0; i < files.size(); i++) {
                 final Path file = files.get(i);
                 final JfrReader.Sink sink = sinks.get(i);
-                reads.add(executor.submit(() -> JfrReader.read(file, sink)));
+                reads.add(executor.submit(() -> JfrReader.read(file, window, sink)));
             }
             Throwable failure = null;
             for (int i = 0; i < files.size(); i++) {
@@ -772,6 +809,8 @@ public final class Main {
         } catch (final ExecutionException e) {
             failure = switch (e.getCause()) {
                 case final Error error -> error;
+                // Its message names the file; exit 2, as for one recording.
+                case final Window.Outside outside -> outside;
                 case final IOException io -> new IOException(file + ": " + describe(io), io);
                 default -> new IllegalStateException(file + ": " + e.getCause(), e.getCause());
             };
@@ -806,7 +845,8 @@ public final class Main {
      */
     private static Path recordingPath(final String command, final Args args) {
         if (args.positional().size() > 1 && !command.equals("health")) {
-            throw new Args.UsageException("unexpected argument '" + args.positional().get(1) + "'");
+            throw new Args.UsageException(command + " takes one recording. Remove the extra file '"
+                    + args.positional().get(1) + "'.");
         }
         return Path.of(args.first("recording file"));
     }
@@ -855,15 +895,16 @@ public final class Main {
             }
             jvms.sort(null);
             jvm = jvms.getLast();
-            more = jvms.size() == 1 ? "" : " (it holds " + jvms.size() + " JVMs' directories; that is the last by name)";
+            more = jvms.size() == 1 ? ""
+                    : " (it holds " + jvms.size() + " JVMs' directories; that is the last by name)";
         }
         // The newest chunk is the one the JVM was writing when it stopped: unfinished, and no reader,
         // the JDK's included, can read it; the ones before it are complete.
         final int n = chunks(jvm);
-        return "; if it is the repository of a JVM that ended without writing its recording (killed, crashed), its "
-                + "newest chunk is the one it was writing and cannot be read" + (n == 1 ? ", and it holds no other"
-                : ": join the " + n + " chunks with jfr assemble " + jvm + " out.jfr, and jfrq names the size to cut "
-                + "out.jfr to so that it holds only the finished ones") + more;
+        return ". If this is a stopped JVM's recording repository, its final chunk is unfinished."
+                + (n == 1 ? " The directory holds no other chunk."
+                : " Join the " + n + " chunks with jfr assemble " + jvm + " out.jfr. jfrq reports "
+                        + "the size to cut out.jfr to for reading only the finished chunks.") + more;
     }
 
     /** How many chunks a directory holds, by their names: a JFR repository holds the chunks of one recording. */
@@ -892,19 +933,30 @@ public final class Main {
         }
         final Path target = Path.of(option.orElseThrow());
         if (Files.isDirectory(target)) {
-            throw new Args.UsageException("--html " + target + " is a directory");
+            throw new Args.UsageException("Choose a file for --html. '" + target + "' is a directory.");
         }
         final Path parent = target.toAbsolutePath().getParent();
         if (parent == null || !Files.isDirectory(parent)) {
-            throw new Args.UsageException("--html " + target + ": no such directory " + parent);
+            throw new Args.UsageException("Create the HTML output directory '" + parent + "' or choose an existing "
+                    + "one [file=" + target + "].");
         }
         if (!Files.isWritable(parent)) {
-            throw new Args.UsageException("--html " + target + ": cannot write in " + parent);
+            throw new Args.UsageException("Choose an HTML output file in a writable directory [file=" + target
+                    + ", directory=" + parent + "].");
         }
         if (sameFile(target, recording) || (baseline != null && sameFile(target, baseline))) {
-            throw new Args.UsageException("--html " + target + " is a recording being read; the report would replace it");
+            throw new Args.UsageException(htmlIsInput(target));
         }
         return target;
+    }
+
+    /** The usage error for {@code later}, a name for the recording {@code earlier} already names. */
+    private static String sameRecording(final Path later, final Path earlier) {
+        return "'" + later + "' refers to the same recording as '" + earlier + "'. Supply each recording once.";
+    }
+
+    private static String htmlIsInput(final Path file) {
+        return "Choose a different HTML output file. This path is an input recording [file=" + file + "].";
     }
 
     private static boolean sameFile(final Path a, final Path b) {

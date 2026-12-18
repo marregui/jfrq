@@ -18,13 +18,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -34,6 +32,7 @@ import jdk.management.jfr.RecordingInfo;
 
 import dev.jfrq.cli.Args;
 import dev.jfrq.cli.Main;
+import dev.jfrq.cli.Options.Option;
 import dev.jfrq.core.util.Durations;
 
 /**
@@ -71,72 +70,11 @@ public final class Live {
             Map.entry("jdk.NativeMethodSample#period", "10 ms"),
             Map.entry("jdk.ObjectAllocationSample#throttle", "1000/s"));
 
-    static final String USAGE = """
-            jfrq-live %s - ask a running JVM's flight recording one question at a time
-
-            usage: jfrq-live <pid> <command> [options] [-- <jfrq command> [jfrq options]]
-
-            commands:
-              status  the JVM's recordings (state, bounds) and this tool's cursor for it
-              start   start a recording in the JVM: the JDK 'profile' settings with the thresholds
-                      docs/RECORDING.md recommends, or --settings NAME for another JDK profile as
-                      recommended, or --settings FILE.jfc taken as it is; then --set on top
-              bound   set --max-age / --max-size on the running recording
-              full    dump everything the recording holds; the cursor moves to the dump's end
-              delta   dump what happened since the cursor; the cursor moves to the dump's end
-              again   dump the previous window once more; the cursor stays
-              stop    stop and close the recording
-              watch   follow the JVM for --for: a delta window every --every with each --ask question
-                      run on it, a sample of its MBeans every --sample into samples.tsv, a class
-                      histogram per window with --histo, and a summary table at the end
-              histo   the JVM's class histogram, as jcmd GC.class_histogram prints it (a full GC first)
-
-            jfrq-live growth H1 H2 [H3 ...] [--top N]
-                      the classes whose instances and bytes grew from each histogram to the next,
-                      then those whose bytes grew at every step while their instances did not
-
-            options:
-              --recording ID|NAME  which recording, when the JVM runs more than one; a name
-                                   two recordings share is an error: use the id
-              --out FILE           where the dump goes, replacing FILE (default
-                                   <pid>-<command>-<HHmmss.SSS>Z.jfr here, UTC, never replaced);
-                                   watch: a new or empty directory (default
-                                   watch-<pid>-<yyyyMMdd-HHmm> here, UTC); histo: the file
-                                   (default standard output)
-              --state DIR          where cursors are kept (default ~/.jfrq/live)
-              --max-age D          keep this much recent data: 10m, 1h, in whole seconds (a
-                                   fraction is rounded up); 0 or infinity removes the bound
-                                   (start, bound)
-              --max-size SIZE      keep this much data: 200MB, 1GB; 0 removes the bound (start, bound)
-              --settings NAME|FILE JDK profile name (default, profile) or a .jfc file (start)
-              --set EVENT#SETTING=VALUE[,...]  settings on top of those, as stalls advises them:
-                                   --set jdk.ExecutionSample#period=1ms (start)
-              --name NAME          the recording's name, not one the JVM has (start; default jfrq-live)
-              --every D            a window this often (watch)
-              --for D              how long to watch; it ends by itself (watch)
-              --sample D           a sample this often (watch; default 60s)
-              --ask 'QUESTION'     a jfrq question run on each window, its answer in
-                                   wNN-HHmm.<command>.txt; repeatable (watch)
-              --histo              a class histogram at the start and after each window; each
-                                   one is a full GC in the JVM (watch)
-              --version, --help
-
-            after --: a jfrq command and its options, run on the dump; the file is inserted for you,
-            and the question is checked before anything is dumped:
-              jfrq-live 4242 delta -- stalls --thread 'event-loop-*'
-              jfrq-live 4242 delta --out t2.jfr -- alloc --baseline t1.jfr
-
-            every dump prints its actual span next to the window asked for: dumps are whole
-            chunks, and a window the JVM has already discarded (max-age, max-size) comes back
-            shorter than asked. exit status: 0 ok, 1 the JVM or the dump failed, 2 usage error
-            """.formatted(Main.VERSION);
-
     private static final String DEFAULT_NAME = "jfrq-live";
     private static final DateTimeFormatter DIR_STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm", Locale.ROOT)
             .withZone(ZoneOffset.UTC);
     private static final DateTimeFormatter FILE_STAMP = DateTimeFormatter.ofPattern("HHmmss.SSS'Z'", Locale.ROOT)
             .withZone(ZoneOffset.UTC);
-    private static final Set<String> FLAGS = Set.of("help", "version");
     private static final Pattern SIZE = Pattern.compile("\\s*(\\d+)\\s*([kKmMgGtT]?)[bB]?\\s*");
 
     private final PrintStream err;
@@ -178,16 +116,23 @@ public final class Live {
 
     private int command(final String[] argv) {
         try {
-            if (argv.length == 0 || argv[0].equals("--help") || argv[0].equals("-h") || argv[0].equals("help")) {
-                out.print(USAGE);
+            if (argv.length == 0 || argv[0].equals("--help") || argv[0].equals("-h")) {
+                out.print(LiveOptions.usage(Main.VERSION));
                 return 0;
+            }
+            if (argv[0].equals("help")) {
+                return help(argv);
             }
             if (argv[0].equals("--version")) {
                 line(out, "jfrq-live " + Main.VERSION);
                 return 0;
             }
-            if (argv[0].equals("growth")) {
+            if (argv[0].equals(LiveOptions.GROWTH.name())) {
                 return growth(Arrays.copyOfRange(argv, 1, argv.length));
+            }
+            final Optional<LiveOptions.Command> pidless = LiveOptions.command(argv[0]);
+            if (pidless.isPresent()) {
+                return withoutPid(pidless.orElseThrow(), argv);
             }
             final String pid = pid(argv[0]);
             if (argv.length == 1 || argv[1].equals("--")) {
@@ -198,25 +143,18 @@ public final class Live {
                 // pgrep printing two pids, as it does for a JVM and its launcher.
                 throw new Args.UsageException("one pid only; got " + argv[0] + " and " + command);
             }
-            int separator = -1;
-            for (int i = 2; i < argv.length && separator < 0; i++) {
-                if (argv[i].equals("--")) {
-                    separator = i;
-                }
+            final LiveOptions.Command c = LiveOptions.command(command)
+                    .orElseThrow(() -> Args.unknownCommand(command, LiveOptions.names(), MEANT));
+            if (c == LiveOptions.GROWTH) {
+                throw new Args.UsageException(
+                        "growth reads saved histograms and takes no pid: jfrq-live growth H1 H2");
             }
+            final int separator = separator(argv, 2);
             final List<String[]> asks = new ArrayList<>();
-            final String[] given = Arrays.copyOfRange(argv, 2, separator < 0 ? argv.length : separator);
-            // --ask is the one option given more than once, so it is taken out before Args sees the rest.
-            final String[] rest = command.equals("watch") ? asks(given, asks) : given;
-            final String[] question = separator < 0 ? new String[0] : Arrays.copyOfRange(argv, separator + 1, argv.length);
-            final Args args = Args.parse(rest, valued(command),
-                    command.equals("watch") ? union(FLAGS, "histo") : FLAGS);
-            if (args.flag("help")) {
-                out.print(USAGE);
-                return 0;
-            }
-            if (args.flag("version")) {
-                line(out, "jfrq-live " + Main.VERSION);
+            final Args args = parse(c, Arrays.copyOfRange(argv, 2, separator), asks);
+            final String[] question = separator == argv.length ? new String[0]
+                    : Arrays.copyOfRange(argv, separator + 1, argv.length);
+            if (helpOrVersion(c, args)) {
                 return 0;
             }
             if (!args.positional().isEmpty()) {
@@ -226,17 +164,24 @@ public final class Live {
             if (question.length > 0 && !dumps) {
                 throw new Args.UsageException("only full, delta and again take a jfrq command after --");
             }
-            if (separator >= 0 && question.length == 0) {
+            if (separator < argv.length && question.length == 0) {
                 throw new Args.UsageException("nothing after --: name the jfrq command to run on the dump");
             }
             if (command.equals("watch")) {
+                Dumps.refuseLinkedState(Dumps.stateDir(args), pid);
                 return new Watch(plan(pid, args, asks), out, err).run();
             }
             // Everything that can be checked without the JVM is checked before attaching: a typo
             // costs no attach, no dump and no cursor move.
             final Path file = dumps ? dumpFile(args, pid, command) : null;
+            if (dumps) {
+                Dumps.refuseStateFile("--out", file, Dumps.stateDir(args), pid);
+            } else if (command.equals("histo") && args.option("out").isPresent()) {
+                Dumps.refuseStateFile("--out", Path.of(args.option("out").orElseThrow()), Dumps.stateDir(args), pid);
+            }
             if (question.length > 0) {
                 Main.check(question, file);
+                Dumps.refuseQuestion(question, Dumps.stateDir(args), pid);
             }
             final List<String> notes = new ArrayList<>();
             final Map<String, String> limits = command.equals("start") || command.equals("bound")
@@ -336,22 +281,92 @@ public final class Live {
         return Path.of(pid + "-" + command + "-" + FILE_STAMP.format(Instant.now()) + ".jfr");
     }
 
-    /** The options each command accepts, so an option in the wrong place is a usage error. */
-    private static Set<String> valued(final String command) {
-        final Set<String> common = Set.of("recording", "state");
-        return switch (command) {
-            case "status", "stop" -> common;
-            case "bound" -> union(common, "max-age", "max-size");
-            case "start" -> union(common, "max-age", "max-size", "settings", "name", "set");
-            case "full", "delta", "again" -> union(common, "out");
-            case "histo" -> Set.of("out");
-            case "watch" -> union(common, "out", "every", "for", "sample");
-            default -> throw Args.unknownCommand(command, COMMANDS, MEANT);
-        };
+    /**
+     * {@code given}, the arguments after the command and before {@code --}, with the options
+     * {@code c} takes in the registry, so an option in the wrong place is a usage error. Each
+     * {@code --ask} goes into {@code asks}: it is the one option given more than once, so it is
+     * taken out before {@link Args} sees the rest. An option the command refuses with a reason of
+     * its own fails with that reason, which names the commands that take it.
+     */
+    static Args parse(final LiveOptions.Command c, final String[] given, final List<String[]> asks) {
+        refuse(c, given);
+        final String[] rest = c.takes(LiveOptions.ASK) ? asks(given, asks) : given;
+        return Args.parse(rest, c.valued(), c.flags());
     }
 
-    private static final List<String> COMMANDS = List.of("status", "start", "bound", "stop", "full", "delta", "again",
-            "histo", "watch");
+    /**
+     * Fails on the first option in {@code given} that {@code c} refuses. A word that starts with
+     * {@code --} is always an option: {@link Args} takes no such word as a value.
+     */
+    private static void refuse(final LiveOptions.Command c, final String[] given) {
+        for (final String arg : given) {
+            if (!arg.startsWith("--")) {
+                continue;
+            }
+            final int eq = arg.indexOf('=');
+            final String name = arg.substring(2, eq < 0 ? arg.length() : eq);
+            for (final Option o : c.refused().keySet()) {
+                if (o.name().equals(name)) {
+                    throw new Args.UsageException(LiveOptions.refusal(c, o));
+                }
+            }
+        }
+    }
+
+    /** The index of the first {@code --} at or after {@code from}, or {@code argv.length} when there is none. */
+    private static int separator(final String[] argv, final int from) {
+        for (int i = from; i < argv.length; i++) {
+            if (argv[i].equals("--")) {
+                return i;
+            }
+        }
+        return argv.length;
+    }
+
+    /** Prints the command's help or the version when {@code args} ask for one, and says whether it did. */
+    private boolean helpOrVersion(final LiveOptions.Command c, final Args args) {
+        if (args.flag("help")) {
+            out.print(LiveOptions.usage(c, Main.VERSION));
+            return true;
+        }
+        if (args.flag("version")) {
+            line(out, "jfrq-live " + Main.VERSION);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * {@code jfrq-live <command> ...} without the pid: the command's help or the version when
+     * asked for, else the usage error that names the missing pid.
+     */
+    private int withoutPid(final LiveOptions.Command c, final String[] argv) {
+        final Args args = parse(c, Arrays.copyOfRange(argv, 1, separator(argv, 1)), new ArrayList<>());
+        if (helpOrVersion(c, args)) {
+            return 0;
+        }
+        throw new Args.UsageException(c.name() + " needs the JVM's pid first: jfrq-live <pid> " + c.name());
+    }
+
+    /** {@code jfrq-live help [command]}: the whole help, or one command's. */
+    private int help(final String[] argv) {
+        if (argv.length > 2) {
+            throw new Args.UsageException("help takes one command at most");
+        }
+        if (argv.length == 1 || argv[1].equals("--help") || argv[1].equals("-h")) {
+            out.print(LiveOptions.usage(Main.VERSION));
+            return 0;
+        }
+        if (argv[1].equals("--version")) {
+            line(out, "jfrq-live " + Main.VERSION);
+            return 0;
+        }
+        final LiveOptions.Command c = LiveOptions.command(argv[1])
+                .orElseThrow(() -> Args.unknownCommand(argv[1], LiveOptions.names(), MEANT));
+        out.print(LiveOptions.usage(c, Main.VERSION));
+        return 0;
+    }
+
     /** Words people reach for that name no command, each with the command that answers it. */
     private static final Map<String, String> MEANT = Map.of(
             "dump", "'full' dumps everything recorded, 'delta' what came since the last dump",
@@ -446,6 +461,7 @@ public final class Live {
                 + DIR_STAMP.format(Instant.now())));
         for (final String[] q : asks) {
             Main.check(q, dir.resolve("w01.jfr"));
+            Dumps.refuseQuestion(q, Dumps.stateDir(args), pid);
         }
         if (Files.isDirectory(dir)) {
             try (final Stream<Path> entries = Files.list(dir)) {
@@ -466,15 +482,29 @@ public final class Live {
             out.print(jvm.classHistogram(Dumps.HISTO_TIMEOUT));
             return 0;
         }
-        Dumps.histogram(jvm, Dumps.HISTO_TIMEOUT, Path.of(to.orElseThrow()), out);
+        final Path file = Path.of(to.orElseThrow());
+        final Path state = Dumps.stateDir(args);
+        if (!Files.isDirectory(state) || !Files.isWritable(state)) {
+            // No file can be written into a state directory that is missing or read-only, so the
+            // histogram cannot land on a cursor there: it needs neither the lock nor a writable state.
+            Dumps.histogram(jvm, Dumps.HISTO_TIMEOUT, file, out);
+            return 0;
+        }
+        try (final Closeable _ = Dumps.claim(file, state, jvm.pid(), err)) {
+            Dumps.histogram(jvm, Dumps.HISTO_TIMEOUT, file, out);
+        }
         return 0;
     }
 
     /** {@code jfrq-live growth H1 H2 ...}: no JVM, only the files. */
     private int growth(final String[] argv) throws IOException {
-        final Args args = Args.parse(argv, Set.of("top"), FLAGS);
+        final Args args = parse(LiveOptions.GROWTH, argv, new ArrayList<>());
         if (args.flag("help")) {
-            out.print(USAGE);
+            out.print(LiveOptions.usage(LiveOptions.GROWTH, Main.VERSION));
+            return 0;
+        }
+        if (args.flag("version")) {
+            line(out, "jfrq-live " + Main.VERSION);
             return 0;
         }
         if (args.positional().size() < 2) {
@@ -498,15 +528,11 @@ public final class Live {
         return true;
     }
 
-    private static Set<String> union(final Set<String> base, final String... more) {
-        final Set<String> s = new HashSet<>(base);
-        s.addAll(Arrays.asList(more));
-        return s;
-    }
-
     private int status(final Jvm jvm, final Args args) throws IOException {
+        // Picked before anything is printed: a recording the JVM does not have is a failure with nothing on stdout.
+        final List<RecordingInfo> recordings = args.option("recording").isPresent() ? List.of(Dumps.pick(jvm, args))
+                : jvm.flightRecorder().getRecordings();
         line(out, jvmLine(jvm));
-        final List<RecordingInfo> recordings = jvm.flightRecorder().getRecordings();
         if (recordings.isEmpty()) {
             line(out, "Recording  none: start one with 'jfrq-live " + jvm.pid()
                     + " start', or run the JVM with -XX:StartFlightRecording");
@@ -727,6 +753,7 @@ public final class Live {
             return 0;
         }
         line(to, "");
+        Dumps.refuseQuestion(question, Dumps.stateDir(args), jvm.pid());
         return Main.run(questionOn(question, file), out, err);
     }
 

@@ -55,14 +55,17 @@ class HealthAndStartsRenderingTest {
         return new HealthReport(info(file), List.of(), new HealthReport.Gc(Map.of("G1New", 4L),
                 Map.of("G1 Evacuation Pause", 4L), 0, S / 50, 30 * MB, 12, Nulls.LONG_NULL, Nulls.LONG_NULL),
                 List.of(bytes(HealthReport.HEAP_AFTER_GC, 20 * MB, 400 * MB)), new HealthReport.Threads(7, 30),
-                new HealthReport.Throwables(500, 50 * S, 0, null, List.of(), List.of(), Map.of()),
-                new ThreadCpu.Result(Map.of(), 0.086, 100, 10), nmt, List.of("the JVM's figure is wrong"));
+                new HealthReport.Throwables(500, 50 * S, 0, null, List.of(), List.of(), Map.of(),
+                        HealthReport.SITE_RULE),
+                new ThreadCpu.Result(Map.of(), 0.086, 100, 10), nmt, List.of("the JVM's figure is wrong"),
+                new HealthReport.Humongous(Nulls.LONG_NULL, 0, List.of()),
+                new HealthReport.VmOperations(0, List.of()), null, null);
     }
 
     @Test
     void healthCarriesNativeMemoryThreadCpuAndItsWarnings() {
         final HealthReport r = report("n1.jfr", 3);
-        final String html = Html.health(r, 2);
+        final String html = Html.health(r, 2, 4);
         assertTrue(html.contains("<li>the JVM's figure is wrong</li>"), html);
         assertTrue(html.contains("Native memory ("), html);
         assertTrue(html.contains("Category 1") && !html.contains("Category 2"), "the total and --top categories");
@@ -70,7 +73,7 @@ class HealthAndStartsRenderingTest {
         assertTrue(html.contains("The floor of heap after GC rose by"), html);
         assertTrue(html.contains(HealthReport.ENABLE_THROWS), html);
 
-        final Map<String, Object> doc = JsonParser.object(Json.health(r, 2, "test"));
+        final Map<String, Object> doc = JsonParser.object(Json.health(r, 2, 4, "test"));
         assertEquals(List.of("the JVM's figure is wrong"), doc.get("warnings"));
         assertEquals(3, JsonTest.list(doc, "nativeMemory").size());
         assertEquals("Total", JsonTest.list(doc, "nativeMemory").getFirst().get("series"));
@@ -94,7 +97,7 @@ class HealthAndStartsRenderingTest {
         assertTrue(!html.contains("<dt>Recording</dt><dd>runs/n1.jfr</dd>\n<dt>Span"), html);
         assertTrue(html.contains("<title>jfrq health of 2 recordings · n1.jfr, edge.jfr</title>"), html);
 
-        final Map<String, Object> doc = JsonParser.object(Json.healthCompared(reports, 5, "test"));
+        final Map<String, Object> doc = JsonParser.object(Json.healthCompared(reports, 5, 4, "test"));
         assertEquals("health", doc.get("command"));
         assertNull(doc.get("recording"));
         final List<Map<String, Object>> each = JsonTest.list(doc, "reports");
@@ -115,13 +118,13 @@ class HealthAndStartsRenderingTest {
                 ThreadCpu.Result.UNKNOWN);
         final RecordingSummary.Starts s = RecordingSummary.starts(census, Glob.of("w-*"), 2);
         final RecordingInfo info = info("rec.jfr");
-        final String html = Html.info(info, census, s);
+        final String html = Html.info(info, census, s, Integer.MAX_VALUE);
         assertTrue(html.contains("Starts of w-*"), html);
         assertTrue(html.contains("2 starts of 2 threads"), html);
         assertTrue(html.contains("Created by: " + RecordingSummary.CREATOR_RULE), html);
         assertTrue(html.contains("com.example.Pool.grow"), html);
 
-        final Map<String, Object> doc = JsonParser.object(Json.info(info, census, s, "test"));
+        final Map<String, Object> doc = JsonParser.object(Json.info(info, census, s, Integer.MAX_VALUE, "test"));
         final Map<String, Object> js = JsonTest.map(doc, "starts");
         assertEquals("w-*", js.get("glob"));
         assertEquals(2L, js.get("starts"));
@@ -133,17 +136,20 @@ class HealthAndStartsRenderingTest {
         assertEquals(List.of(), JsonTest.list(js, "creators").getFirst().get("parents"));
         assertEquals(List.of("submitter"), JsonTest.list(js, "creators").get(1).get("parents"));
         assertEquals(1, JsonTest.list(JsonTest.map(JsonParser.object(Json.info(info, census,
-                RecordingSummary.starts(census, Glob.of("w-*"), 1), "test")), "starts"), "creators").size(), "--top 1");
+                RecordingSummary.starts(census, Glob.of("w-*"), 1), Integer.MAX_VALUE, "test")), "starts"), "creators")
+                .size(), "--top 1");
         // One second apart: one in any 100 ms, and one in any second, since a window is half open.
         assertEquals(1L, JsonTest.list(js, "peaks").getFirst().get("count"));
         assertEquals(1L, JsonTest.list(js, "peaks").get(1).get("count"));
 
         final RecordingSummary.Starts none = RecordingSummary.starts(census, Glob.of("x-*"), 1);
-        final Map<String, Object> empty = JsonTest.map(JsonParser.object(Json.info(info, census, none, "test")), "starts");
+        final Map<String, Object> empty = JsonTest.map(JsonParser.object(
+                Json.info(info, census, none, Integer.MAX_VALUE, "test")), "starts");
         assertNull(empty.get("first"));
         assertNull(empty.get("firstOffsetNanos"));
         assertNull(JsonTest.list(empty, "peaks").getFirst().get("start"));
-        assertTrue(Html.info(info, census, none).contains("no jdk.ThreadStart of a thread matching x-*"));
+        assertTrue(Html.info(info, census, none, Integer.MAX_VALUE)
+                .contains("no jdk.ThreadStart of a thread matching x-*"));
     }
 
     /** Seven starting threads, in name order: five entries once a pool is folded, one past the four shown. */
@@ -169,18 +175,20 @@ class HealthAndStartsRenderingTest {
         final RecordingInfo info = info("rec.jfr");
         final ThreadCensus.Result forward = startedFrom(PARENTS);
         final ThreadCensus.Result backward = startedFrom(PARENTS.reversed());
-        final String html = Html.info(info, forward, RecordingSummary.starts(forward, Glob.of("w-*"), 5));
-        assertEquals(html, Html.info(info, backward, RecordingSummary.starts(backward, Glob.of("w-*"), 5)));
-        assertTrue(html.contains("Signal Dispatcher, alpha, main, pool-N-thread-N* (3 threads) (+1 more)"), html);
+        final String html = Html.info(info, forward, RecordingSummary.starts(forward, Glob.of("w-*"), 5),
+                Integer.MAX_VALUE);
+        assertEquals(html, Html.info(info, backward, RecordingSummary.starts(backward, Glob.of("w-*"), 5),
+                Integer.MAX_VALUE));
+        assertTrue(html.contains("Signal Dispatcher, alpha, main, pool-*-thread-* (3 threads) (+1 more)"), html);
         final List<String> names = PARENTS.stream().map(ThreadRef::name).sorted().toList();
         for (final ThreadCensus.Result census : List.of(forward, backward)) {
             final Map<String, Object> js = JsonTest.map(JsonParser.object(Json.info(info, census,
-                    RecordingSummary.starts(census, Glob.of("w-*"), 5), "test")), "starts");
+                    RecordingSummary.starts(census, Glob.of("w-*"), 5), Integer.MAX_VALUE, "test")), "starts");
             assertEquals(names, JsonTest.list(js, "creators").getFirst().get("parents"));
         }
         // Under the cap nothing folds, and the order is still the names'.
         final ThreadCensus.Result few = startedFrom(List.of(PARENTS.get(4), PARENTS.get(1), PARENTS.get(2)));
-        assertTrue(Html.info(info, few, RecordingSummary.starts(few, Glob.of("w-*"), 5))
+        assertTrue(Html.info(info, few, RecordingSummary.starts(few, Glob.of("w-*"), 5), Integer.MAX_VALUE)
                 .contains("alpha, main, pool-2-thread-1"));
     }
 }

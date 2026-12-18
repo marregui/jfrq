@@ -1,34 +1,39 @@
 # Documentation
 
-| Document | Read it to |
+![Questions, commands and the JFR events or readings that support each answer.](images/questions.svg)
+
+## In one paragraph
+
+Choose the command that answers your question, then check what its numbers rest on. Each command page explains the evidence, options and limits. The guides cover making a recording, asking a running JVM and using an answer in a program.
+
+## 1. Choose a question
+
+| Question | Command |
 |---|---|
-| [TUTORIAL.md](TUTORIAL.md) | Diagnose four injected event-loop faults on the bundled Netty demo, step by step (about fifteen minutes) |
-| [USAGE.md](USAGE.md) | Look up a command, an option, an output rule or an exit status |
-| [RECORDING.md](RECORDING.md) | Make a recording that holds what `jfrq` needs: what JFR records, and the recommended settings |
-| [LIVE.md](LIVE.md) | Ask a running JVM with `jfrq-live`: dumps, the cursor, deltas, bounds; follow one for hours with `watch`; compare class histograms with `histo` and `growth` |
-| [JSON.md](JSON.md) | Read `--json` output from a program: every field and its unit |
-| [design/](design/README.md) | Understand how each answer is reached, which JFR events it rests on, and what it cannot see |
+| What did JFR capture, and which threads and settings matter? | [`info`](commands/info.md) |
+| Which threads and code locations show up most in Java or native stack samples? | [`hot`](commands/hot.md) |
+| Which threads and sites launched child processes? | [`procs`](commands/procs.md) |
+| Where did threads wait or park, and for how long? | [`waits`](commands/waits.md) |
+| Which threads, classes and sites allocated, and how did rates change? | [`alloc`](commands/alloc.md) |
+| Who waited for a lock, who held it and did that thread wait on someone else? | [`locks`](commands/locks.md) |
+| What kept a thread from getting back to its idle point? | [`stalls`](commands/stalls.md) |
+| What did the JVM report about garbage collection, memory, CPU, exceptions and errors? | [`health`](commands/health.md) |
+| Which files and socket peers accounted for the most I/O time? | [`io`](commands/io.md) |
+| When did the recorded activity occur? | [`timeline`](commands/timeline.md) |
 
-## Design
+## 2. Follow a task
 
-| Document | Covers |
+| Task | Where to go |
 |---|---|
-| [design/README.md](design/README.md) | The read pass, output, damaged files, testing, performance, known limits |
-| [design/stalls.md](design/stalls.md) | `stalls`: idle detection, evidence, sampling cadence, pauses, merging |
-| [design/locks.md](design/locks.md) | `locks`: waiting for work, holder resolution, convoys, moved locks |
-| [design/hot.md](design/hot.md) | `hot`: execution samples by family, site and the frame below it, the timeline |
-| [design/procs.md](design/procs.md) | `procs`: process starts by command, thread family and site, rates |
-| [design/waits.md](design/waits.md) | `waits`: monitor waits and parks by class, site and the frame below it, thresholds, clipping |
-| [design/alloc.md](design/alloc.md) | `alloc`: the weighted estimate, first samples, counters, sites, `--baseline` |
-| [design/health.md](design/health.md) | `health`: findings, trends, throwables, thread CPU, native memory |
-| [design/info.md](design/info.md) | `info`: settings, thread families and census, attached threads, starts |
+| Open a recording for the first time | [Quick start](../README.md#quick-start), then [`info`](commands/info.md). |
+| Diagnose an event loop on a known fixture | [Netty tutorial](TUTORIAL.md) for four reproducible conditions and the evidence each leaves. |
+| Capture a missing event or lower a threshold | [Recording guide](RECORDING.md) for JFR settings and recommended thresholds. |
+| Inspect a JVM that is still running | [Live guide](LIVE.md) for attaching, taking a dump or following successive windows. |
+| Set a time window or choose an output format | [Usage reference](USAGE.md) for shared flags, argument forms and exit status. |
+| Automate a report | [JSON reference](JSON.md) for the schema, field units and compatibility. |
+| Work on the detectors | [Design notes](design/README.md) for the read pass and the evidence model of each command. |
 
-## Pictures
+## Where next
 
-Every picture is in [images/](images/). The infographics are hand-drawn SVG in one light style: paper ground `#FBF8F1`, ink `#1F1D1A` for text, `#5C574E` for secondary text and footers, ochre `#8A6A1F` for kickers, commands and file names, `#C9A74A` for rules and frames; Helvetica for text, Menlo for commands; a footer naming the document the picture is in.
-
-| Picture | What it shows | Where it appears |
-|---|---|---|
-| [questions.svg](images/questions.svg) | Each command, the question it answers and the main JFR events it reads; what `jfrq-live` adds | [README](../README.md#why) |
-| [watch.svg](images/watch.svg) | A `watch` on its time line: windows, samples between them, what is written at each window's end and at the end | [LIVE.md §7](LIVE.md#7-watching-a-jvm-for-a-while-watch-histo-growth) |
-| [stalls-report.png](images/stalls-report.png) | The `stalls` HTML report on the Netty demo (a screenshot of the report itself) | [README](../README.md) |
+- [Build and install jfrq](USAGE.md#2-build-and-install)
+- [Choose a recording window](USAGE.md#recording-windows)

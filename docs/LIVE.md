@@ -1,5 +1,9 @@
 # Asking a running JVM: `jfrq-live`
 
+![The JVM keeps recording while jfrq-live copies sealed chunks into a file that jfrq can read.](images/jfrq-live.svg)
+
+## In one paragraph
+
 `jfrq` reads a finished file. A JVM that is recording has no finished file: the recording
 ends in a chunk that is still open, the JDK parser blocks on that chunk indefinitely, and
 `jfrq` refuses it ([design, section 3](design/README.md#3-damaged-and-unusual-files)). To follow an application while it
@@ -10,7 +14,7 @@ what the file holds against what was asked, and runs the `jfrq` question on it.
 ```
 jfrq-live 4242 start --max-age 10m                            # a recording in the JVM, bounded
 jfrq-live 4242 full  -- stalls --thread 'event-loop-*'         # everything so far
-jfrq-live 4242 delta -- stalls --thread 'event-loop-*'         # what happened since
+jfrq-live 4242 delta --out t1.jfr -- stalls --thread 'event-loop-*'  # what happened since
 jfrq-live 4242 delta --out t2.jfr -- alloc --baseline t1.jfr   # the rate change between two windows
 jfrq-live 4242 again -- locks                                  # the previous window, another question
 jfrq-live 4242 stop
@@ -38,38 +42,39 @@ with the dump's path inserted, so `-- stalls --thread 'x'` becomes
 
 | Command | What it does | Cursor |
 |---|---|---|
-| `status` | The JVM's recordings (id, name, state, since when, bounds) and the cursor kept for it. | reads |
-| `start` | Starts a recording: the JDK `profile` settings with the thresholds [RECORDING.md](RECORDING.md) recommends, or `--settings NAME` for another JDK profile treated the same way, or `--settings FILE.jfc` taken as it is; then `--set EVENT#SETTING=VALUE[,...]` on top. `--max-age`, `--max-size`, `--name`. | |
-| `bound` | Sets `--max-age` and/or `--max-size` on the running recording; `0` removes a bound. | |
-| `full` | Dumps everything the recording holds. | set to the dump's end |
-| `delta` | Dumps what happened since the cursor. | moved to the dump's end |
-| `again` | Dumps the previous window once more. | unchanged |
-| `stop` | Stops and closes the recording; the JVM discards its data, unless the recording has a destination (`-XX:StartFlightRecording=filename=...`), where the JVM writes it before closing it. | |
-| `watch` | Follows the JVM for `--for`: a window every `--every`, each `--ask` question on it, samples, `--histo`, a summary (section 7). | moved with each window |
-| `histo` | The JVM's class histogram, after a full GC (section 7). | |
-| `growth` | `jfrq-live growth A.txt B.txt ...`, no pid: the classes that grew from each saved histogram to the next (section 7). | |
+| [`status`](live/status.md) | The JVM's recordings (id, name, state, since when, bounds) and the cursor kept for it. | reads |
+| [`start`](live/start.md) | Starts a recording: the JDK `profile` settings with the thresholds [RECORDING.md](RECORDING.md) recommends, or `--settings NAME` for another JDK profile treated the same way, or `--settings FILE.jfc` taken as it is; then `--set EVENT#SETTING=VALUE[,...]` on top. `--max-age`, `--max-size`, `--name`. | |
+| [`bound`](live/bound.md) | Sets `--max-age` and/or `--max-size` on the running recording; `0` removes a bound. | |
+| [`full`](live/full.md) | Dumps everything the recording holds. | set to the dump's end |
+| [`delta`](live/delta.md) | Dumps what happened since the cursor. | moved to the dump's end |
+| [`again`](live/again.md) | Dumps the previous window once more. | unchanged |
+| [`stop`](live/stop.md) | Stops and closes the recording; the JVM discards its data, unless the recording has a destination (`-XX:StartFlightRecording=filename=...`), where the JVM writes it before closing it. | |
+| [`watch`](live/watch.md) | Follows the JVM for `--for`: a window every `--every`, each `--ask` question on it, samples, `--histo`, a summary (section 7). | moved with each window |
+| [`histo`](live/histo.md) | The JVM's class histogram, after a full GC (section 7). | |
+| [`growth`](live/growth.md) | `jfrq-live growth A.txt B.txt ...`, no pid: the classes that grew from each saved histogram to the next (section 7). | |
 
-`--recording ID\|NAME` picks the recording when the JVM runs several; with one running
-recording nothing needs saying. A name two recordings share is a usage error that lists
-their ids, and `start` refuses a name the JVM already has. `--out FILE` names the dump,
-replacing a file of that name; the default, `<pid>-<command>-<HHmmss.SSS>Z.jfr` in the
-current directory, is stamped to the millisecond in UTC and never replaces a file. A dump is
-readable by its owner only (mode 0600): a recording can hold command lines, environment
-variables and system properties. `--state DIR` is where cursors live (default
-`~/.jfrq/live`, from the JVM's `user.home`: as root in a container that is `/root`
-whatever `$HOME` says, so give `--state` there).
+Use `--recording ID|NAME` on `status`, `bound`, `full`, `delta`, `again`,
+`watch` and `stop`. Use the ID when a name is shared. `start` instead names a
+new recording with `--name`.
+
+`full`, `delta`, `again` and `histo` take `--out FILE`. `watch` takes
+`--out DIR`. Without an explicit name, a dump uses
+`<pid>-<command>-<HHmmss.SSS>Z.jfr` in the current directory, with a UTC
+timestamp and no replacement of an existing file. Dump files are owner-only
+on file systems that support POSIX permissions. Recordings can include
+command lines, environment variables and system properties.
+
+The commands that read or move the cursor take `--state DIR`: `status`,
+`full`, `delta`, `again` and `watch`. The default is `~/.jfrq/live`, based
+on the live launcher's Java `user.home`. Use `jfrq-live help COMMAND` or
+`jfrq-live COMMAND --help` for the options accepted by a particular command.
 
 Everything that can be checked without the JVM is checked before attaching: the options,
 and the `jfrq` question after `--` with the dump standing in as its recording. A typo
 there costs no dump and does not move the cursor.
 
-A dump prints three lines before the question's answer:
-
-```
-Dumped     t1.jfr  804 KB, 1 chunk, 12:23:21.688Z .. 12:23:31.077Z (9.39 s)
-Window     12:23:21.689Z .. now (since the previous dump)
-Cursor     next delta from 12:23:31.078Z; last window 12:23:21.689Z .. 12:23:31.077Z (~/.jfrq/live/4242.properties)
-```
+Before the question's answer, the launcher describes the file it wrote,
+the requested window and the cursor used for the next delta.
 
 With `--json` in the question after `--`, these lines go to standard error instead, so
 that standard output is the JSON document alone.
@@ -101,8 +106,9 @@ This is what `jcmd <pid> JFR.dump` does, driven over JMX instead of a diagnostic
    goes to the clone. The newest events are therefore in a finished chunk, and the
    recording itself keeps running untouched.
 2. **Stream the clone's chunks that overlap the window** into the file, in 128 KiB blocks
-   over the local JMX connector. The JVM selects whole chunks: every chunk whose
-   `[start, end]` touches `[begin, end]` of the window. Events are never cut.
+   over the local JMX connector. A dump contains whole chunks. A chunk that
+   starts at the end of the requested window is excluded. To restrict events
+   within those chunks, use `--from` and `--to` on the offline question.
 3. **Close the clone.** Nothing is left behind in the JVM. A dump interrupted by Ctrl-C
    or `SIGTERM` leaves nothing either:
    - A shutdown hook, in place from before the clone exists until it is closed, removes
@@ -117,23 +123,21 @@ This is what `jcmd <pid> JFR.dump` does, driven over JMX instead of a diagnostic
      its chunks until the JVM exits. `status` lists it and `stop --recording <id>` closes
      it (a recording that is not running is closed, not stopped).
 
-The stop instant `T` is the clone's stop time, which the JVM reports in milliseconds,
-and it is the exact end of the last chunk in the file. `full` and `delta` record it.
+A successful `full` or `delta` saves both the previous window and the point where
+the next delta should request data. The JVM reports the clone's stop time at
+millisecond resolution. The saved start for the next delta is one millisecond
+after that stop time. The span printed on `Dumped` comes from the chunk headers.
 
-**Why the cursor is `T + 1 ms`.** The next chunk starts at the same instant `T` as the
-sealed one ends, and chunk selection is inclusive at both ends, so a delta beginning at
-`T` would get the sealed chunk again. One millisecond past the millisecond the JVM
-reported is strictly after the sealed chunk's end and strictly inside the next chunk,
-whatever the sub-millisecond part of `T` was. A delta therefore holds exactly the chunks
-sealed after the previous dump: no event twice, none lost. `LiveTest.theLoop` asserts
-this against a real recording: the delta's first chunk starts where the full dump's last
-chunk ended.
+`again` requests the last saved window again and leaves the cursor in place.
+The request excludes a chunk that begins at the saved stop instant. Retention may
+have since removed some of that window (section 3).
 
-**`again`** re-asks the last window, `[begin, T]`, from the current state of the
-recording: the same chunks, unless the JVM has since discarded some of them (section 3).
-The chunk that started at `T` is excluded by the same millisecond argument in reverse.
-After a `full`, `begin` is where the full dump's file began, so the span check of an
-`again` can tell when the JVM has discarded part of it since.
+If a dump has no complete chunk before its first damaged part, it is refused.
+When it has a readable prefix, only the end of that prefix is used to set
+up the next delta. If
+the cursor cannot be saved, the previous output file is restored, or the new
+one is removed if there was no previous file. Use a separate path for each
+dump and any `--html` report. The cursor and its lock are reserved.
 
 ## 3. Bounds: `--max-age` and `--max-size`
 
@@ -236,8 +240,11 @@ stderr, not a failure.
 
 ```
 jfrq-live 4242 watch --every 30m --for 2h --histo --ask health --ask "stalls --thread 'AWT-EventQueue-*'"
-jfrq-live 4242 histo --out before.txt                 # one class histogram
-jfrq-live growth before.txt after.txt later.txt       # the classes that grew from each to the next
+jfrq-live 4242 histo --out before.txt
+# Let the service run between captures.
+jfrq-live 4242 histo --out after.txt
+jfrq-live 4242 histo --out later.txt
+jfrq-live growth before.txt after.txt later.txt
 ```
 
 `watch` is the loop of section 1 run by one process for a set time. It attaches once and
@@ -401,3 +408,9 @@ jfrq-live $! stop
 The first `full` shows the `SessionRegistry` convoy that [TUTORIAL.md](TUTORIAL.md)
 walks through; each `delta` shows whether it is still there, in the window since the
 last look, without ever stopping the service or its recording.
+
+## Where next
+
+- [Start with an offline recording](USAGE.md#3-synopsis)
+- [Choose JVM recording settings](RECORDING.md#2-the-recommended-settings)
+- [Read the JSON answer](JSON.md)

@@ -3,6 +3,7 @@
 
 package dev.jfrq.core.util;
 
+import java.io.Serial;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -74,7 +75,7 @@ public final class Durations {
             throw new IllegalArgumentException("not a duration: '" + text + "' (expected e.g. 50ms, 1.5s, 2m)");
         }
         if (nanos == OUT_OF_RANGE) {
-            throw new IllegalArgumentException("duration out of range: '" + text + "' (at most " + format(INFINITE - 1)
+            throw new OutOfRange("duration out of range: '" + text + "' (at most " + format(INFINITE - 1)
                     + "; 'infinity' means never)");
         }
         return nanos;
@@ -154,9 +155,15 @@ public final class Durations {
         return nanos == 0 ? "—" : format(nanos);
     }
 
-    /** Formats an offset from the recording start as {@code +3.412s}. */
+    /**
+     * Formats an offset from the recording start as {@code +3.412s}, cut down to the millisecond
+     * rather than rounded: an event at 17.696 ms prints {@code +0.017s}, so the printed offset
+     * pasted into {@code --from} selects a window that still holds the event.
+     */
     public static String offset(final long nanos) {
-        return String.format(Locale.ROOT, "%+.3fs", nanos / 1_000_000_000.0);
+        final long millis = Math.floorDiv(nanos, 1_000_000L);
+        final long abs = Math.abs(millis);
+        return String.format(Locale.ROOT, "%c%d.%03ds", millis < 0 ? '-' : '+', abs / 1_000, abs % 1_000);
     }
 
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss.SSS'Z'", Locale.ROOT)
@@ -357,5 +364,15 @@ public final class Durations {
 
     private static String fixed(final double v, final int decimals) {
         return String.format(Locale.ROOT, "%." + decimals + "f", v);
+    }
+
+    /** A duration too long for a {@code long} of nanoseconds, apart from a text that is no duration at all. */
+    public static final class OutOfRange extends IllegalArgumentException {
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        OutOfRange(final String message) {
+            super(message);
+        }
     }
 }

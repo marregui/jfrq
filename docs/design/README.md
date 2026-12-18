@@ -1,7 +1,10 @@
 # Design
 
-How `jfrq` turns a recording into a verdict, which JFR events each answer rests on, and
-where the evidence runs out. Read this before trusting a result you did not expect.
+![Chunk headers establish the recording span before one selective event pass feeds the analysis and its three renderers.](../images/jfrq-design.svg)
+
+## In one paragraph
+
+jfrq checks the chunks, then reads the JFR events the command needs in one pass. Each analysis builds a report that text, HTML and JSON can render from the same data. The design pages explain what the events can establish, which results rely on sampling and how the reader handles damaged files.
 
 ## Contents
 
@@ -18,38 +21,7 @@ where the evidence runs out. Read this before trusting a result you did not expe
 
 ## At a glance
 
-A command reads the file once. The chunk headers are checked first; then one
-`EventStream` pass feeds every event the command subscribed to into its sinks, which
-keep only what their analysis needs. When the pass ends, each sink's results become a
-report object, and the three renderers print that same object, so text, HTML and JSON carry the same numbers.
-
-```mermaid
-flowchart LR
-    F[".jfr file"] --> C["Chunks<br/>header scan"]
-    C -->|"span, damage,<br/>open chunk"| R["JfrReader<br/>one EventStream pass"]
-    R --> A["AllocationCollector<br/>alloc"]
-    R --> L["ContentionCollector<br/>locks"]
-    R --> S["StallCollector<br/>stalls"]
-    R --> H["HealthCollector<br/>health"]
-    R --> T["ThreadCensus<br/>info"]
-    R --> P["HotCollector<br/>hot"]
-    R --> PS["ProcessCollector<br/>procs"]
-    R --> W["WaitCollector<br/>waits"]
-    A --> M["Report objects"]
-    L --> M
-    S --> M
-    H --> M
-    T --> M
-    P --> M
-    PS --> M
-    W --> M
-    M --> TX["Text"]
-    M --> HT["HTML"]
-    M --> J["JSON"]
-```
-
-Each command attaches only the sinks it needs, and the reader subscribes only to the
-event types those sinks ask for; everything else is skipped by the parser ([section 5](#5-performance)).
+The [read pass](#1-one-pass-several-sinks) gives each collector its events. The [output contract](#2-output) explains how the renderers use the resulting report. The [performance section](#5-performance) records the costs of parsing, analysis and rendering apart.
 
 ## Per-command design
 
@@ -63,6 +35,7 @@ event types those sinks ask for; everything else is skipped by the parser ([sect
 | [alloc.md](alloc.md) | `alloc` | The weighted estimate, first samples, counter calibration, sites, `--baseline` |
 | [health.md](health.md) | `health` | Findings, trends, throwables, thread CPU, native memory, several recordings |
 | [info.md](info.md) | `info` | Settings, thread families and census, attached threads, CPU per family, starts |
+| [I/O evidence](../commands/io.md#4-what-the-numbers-rest-on) | `io` | File and socket operations by target, thread and site |
 
 ## 1. One pass, several sinks
 
@@ -113,21 +86,11 @@ refuses such a file before the parser sees it and says how to get a readable one
 
 The outcome of the header checks, before any event is parsed:
 
-```mermaid
-flowchart TD
-    A["Read every chunk header"] --> B{"Magic and major<br/>version valid?"}
-    B -->|no| X1["Refuse: not a recording<br/>exit status 1"]
-    B -->|yes| C{"A chunk still<br/>being written?"}
-    C -->|yes| X2["Refuse; name the size to<br/>truncate to, or JFR.dump"]
-    C -->|no| D{"At least one<br/>complete chunk?"}
-    D -->|no| X3["Refuse"]
-    D -->|yes| E{"Truncated, damaged<br/>or joined chunks?"}
-    E -->|yes| W["Read the complete chunks;<br/>a warning on every report"]
-    E -->|no| OK["Read the whole file"]
-```
+![Read the chunk headers and validate the file format. An unfinished chunk is refused. When inspectable chunks remain after damage, read them with a warning.](../images/jfrq-read-chunks.svg)
 
 The settings come from `jdk.ActiveSetting` events, which carry an event-type id, a
-setting name and a value (`"10 ms"`, `"300/s"`, `"true"`). Every JDK profile
+setting name and a value (`"10 ms"`, `"300/s"`, `"true"`). A file assembled from separate
+JVM runs is read in segments so each run's setting IDs resolve against its own event types. Every JDK profile
 (`default.jfc`, `profile.jfc`) enables them; a `Recording` built by hand may not, in
 which case `RecordingInfo.hasSettings()` is false and every report says so instead of
 printing thresholds it does not know.
@@ -379,39 +342,11 @@ parse within run-to-run variation for both (58 pause events against 277 thousand
 
 ## 6. Known limits, in one place
 
-- A wait shorter than the recording's threshold for its event does not exist in the
-  file. Record with 1 ms thresholds when hunting sub-20 ms stalls.
-- `PARKED` never names an owner: JFR does not know who holds a `java.util.concurrent`
-  lock.
-- A wait or a stall that straddles an end of the recording is counted only for the part
-  inside it ([locks.md](locks.md), [stalls.md, section 5](stalls.md#5-merging-and-reporting) and [section 2](#2-output)), so the same wait reads shorter in a narrow window than
-  in a wide one. The `locks` note and the `stalls` warning say when this happened.
-  Neither a `stalls` per-thread share nor a `locks` one can exceed 100 %: a thread's
-  stalls are disjoint ([stalls.md, section 5](stalls.md#5-merging-and-reporting)).
-- Unexplained silences below `3 × routine absence` are invisible; the `Unseen` line says on
-  how many threads, and the closing `UNSEEN` section why and which sampling period would help ([stalls.md, section 3](stalls.md#3-sampling-cadence-is-measured-not-assumed)). A thread is
-  sampled at best every 1 ms times the threads sharing its slot; below that, lowering the
-  blocking thresholds so the explanation comes from events, or running fewer threads in
-  native code during the recording, are the remedies.
-- A throttled event type (`jdk.SocketRead` at 300/s in the JDK's `profile` settings) is
-  sampled, not recorded in full; the warning names it, and `throttle=off` in the
-  recording settings removes the limit.
-- The allocation estimate omits each thread's first sample ([alloc.md](alloc.md)); a thread
-  that was sampled once in the whole recording contributes nothing to the estimate, and
-  its JVM counter, when there is one, is the number to read.
-- Allocation on virtual threads is mostly missing from the estimate: each virtual thread
-  loses its first sample, which carries its carrier's history, and most are sampled once.
-  The warning prints how many samples and bytes were left out. It is not a floor either:
-  a virtual thread that moved to a carrier not yet sampled in the recording carries that
-  carrier's history on a later sample, at most one sample per carrier. A single virtual
-  thread's row is carrier-scoped, and there is no JVM counter for a virtual thread; a
-  carrier's counter covers the virtual threads it ran ([alloc.md](alloc.md)).
-- `SATURATED` needs five samples and `BUSY` two on its culprit; with the `default`
-  settings' 20 ms period and a 50 ms gap that is most of the run, so short saturated
-  bursts go unreported rather than misreported.
-- A thread blocked through the whole recording, with nothing ending inside it, is in no
-  event at all; a matching thread the recording saw only in other events is named in a
-  warning, with nothing to judge it by.
+- [Recording settings](../RECORDING.md#2-the-recommended-settings) describe the operations a threshold or throttle can leave out.
+- [Locks](locks.md) explains why parks can have unknown owners. [Stalls](stalls.md#5-merging-and-reporting) gives the clipping and overlap rules. The report notes clipped waits. One thread's stall time is bounded by the window.
+- [Stalls' sampling cadence](stalls.md#3-sampling-cadence-is-measured-not-assumed) sets the limit for unexplained silences. If lowering the period cannot expose the gap, collect the blocking events instead. A thread blocked through the whole span may have neither a sample nor a completed wait. The report warns when it saw a matching thread elsewhere but has no evidence to judge it.
+- [Allocation](alloc.md) explains the first-sample and carrier-history rules. Use the thread counters when they cover the relevant stretch.
+- `SATURATED` needs at least five samples and `BUSY` at least two on its culprit. With a 20 ms period even a 50 ms gap can have too little evidence for saturation.
 - A thread that waits for a result with a timeout, from one place, times out at least twice
   and spends more than half its life in those timed-out waits looks exactly like a timer
   loop, and its waits are set aside as scheduled idle ([stalls.md, section 5](stalls.md#5-merging-and-reporting)). The warning names the five
@@ -451,10 +386,7 @@ parse within run-to-run variation for both (58 pause events against 277 thousand
   below one core are left out too ([info.md](info.md)), apart from the VM's own `main`'s; the line
   under the table says how many readings were left out. An evaluation at which a single
   other thread had a reading is not recognised as one, and a reading after it is weighed from the instant before, which
-  overstates it. Whether `jdk.ThreadStart` was on is the last chunk's setting: a recording
-  that turned it on partway through weighs a thread started before that, and with no start
-  in the file, as alive since the recording began; 100 threads of 50 ms each, 60 of them
-  before the switch, read 41.8 % for the 3.9 % they used.
+  overstates it. A recording whose thread-start setting changes needs the setting in force over the requested span. An earlier build treated the last chunk's value as the whole file and overstated a 3.9% workload as 41.8%.
 - Verdicts name threads by the name JFR recorded for them. On JDK 25 a thread renamed
   after it started keeps the name it started with in every event (verified on a 21-chunk
   recording of a thread renamed a thousand times), so a pool that renames its workers per
@@ -473,3 +405,9 @@ ci/           what CI runs beyond the build: the installed tools on a live JVM (
               Workload.java), and the per-module test report (TestReport.java)
 config/       the Checkstyle rule set (unused imports only)
 ```
+
+## Where next
+
+- [Choose a command](../README.md#1-choose-a-question)
+- [Inspect the JSON contract](../JSON.md)
+- [Understand live dumps and the cursor](../LIVE.md)

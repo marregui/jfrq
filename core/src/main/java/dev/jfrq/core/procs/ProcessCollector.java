@@ -10,6 +10,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import jdk.jfr.consumer.RecordedEvent;
 
 import dev.jfrq.core.coll.ObjLongHashMap;
@@ -20,6 +21,7 @@ import dev.jfrq.core.jfr.Events;
 import dev.jfrq.core.jfr.Fields;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
+import dev.jfrq.core.jfr.ThreadFilter;
 import dev.jfrq.core.jfr.Transient;
 import dev.jfrq.core.model.Interner;
 import dev.jfrq.core.model.SiteKey;
@@ -31,7 +33,8 @@ import dev.jfrq.core.util.Listing;
 
 /**
  * Which processes the JVM started: {@code jdk.ProcessStart} by command, by the family of the
- * thread that started it ({@link RecordingSummary#family}) and by site ({@link SiteKey}).
+ * thread that started it (the threads of one {@link RecordingSummary#glob}, named by
+ * {@link RecordingSummary#selector}) and by site ({@link SiteKey}).
  *
  * <p>A command is the basename of the first word of its command line, quotes stripped:
  * {@code /usr/bin/git -C repo status} is {@code git}. The arguments are not a key, since they
@@ -53,6 +56,7 @@ public final class ProcessCollector implements JfrReader.Sink {
     /** Who started a process when the event names no thread. */
     private static final ThreadRef NO_THREAD = new ThreadRef(-1, Absent.NO_THREAD);
 
+    private final ThreadFilter threads;
     private final SiteKey key;
     private final ObjObjHashMap<String, String> names = new ObjObjHashMap<>(256);
     private final ObjObjHashMap<String, Command> commands = new ObjObjHashMap<>(64);
@@ -60,8 +64,13 @@ public final class ProcessCollector implements JfrReader.Sink {
     private long total;
     private ProcessReport report;
 
-    /** @param key which frame of a starting stack names its site, as {@code alloc --app} chooses it */
-    public ProcessCollector(final SiteKey key) {
+    /**
+     * @param threads which threads' starts count, by name ({@code --thread}); a start that names
+     *                no thread is tested as {@link Absent#NO_THREAD}
+     * @param key     which frame of a starting stack names its site, as {@code alloc --app} chooses it
+     */
+    public ProcessCollector(final Predicate<String> threads, final SiteKey key) {
+        this.threads = new ThreadFilter(threads);
         this.key = key;
     }
 
@@ -92,6 +101,9 @@ public final class ProcessCollector implements JfrReader.Sink {
 
     /** A start whose fields are already read: what {@link #accept(RecordedEvent, int)} does, for tests. */
     void start(final ThreadRef thread, final long timeNanos, final String line, final Stack stack) {
+        if (!threads.passes(thread)) {
+            return;
+        }
         int index = names.keyIndex(line);
         final String name;
         if (index < 0) {
@@ -152,9 +164,26 @@ public final class ProcessCollector implements JfrReader.Sink {
 
     @Override
     public void finish(final RecordingInfo info) {
+        // Families are keyed by glob, then named by what --thread takes to select them, which needs every
+        // family's threads: a family of one is its thread's name, a larger one its glob.
+        final Map<String, Set<ThreadRef>> familyThreads = new HashMap<>();
+        for (int s = 0, n = commands.slots(); s < n; s++) {
+            if (commands.hasKeyAtSlot(s)) {
+                final ObjLongHashMap<ThreadRef> starters = commands.valueAtSlot(s).threads;
+                for (int t = 0, m = starters.slots(); t < m; t++) {
+                    if (starters.hasKeyAtSlot(t)) {
+                        final ThreadRef thread = starters.keyAtSlot(t);
+                        familyThreads.computeIfAbsent(RecordingSummary.glob(thread.name()), _ -> new HashSet<>())
+                                .add(thread);
+                    }
+                }
+            }
+        }
+        final Map<String, List<ThreadRef>> members = new HashMap<>();
+        final Map<String, String> selectors = new HashMap<>();
+        RecordingSummary.selectors(familyThreads, members, selectors);
         final List<ProcessReport.Command> rows = new ArrayList<>(commands.size());
         final Map<String, Map<String, Long>> byFamily = new HashMap<>();
-        final Map<String, Set<ThreadRef>> familyThreads = new HashMap<>();
         for (int s = 0, n = commands.slots(); s < n; s++) {
             if (commands.hasKeyAtSlot(s)) {
                 final String name = commands.keyAtSlot(s);
@@ -162,12 +191,10 @@ public final class ProcessCollector implements JfrReader.Sink {
                 final Map<String, Long> threads = new HashMap<>();
                 for (int t = 0, m = c.threads.slots(); t < m; t++) {
                     if (c.threads.hasKeyAtSlot(t)) {
-                        final ThreadRef thread = c.threads.keyAtSlot(t);
+                        final String glob = RecordingSummary.glob(c.threads.keyAtSlot(t).name());
                         final long starts = c.threads.valueAtSlot(t);
-                        final String family = RecordingSummary.family(thread.name());
-                        threads.merge(family, starts, Long::sum);
-                        byFamily.computeIfAbsent(family, _ -> new HashMap<>()).merge(name, starts, Long::sum);
-                        familyThreads.computeIfAbsent(family, _ -> new HashSet<>()).add(thread);
+                        threads.merge(selectors.get(glob), starts, Long::sum);
+                        byFamily.computeIfAbsent(glob, _ -> new HashMap<>()).merge(name, starts, Long::sum);
                     }
                 }
                 final Map<String, Long> sites = new HashMap<>();
@@ -185,8 +212,8 @@ public final class ProcessCollector implements JfrReader.Sink {
         final List<ProcessReport.Family> families = new ArrayList<>(byFamily.size());
         for (final Map.Entry<String, Map<String, Long>> e : byFamily.entrySet()) {
             final List<Count> started = Count.ranked(e.getValue());
-            families.add(new ProcessReport.Family(e.getKey(), familyThreads.get(e.getKey()).size(),
-                    Listing.sum(started, Count::count), started));
+            families.add(new ProcessReport.Family(selectors.get(e.getKey()), familyThreads.get(e.getKey()).size(),
+                    Listing.sum(started, Count::count), started, RecordingSummary.alsoMatches(e.getKey(), members)));
         }
         families.sort(Comparator.comparingLong(ProcessReport.Family::starts).reversed()
                 .thenComparing(ProcessReport.Family::name));
