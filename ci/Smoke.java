@@ -73,7 +73,7 @@ public final class Smoke {
             final Path a = OUT.resolve("a.jfr");
             final Path b = OUT.resolve("b.jfr");
 
-            final Run start = run(LIVE, pid, "start", "--state", state.toString());
+            final Run start = run(LIVE, pid, "start");
             expect(start, 0);
             check(start.out().contains("RUNNING"), "jfrq-live start shows the recording running");
             // Two ThreadCPULoad periods (10 s in the profile settings) and a dozen bursts.
@@ -111,7 +111,7 @@ public final class Smoke {
             expect(run(JFRQ, "health", a.toString(), b.toString(), "--html", html.toString()), 0);
             check(Files.exists(html) && Files.readString(html).contains("</html>"), "the HTML comparison is written");
 
-            final Run stop = run(LIVE, pid, "stop", "--state", state.toString());
+            final Run stop = run(LIVE, pid, "stop");
             expect(stop, 0);
 
             commands(a, "a.jfr");

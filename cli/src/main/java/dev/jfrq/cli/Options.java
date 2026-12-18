@@ -11,16 +11,19 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * jfrq's commands and their options, each option declared once. The parser takes each
  * command's accepted names from here and both help screens are written from it, so help and
  * parser cannot disagree; {@code OptionsTest} holds {@code docs/commands/} to it. One name
  * means one thing, with one value syntax and one default, on every command that takes it.
+ * Public, with the option types, the shared options, the layout and the helpers that build and
+ * read a command's options, because {@code jfrq-live} builds its own registry and help from them.
  */
-final class Options {
+public final class Options {
 
-    static final Option TOP = new Option("top", "N", "rows per table (default 15)");
+    public static final Option TOP = new Option("top", "N", "rows per table (default 15)");
     static final Option FROM = new Option("from", "TIME", "answer for the recording from TIME on: +D after its start, "
             + "-D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses "
             + "the edge counts for its part inside");
@@ -31,8 +34,8 @@ final class Options {
     static final Option JSON = new Option("json", null, "print the answer as one JSON document instead of text: stable "
             + "field names, units in the names, UTC instants (docs/JSON.md)");
     static final Option TIMING = new Option("timing", null, "print how long reading and analysing took, to stderr");
-    static final Option HELP = new Option("help", null, "print this help and exit");
-    static final Option VERSION = new Option("version", null, "print the version and exit");
+    public static final Option HELP = new Option("help", null, "print this help and exit");
+    public static final Option VERSION = new Option("version", null, "print the version and exit");
     static final Option THREAD = new Option("thread", "GLOB", "only threads whose names match GLOB");
     static final Option CLASS = new Option("class", "GLOB", "only events on objects of these classes");
     static final Option APP = new Option("app", "PREFIX", "name each site by the innermost frame under one of these "
@@ -197,7 +200,7 @@ final class Options {
     /** The help's line length, indent included: an 80-column terminal shows each line whole. */
     private static final int WIDTH = 80;
     private static final int NAME_COLUMN = 17;
-    private static final int COMMAND_COLUMN = 10;
+    public static final int COMMAND_COLUMN = 10;
 
     private static final String FOOTER = """
             durations take a unit: 50ms, 1.5s, 2m. Options belong to their command; a
@@ -212,12 +215,26 @@ final class Options {
     }
 
     static Optional<Command> command(final String name) {
-        for (final Command c : COMMANDS) {
-            if (c.name().equals(name)) {
+        return named(COMMANDS, Command::name, name);
+    }
+
+    /** The command in {@code commands} called {@code wanted}: jfrq's registry and jfrq-live's look up alike. */
+    public static <C> Optional<C> named(final List<C> commands, final Function<C, String> name, final String wanted) {
+        for (final C c : commands) {
+            if (name.apply(c).equals(wanted)) {
                 return Optional.of(c);
             }
         }
         return Optional.empty();
+    }
+
+    /** The names of {@code commands}, in their order. */
+    public static <C> List<String> namesOf(final List<C> commands, final Function<C, String> name) {
+        final List<String> names = new ArrayList<>();
+        for (final C c : commands) {
+            names.add(name.apply(c));
+        }
+        return names;
     }
 
     /**
@@ -239,11 +256,7 @@ final class Options {
     }
 
     static List<String> names() {
-        final List<String> names = new ArrayList<>();
-        for (final Command c : COMMANDS) {
-            names.add(c.name());
-        }
-        return names;
+        return namesOf(COMMANDS, Command::name);
     }
 
     /** {@code jfrq --help}: every command and every option. */
@@ -292,16 +305,38 @@ final class Options {
         return sb.toString();
     }
 
-    private static Use use(final Option option) {
+    public static Use use(final Option option) {
         return new Use(option, option.meaning());
     }
 
-    private static Use use(final Option option, final String text) {
+    public static Use use(final Option option, final String text) {
         return new Use(option, text);
     }
 
+    /** The names of the options in {@code uses} that take a value, each once, in order. */
+    public static Set<String> valued(final List<Use> uses) {
+        final Set<String> names = new LinkedHashSet<>();
+        for (final Use u : uses) {
+            if (!u.option().isFlag()) {
+                names.add(u.option().name());
+            }
+        }
+        return names;
+    }
+
+    /** The names of the options in {@code uses} that take no value, each once, in order. */
+    public static Set<String> flags(final List<Use> uses) {
+        final Set<String> names = new LinkedHashSet<>();
+        for (final Use u : uses) {
+            if (u.option().isFlag()) {
+                names.add(u.option().name());
+            }
+        }
+        return names;
+    }
+
     /** One option: its name in a column, its text beside it; a name too long for the column gets a line of its own. */
-    private static void option(final StringBuilder sb, final Use u) {
+    public static void option(final StringBuilder sb, final Use u) {
         final String name = u.option().spelled();
         if (name.length() > NAME_COLUMN - 3) {
             sb.append("  ").append(name).append('\n');
@@ -311,12 +346,12 @@ final class Options {
         }
     }
 
-    private static String pad(final String s, final int width) {
+    public static String pad(final String s, final int width) {
         return String.format(Locale.ROOT, "%-" + width + "s", s);
     }
 
     /** {@code head}, then {@code text} from column {@code indent} on, wrapped at {@link #WIDTH}. */
-    private static void wrap(final StringBuilder sb, final String head, final String text, final int indent) {
+    public static void wrap(final StringBuilder sb, final String head, final String text, final int indent) {
         final StringBuilder line = new StringBuilder(head);
         for (final String word : text.split(" ")) {
             if (line.length() + 1 + word.length() > WIDTH && !line.toString().isBlank()) {
@@ -336,20 +371,20 @@ final class Options {
      * @param valueOrNull what follows it, such as {@code N} or {@code GLOB}; {@code null} for a flag
      * @param meaning the shared meaning, printed where a command adds nothing of its own
      */
-    record Option(String name, String valueOrNull, String meaning) {
+    public record Option(String name, String valueOrNull, String meaning) {
 
-        boolean isFlag() {
+        public boolean isFlag() {
             return valueOrNull == null;
         }
 
         /** {@code --top N}, {@code --json}. */
-        String spelled() {
+        public String spelled() {
             return "--" + name + (valueOrNull == null ? "" : " " + valueOrNull);
         }
     }
 
     /** An option on one command, with its text there: the shared meaning made specific, or the meaning itself. */
-    record Use(Option option, String text) {
+    public record Use(Option option, String text) {
     }
 
     /** A command, the line {@code --help} lists it with, and its own options in help order; the common ones follow. */
@@ -362,24 +397,12 @@ final class Options {
         }
 
         Set<String> valued() {
-            final Set<String> names = new LinkedHashSet<>();
-            for (final Use u : all()) {
-                if (!u.option().isFlag()) {
-                    names.add(u.option().name());
-                }
-            }
-            return names;
+            return Options.valued(all());
         }
 
         /** The options that take no value. */
         Set<String> flags() {
-            final Set<String> names = new LinkedHashSet<>();
-            for (final Use u : all()) {
-                if (u.option().isFlag()) {
-                    names.add(u.option().name());
-                }
-            }
-            return names;
+            return Options.flags(all());
         }
     }
 }
