@@ -32,6 +32,7 @@ import dev.jfrq.core.stalls.Stall;
 import dev.jfrq.core.stalls.StallCollector;
 import dev.jfrq.core.stalls.StallReport;
 import dev.jfrq.core.stalls.Timeline.Pause;
+import dev.jfrq.core.timeline.TimelineReport;
 import dev.jfrq.core.util.Count;
 import dev.jfrq.core.waits.WaitReport;
 
@@ -1191,6 +1192,68 @@ public final class Json {
         w.name("bytesPerSecondAfter").value(Math.round(x.afterRate()));
         w.name("bytesPerSecondChange").value(Math.round(x.delta()));
         w.name("ratio").value(x.ratio());
+    }
+
+    // ------------------------------------------------------------------------- timeline
+
+    /**
+     * {@code jfrq timeline}: the buckets, then one object per quantity whose {@code values} and
+     * {@code partial} arrays line up with {@code buckets[]}. A value is a number, or {@code null}
+     * where the quantity's events were not recorded over the bucket; {@code partial} is
+     * {@code true} where they were recorded over part of it only. {@code total} and
+     * {@code totalPartial} say the same of the window. {@code notes} are the sentences text and
+     * HTML print under the table, saying what the partial marks rest on.
+     */
+    public static String timeline(final TimelineReport r, final String version) {
+        final RecordingInfo info = r.info();
+        final Writer w = envelope("timeline", version, info);
+        w.name("bucketNanos").value(r.bucketNanos());
+        w.name("lastPartial").value(r.lastPartial());
+        w.name("gcPauseJvmWide").value(true);
+        w.name("buckets").array();
+        for (int b = 0; b < r.buckets().size(); b++) {
+            final TimelineReport.Bucket bucket = r.buckets().get(b);
+            w.object();
+            instant(w, bucket.startNanos(), info);
+            w.name("durationNanos").value(bucket.durationNanos());
+            w.name("lastPartial").value(r.lastPartial() && b == r.buckets().size() - 1);
+            w.end();
+        }
+        w.end();
+        timelineColumn(w, "cpuSamples", r, TimelineReport.Row::cpuSamples);
+        timelineColumn(w, "gcPauseNanos", r, TimelineReport.Row::gcPauseNanos);
+        timelineColumn(w, "allocationBytes", r, TimelineReport.Row::allocationBytes);
+        timelineColumn(w, "lockWaitNanos", r, TimelineReport.Row::lockWaitNanos);
+        w.name("notes").strings(r.notes());
+        return w.finish();
+    }
+
+    private static void timelineColumn(final Writer w, final String name, final TimelineReport r,
+            final Function<TimelineReport.Row, TimelineReport.Cell> column) {
+        w.name(name).object();
+        w.name("values").array();
+        for (final TimelineReport.Bucket b : r.buckets()) {
+            timelineValue(w, column.apply(b.row()));
+        }
+        w.end();
+        w.name("partial").array();
+        for (final TimelineReport.Bucket b : r.buckets()) {
+            w.value(column.apply(b.row()).isPartial());
+        }
+        w.end();
+        final TimelineReport.Cell total = column.apply(r.totals());
+        w.name("total");
+        timelineValue(w, total);
+        w.name("totalPartial").value(total.isPartial());
+        w.end();
+    }
+
+    private static void timelineValue(final Writer w, final TimelineReport.Cell cell) {
+        if (cell.isOff()) {
+            w.nullValue();
+        } else {
+            w.value(cell.value());
+        }
     }
 
     // --------------------------------------------------------------------------- shared

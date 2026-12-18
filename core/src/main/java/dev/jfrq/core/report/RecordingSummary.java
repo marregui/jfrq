@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.LongFunction;
 
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
@@ -22,6 +23,8 @@ import dev.jfrq.core.jfr.Absent;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
+import dev.jfrq.core.timeline.TimelineReport;
+import dev.jfrq.core.util.Bytes;
 import dev.jfrq.core.util.Durations;
 import dev.jfrq.core.util.Glob;
 
@@ -571,6 +574,28 @@ public final class RecordingSummary {
 
     private static String peak(final Peak p, final long recordingStart) {
         return p.count() + " in " + Durations.format(p.windowNanos()) + " from " + Durations.at(p.startNanos(), recordingStart);
+    }
+
+    /** What the marks of a {@code timeline} cell mean, in the words both renderers print under the table. */
+    public static final String TIMELINE_LEGEND = "~ partial evidence: recorded over part of the bucket only, one of "
+            + "the column's event types off, or estimated; off: not recorded, which is not zero";
+
+    /**
+     * A {@code timeline} row as both renderers print it: {@code from}, then each quantity in its
+     * unit, {@code off} where its events were not recorded over the bucket (which is not 0) and
+     * marked {@code ~} where its evidence is partial.
+     */
+    public static Object[] timelineCells(final String from, final TimelineReport.Row row) {
+        return new Object[] {from, timelineCell(row.cpuSamples(), Long::toString),
+                timelineCell(row.gcPauseNanos(), Durations::format), timelineCell(row.allocationBytes(), Bytes::format),
+                timelineCell(row.lockWaitNanos(), Durations::format)};
+    }
+
+    static String timelineCell(final TimelineReport.Cell cell, final LongFunction<String> format) {
+        if (cell.isOff()) {
+            return "off";
+        }
+        return (cell.isPartial() ? "~" : "") + format.apply(cell.value());
     }
 
     /** What a creator row says for a thread native code attached: its start has no stack to name a site. */

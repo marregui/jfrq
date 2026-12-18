@@ -64,6 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1118,6 +1119,163 @@ class MainTest {
             sum += ((Number) v).longValue();
         }
         return sum;
+    }
+
+    /// `timeline`'s totals are what each quantity's own command answers over the same window: `hot`'s
+    /// samples, `locks`' blocked time, `alloc`'s estimate and `health`'s GC pause; and each column's
+    /// buckets add up to its total, one value per bucket.
+    @Test
+    void timelineTotalsAreWhatEachCommandAnswers() {
+        final String file = recording.toString();
+        for (final List<String> window : List.of(List.<String>of(), List.of("--from", "+0.1s", "--to", "-0.05s"))) {
+            for (final List<String> threads : List.of(List.<String>of(), List.of("--thread", "loop-*"))) {
+                final List<String> options = new ArrayList<>(window);
+                options.addAll(threads);
+                final Map<String, Object> timeline = JsonParser.object(json(argv("timeline", file, options)));
+                final String what = options.toString();
+                assertEquals(count(JsonParser.object(json(argv("hot", file, options))), "samples"),
+                        total(timeline, "cpuSamples"), what);
+                assertEquals(count(JsonParser.object(json(argv("locks", file, options))), "blockedNanos"),
+                        total(timeline, "lockWaitNanos"), what);
+                assertEquals(count(JsonParser.object(json(argv("alloc", file, options))), "estimatedBytes"),
+                        total(timeline, "allocationBytes"), what);
+                if (threads.isEmpty()) {
+                    assertEquals(count(map(JsonParser.object(json(argv("health", file, options))), "gc"),
+                            "pauseNanos"), total(timeline, "gcPauseNanos"), what);
+                }
+                for (final String quantity : List.of("cpuSamples", "gcPauseNanos", "allocationBytes",
+                        "lockWaitNanos")) {
+                    final Map<String, Object> column = map(timeline, quantity);
+                    final int buckets = list(timeline, "buckets").size();
+                    assertEquals(buckets, list(column, "values").size(), what + " " + quantity);
+                    assertEquals(buckets, list(column, "partial").size(), what + " " + quantity);
+                    long sum = 0;
+                    for (final Object v : list(column, "values")) {
+                        sum += ((Number) v).longValue();
+                    }
+                    assertEquals(total(timeline, quantity), sum, what + " " + quantity);
+                }
+            }
+        }
+    }
+
+    /// A `timeline` column's total, which is a number where the quantity was recorded.
+    private static long total(final Map<String, Object> timeline, final String quantity) {
+        return count(map(timeline, quantity), "total");
+    }
+
+    private static String[] argv(final String command, final String file, final List<String> options) {
+        final List<String> argv = new ArrayList<>(List.of(command, file));
+        argv.addAll(options);
+        return argv.toArray(String[]::new);
+    }
+
+    /// `timeline --thread` narrows the samples, allocation and lock waits to the threads it names; the GC
+    /// pause stops every thread, stays the same and says so.
+    @Test
+    void timelineThreadNarrowsEverythingButTheGcPause() {
+        final String file = recording.toString();
+        final Map<String, Object> all = JsonParser.object(json("timeline", file));
+        final Map<String, Object> loop = JsonParser.object(json("timeline", file, "--thread", "loop-cli"));
+        assertTrue(total(loop, "cpuSamples") < total(all, "cpuSamples"), loop + " " + all);
+        assertTrue(total(loop, "allocationBytes") < total(all, "allocationBytes"), loop + " " + all);
+        assertTrue(total(loop, "lockWaitNanos") > 0, loop.toString());
+        assertTrue(total(all, "gcPauseNanos") > 0, all.toString());
+        assertEquals(map(all, "gcPauseNanos"), map(loop, "gcPauseNanos"));
+        final Run text = run("timeline", file, "--thread", "loop-cli", "--bucket", "100ms");
+        assertEquals(0, text.status(), text.err());
+        assertTrue(text.out().contains("GC pause   JVM-wide"), text.out());
+        assertTrue(text.out().contains("TIMELINE (per 100 ms from the window's start, UTC)"), text.out());
+        assertTrue(text.out().contains("\n  Total "), text.out());
+    }
+
+    /// An event type the recording did not enable is `null` in every bucket and the total, and `off` in the
+    /// text, never 0; the quantities that were recorded are numbers. Every value of a column has one type:
+    /// a number or `null`, and every `partial` a boolean.
+    @Test
+    void timelineGivesNullForADisabledType() throws Exception {
+        final Path file = dir.resolve("timeline-off.jfr");
+        try (final Recording r = new Recording()) {
+            r.enable("jdk.ActiveSetting");
+            r.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ZERO);
+            r.enable("jdk.GarbageCollection");
+            r.enable("jdk.ObjectAllocationSample");
+            r.setDestination(file);
+            r.start();
+            Loop.idle();
+            r.stop();
+        }
+        final Map<String, Object> doc = JsonParser.object(json("timeline", file.toString()));
+        assertFalse(list(doc, "buckets").isEmpty());
+        final Map<String, Object> cpu = map(doc, "cpuSamples");
+        final Map<String, Object> locks = map(doc, "lockWaitNanos");
+        assertEquals(list(doc, "buckets").size(), list(cpu, "values").size(), doc.toString());
+        for (final Object v : list(cpu, "values")) {
+            assertNull(v, doc.toString());
+        }
+        for (final Object v : list(locks, "values")) {
+            assertTrue(v instanceof Number, doc.toString());
+        }
+        for (final Object p : list(cpu, "partial")) {
+            assertEquals(Boolean.FALSE, p, doc.toString());
+        }
+        assertTrue(cpu.containsKey("total") && cpu.get("total") == null, doc.toString());
+        assertTrue(locks.get("total") instanceof Number, doc.toString());
+        final Run text = run("timeline", file.toString());
+        assertTrue(text.out().contains("\n  Total ") && text.out().contains(" off "), text.out());
+    }
+
+    /// `timeline` takes only its own options: one that belongs to another command is a usage error, and
+    /// so is `--top`, since every bucket is listed.
+    @Test
+    void timelineRefusesAnotherCommandsOption() {
+        for (final String option : List.of("--class", "--min", "--by-site", "--app")) {
+            final Run r = run("timeline", recording.toString(), option, "x");
+            assertEquals(2, r.status(), option + ": " + r.err());
+            assertTrue(r.err().contains(option), r.err());
+        }
+        final Run top = run("timeline", recording.toString(), "--top", "3");
+        assertEquals(2, top.status(), top.err());
+        assertTrue(top.err().startsWith("jfrq: timeline does not accept --top."), top.err());
+        final Path html = dir.resolve("timeline.html");
+        assertEquals(0, run("timeline", recording.toString(), "--html", html.toString()).status());
+    }
+
+    /// A bucket wider than the window, from an epoch start where start plus width passes `Long.MAX_VALUE`,
+    /// is one bucket as long as the window, cut short, and a `--thread` that matches nothing still keeps
+    /// the JVM-wide GC pause.
+    @Test
+    void timelineTakesABucketWiderThanTheWindow() {
+        final String file = recording.toString();
+        final Map<String, Object> doc = JsonParser.object(json("timeline", file, "--bucket", "8000000000s",
+                "--thread", "no-such-thread"));
+        final List<Object> buckets = list(doc, "buckets");
+        assertEquals(1, buckets.size(), doc.toString());
+        assertEquals(Boolean.TRUE, doc.get("lastPartial"), doc.toString());
+        assertEquals(count(map(doc, "window"), "durationNanos"), count(object(buckets.getFirst()), "durationNanos"),
+                doc.toString());
+        final long gcNanos = count(map(JsonParser.object(json("health", file)), "gc"), "pauseNanos");
+        assertTrue(gcNanos > 0, doc.toString());
+        assertEquals(gcNanos, total(doc, "gcPauseNanos"), doc.toString());
+        assertEquals(0, total(doc, "cpuSamples"), doc.toString());
+    }
+
+    /// The allocation column splits the window's own estimate across the buckets, a thread's first sample
+    /// left out by what the whole window knows of its start: its buckets add up to `alloc` on that window.
+    @Test
+    void timelineAllocationAddsUpToAllocOnTheWindow() {
+        final String file = recording.toString();
+        final List<String> options = List.of("--from", "+0.05s", "--bucket", "100ms");
+        final Map<String, Object> timeline = JsonParser.object(json(argv("timeline", file, options)));
+        final List<Object> values = list(map(timeline, "allocationBytes"), "values");
+        assertTrue(values.size() > 1, timeline.toString());
+        long sum = 0;
+        for (final Object v : values) {
+            sum += ((Number) v).longValue();
+        }
+        final long alloc = count(JsonParser.object(json("alloc", file, "--from", "+0.05s")), "estimatedBytes");
+        assertTrue(alloc > 0, timeline.toString());
+        assertEquals(alloc, sum, timeline.toString());
     }
 
     /// `waits` takes `--sites` as `hot` does: one listed site per class, the rest summed on a line naming the option.

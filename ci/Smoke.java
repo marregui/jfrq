@@ -219,7 +219,9 @@ public final class Smoke {
                 {"health", file, "--throwable", "java.*", "--sites", "2"},
                 {"waits", file, "--bucket", "1s"}, {"locks", file, "--bucket", "auto"},
                 {"stalls", file, "--thread", "event-loop-*", "--bucket", "500ms"}, {"hot", file},
-                {"hot", file, "--native"}}) {
+                {"hot", file, "--native"},
+                {"timeline", file}, {"timeline", file, "--bucket", "1s"}, {"timeline", file, "--thread", "worker-*"},
+                {"timeline", file, "--from", "+1s", "--to", "-1s"}}) {
             final Run text = run(JFRQ, question);
             expect(text, 0);
             final String[] withJson = new String[question.length + 1];
@@ -245,6 +247,17 @@ public final class Smoke {
         final Map<String, Object> inNative = json(run(JFRQ, "hot", file, "--native", "--json"), "hot --native --json");
         check("jdk.NativeMethodSample".equals(inNative.get("event")),
                 name + ": hot --native counts jdk.NativeMethodSample");
+        final Run timeline = run(JFRQ, "timeline", file, "--bucket", "1s");
+        check(timeline.out().contains("TIMELINE (per 1.00 s from the window's start, UTC)")
+                && timeline.out().contains("\n  Total "), name + ": timeline --bucket 1s prints its rows and totals");
+        final Path html = OUT.resolve(name + "-timeline.html");
+        expect(run(JFRQ, "timeline", file, "--html", html.toString()), 0);
+        check(Files.readString(html, StandardCharsets.UTF_8).contains("<svg"), name + ": timeline --html draws charts");
+        final Run timing = run(JFRQ, "timeline", file, "--timing");
+        check(timing.status() == 0 && timing.err().contains("timing: "), name + ": timeline --timing prints phases");
+        final Run help = run(JFRQ, "timeline", "--help");
+        check(help.status() == 0 && help.out().contains("--bucket"), name + ": timeline --help lists its options");
+        expect(run(JFRQ, "timeline", file, "--class", "x"), 2);
     }
 
     // ---------------------------------------------------------------------------- plumbing

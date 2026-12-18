@@ -54,6 +54,8 @@ import dev.jfrq.core.report.Series;
 import dev.jfrq.core.report.ThreadCensus;
 import dev.jfrq.core.stalls.IdleMatcher;
 import dev.jfrq.core.stalls.StallCollector;
+import dev.jfrq.core.timeline.TimelineCollector;
+import dev.jfrq.core.timeline.TimelineReport;
 import dev.jfrq.core.util.Durations;
 import dev.jfrq.core.util.Glob;
 import dev.jfrq.core.util.Listing;
@@ -298,6 +300,7 @@ public final class Main {
                 case final Locks q -> locks(q);
                 case final Stalls q -> stalls(q);
                 case final Health q -> health(q);
+                case final Timeline q -> timeline(q);
             };
         } catch (final Args.UsageException e) {
             line(err, "jfrq: " + e.getMessage());
@@ -373,7 +376,8 @@ public final class Main {
     }
 
     /** A question with every option resolved into a final value, before any file is read. */
-    private sealed interface Question permits Info, Hot, Procs, Waits, Io, Alloc, Locks, Stalls, Health {
+    private sealed interface Question permits Info, Hot, Procs, Waits, Io, Alloc, Locks, Stalls, Health,
+            Timeline {
         Path recording();
     }
 
@@ -419,6 +423,10 @@ public final class Main {
             Path html) implements Question {
     }
 
+    /** {@code threads} selects the CPU samples, allocation and lock waits; GC pauses are JVM-wide. */
+    private record Timeline(Path recording, Glob threads, long bucket, Path html) implements Question {
+    }
+
     private static Question resolve(final String command, final Args args, final Path recording) throws IOException {
         return switch (command) {
             case "info" -> info(args, recording);
@@ -430,6 +438,8 @@ public final class Main {
             case "locks" -> locks(args, recording);
             case "stalls" -> stalls(args, recording);
             case "health" -> health(args, recording);
+            case "timeline" -> new Timeline(recording, args.globs("thread").orElse(Glob.any()), bucket(args),
+                    htmlTarget(args, recording, null));
             default -> throw new IllegalStateException(command);
         };
     }
@@ -576,6 +586,17 @@ public final class Main {
         final HotReport report = collector.report();
         out.print(json ? Json.hot(report, q.top(), VERSION) : Text.hot(report, q.top(), q.sites()));
         html(q.html(), () -> Html.hot(report, q.top(), q.sites()));
+        phase("render");
+        return 0;
+    }
+
+    private int timeline(final Timeline q) throws IOException {
+        final TimelineCollector collector = new TimelineCollector(q.threads(), q.bucket());
+        JfrReader.read(q.recording(), window, collector);
+        phase("read");
+        final TimelineReport report = collector.report();
+        out.print(json ? Json.timeline(report, VERSION) : Text.timeline(report));
+        html(q.html(), () -> Html.timeline(report));
         phase("render");
         return 0;
     }
