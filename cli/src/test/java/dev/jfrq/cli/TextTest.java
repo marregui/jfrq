@@ -89,8 +89,9 @@ class TextTest {
     @Test
     void locksSaysWhenAWaitWasCountedOnlyForThePartInsideTheWindow() {
         final String text = Text.locks(new ContentionReport(window(), List.of(blocked(400, 1_900))), 15, 4, false);
-        assertTrue(text.contains("Note       1 wait began before the recording or outlived it; "
-                + "only the part inside it is counted"), text);
+        // A whole read cuts a wait only at the start: the note says that much and no more.
+        assertTrue(text.contains("Note       1 wait began before the recording; "
+                + "only the part inside the recording is counted\n"), text);
         // The whole wait is 1.5 s; 900 ms of it is inside the window, and that is what is reported.
         assertTrue(text.contains("Blocked    900 ms across 1 wait\n"), text);
         assertTrue(text.contains("90.0%"), text);

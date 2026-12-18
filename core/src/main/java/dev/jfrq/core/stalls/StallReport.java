@@ -430,14 +430,15 @@ public record StallReport(RecordingInfo info, long gapNanos, List<ThreadSummary>
 
     /**
      * Each thread's stalled time per {@code --bucket} over the window, built in one pass over the
-     * stalls: each stall split across the buckets it overlaps, so a thread's series adds up to its
+     * stalls: each stall split across the buckets it overlaps and any part outside the window in
+     * the bucket at that end ({@link Series.Builder#counted}), so a thread's series adds up to its
      * {@link ThreadSummary#stalledNanos()}. A thread with no stall gets an empty series.
      */
     public Function<ThreadRef, Series> timelines() {
         final Map<ThreadRef, Series.Builder> byThread = new HashMap<>();
         for (final Stall s : stalls) {
             byThread.computeIfAbsent(s.thread(), _ -> Series.over(info.span(), bucketNanos))
-                    .span(s.start(), s.interval().end());
+                    .counted(s.start(), s.interval().end());
         }
         final Series empty = Series.over(info.span(), bucketNanos).build();
         return thread -> {

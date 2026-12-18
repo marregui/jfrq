@@ -87,8 +87,10 @@ class IoTest {
         assertTrue(r.out().contains("2 ops, 96 B"), r.out());
         assertTrue(r.out().contains("1 more site, --sites to list them"), r.out());
         // BY SITE lists both sites once whatever --sites says; the target's own list adds the busier one only.
-        assertEquals(2, occurrences(r.out(), "IoTest.writeTwice:41"), r.out());
-        assertEquals(1, occurrences(r.out(), "IoTest.writeTwice:42"), r.out());
+        // Busier is by time, and which of the two writes took longer is the machine's call, not the test's.
+        final List<Integer> perLine = List.of(occurrences(r.out(), "IoTest.writeTwice:41"),
+                occurrences(r.out(), "IoTest.writeTwice:42"));
+        assertTrue(perLine.equals(List.of(2, 1)) || perLine.equals(List.of(1, 2)), perLine + "\n" + r.out());
         final MainTest.Run all = MainTest.run("io", recording.toString(), "--thread", "io-cli-*", "--lines");
         assertTrue(!all.out().contains("more site"), all.out());
         assertEquals(2, occurrences(all.out(), "IoTest.writeTwice:41"), all.out());

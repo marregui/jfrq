@@ -31,7 +31,7 @@ import dev.jfrq.core.util.Durations;
  * @param siteKey    what a site is, in the words the report prints ({@code SiteKey.description})
  * @param minNanos   the shortest operation reported, by its time inside the span ({@code --min}); 0 reports all
  * @param eventsRead the file and socket events read, before {@code --thread} and {@code --min}
- * @param clipped    how many reported operations began before the span or ended after it
+ * @param clipped    how many reported operations {@link RecordingInfo#clip} cut
  * @param totals     time, operations and bytes per kind, in {@link Kind} order, a kind with none included
  * @param targets    the operations by kind and target: kinds in {@link Kind} order, each kind's targets ranked
  * @param families   the operations by the family of the thread that made them
@@ -111,8 +111,8 @@ public record IoReport(RecordingInfo info, String siteKey, long minNanos, long e
 
     /** What text and HTML say of the {@link #clipped} operations; only printed when there are any. */
     public String clippedNote() {
-        return clipped + (clipped == 1 ? " operation" : " operations") + " began before " + info.spanName()
-                + " or outlived it; only the part of its time inside it is counted, and its bytes whole";
+        return clipped + (clipped == 1 ? " operation " : " operations ") + info.clippedWhat()
+                + "; only the part of its time inside " + info.spanName() + " is counted, and its bytes whole";
     }
 
     /**
@@ -260,8 +260,9 @@ public record IoReport(RecordingInfo info, String siteKey, long minNanos, long e
      * @param maxNanos   the longest single operation
      * @param threads    its operations by thread family, named as {@link Family#name}, a count each
      * @param sites      its operations by site
-     * @param timeline   its operations' time per {@code --bucket}, each operation's part inside the span split
-     *                   across the buckets it overlaps: the buckets add up to {@code totalNanos}
+     * @param timeline   its operations' time per {@code --bucket}, the time each one counts split across the
+     *                   buckets it overlaps, any part outside the span in the bucket at that end: the buckets add
+     *                   up to {@code totalNanos}
      */
     public record Target(Kind kind, String target, long totalNanos, long operations, long bytes, long maxNanos,
             List<Count> threads, List<Site> sites, Series timeline) {
