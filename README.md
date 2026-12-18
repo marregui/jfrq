@@ -8,26 +8,29 @@
 
 ```
 $ jfrq locks demo-lock.jfr --top 3
-Recording  demo-lock.jfr  15.2 s  starting 2026-10-17T18:20:54.547568Z
+Recording  demo-lock.jfr  15.3 s  starting 2026-12-18T02:26:26.652586Z
 Thresholds JavaMonitorEnter 1.00 ms, ThreadPark 1.00 ms
-Blocked    7.21 s across 52 waits
+Blocked    7.63 s across 75 waits
 
 LOCKS BY TOTAL WAIT
   Lock                                      Kind       Total  Waits      Max  Waiters                         Held by
-  dev.jfrq.demo.SessionRegistry@797a1fb480  monitor   7.14 s     46   173 ms  event-loop-3-1, event-loop-3-2  housekeeper
-  dev.jfrq.demo.Persistence@797a270000      monitor  72.9 ms      6  20.7 ms  housekeeper                     persistence-flusher
+  dev.jfrq.demo.SessionRegistry@767ed51b20  monitor   7.38 s     47   191 ms  event-loop-3-2, event-loop-3-1  housekeeper, event-loop-3-1
+  dev.jfrq.demo.Persistence@767ed52a00      monitor   122 ms      6  33.1 ms  housekeeper                     persistence-flusher
+  java.lang.Object@767ecff8e0               monitor  87.8 ms      7  12.7 ms  load-client-* (7 threads)       load-client-2
 
 WHERE THEY WAITED (the longest wait for each lock above)
-  dev.jfrq.demo.SessionRegistry@797a1fb480  173 ms
+  dev.jfrq.demo.SessionRegistry@767ed51b20  191 ms
+    sites: dev.jfrq.demo.SessionRegistry.touch 7.38 s (47 waits)
         at dev.jfrq.demo.SessionRegistry.touch(SessionRegistry.java:29)
         at dev.jfrq.demo.RequestHandler.channelRead0(RequestHandler.java:49)
-  ...
+        at dev.jfrq.demo.RequestHandler.channelRead0(RequestHandler.java:25)
+... [output elided]
 ```
 
-In a 15.2 s recording, the two event loops spent 7.14 s between them blocked on one
-monitor, held by the `housekeeper` thread, which was itself waiting on
-`persistence-flusher`. `--html` writes the same answer as a self-contained page; this is
-`stalls` on the same file:
+The two event loops spent most of their blocked time waiting for the registry monitor.
+The report names `housekeeper` among its holders. The convoy section follows that thread
+into a wait on `persistence-flusher`. `--html` writes a self-contained report. This image
+shows `stalls` on a lock scenario:
 
 ![The stalls HTML report: per-thread sampling cadence, stalls by verdict, and a timeline of 46 monitor stalls on two event loops](docs/images/stalls-report.png)
 
@@ -95,10 +98,11 @@ jfrq stalls demo-lock.jfr --thread 'event-loop-*'
 jfrq locks  demo-lock.jfr --html locks.html
 ```
 
-Then on your own service. Recordings from any JDK 17+ JVM are read; the
-[recommended settings](docs/RECORDING.md#2-the-recommended-settings) also record monitor
-enters, parks, sleeps and blocking I/O down to 1 ms, where the JDK's own settings stop at
-10 ms (`profile`) or 20 ms (`default`):
+Then on your own service. jfrq reads recordings made on JDK 17 or later. The
+[recommended settings](docs/RECORDING.md#2-the-recommended-settings) lower the
+thresholds for monitor enters, parks and sleeps to 1 ms. The JDK profiles use
+10 ms (`profile`) or 20 ms (`default`) for those events. Both already record file
+and socket I/O from 1 ms, subject to a throttle that the recommended settings disable.
 
 ```
 java -XX:StartFlightRecording=filename=app.jfr,settings=profile -jar app.jar
@@ -107,10 +111,11 @@ jfrq stalls app.jfr --thread 'my-loop-*'
 ```
 
 A JVM that is still running has no finished file. `jfrq-live` dumps a window from it and
-asks the question of that, and a `delta` holds only what happened since the last dump:
+asks the question of that. The first `full` saves a cursor. Each `delta` asks what happened since the last dump. Replace `4242` with the JVM’s PID.
 
 ```
 jfrq-live 4242 start --max-age 10m
+jfrq-live 4242 full  -- stalls --thread 'event-loop-*'
 jfrq-live 4242 delta -- stalls --thread 'event-loop-*'
 jfrq-live 4242 watch --every 30m --for 2h --histo --ask health   # a window every 30 minutes, then a summary
 ```

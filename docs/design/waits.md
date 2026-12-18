@@ -18,7 +18,7 @@ the notifier or the holder.
 (`monitorClass`), the blocker's class for a park (`parkedClass`), `(no blocker object)` for a
 park without one. A wait and a park on the same class are two rows, since one is a
 notification and the other a lock or a condition. `--thread` filters by the waiting
-thread's name and `--monitor` by the class, by JVM name or as printed (`byte[]`); each
+thread's name and `--class` by the class, by JVM name or as printed (`byte[]`); each
 filter runs once per thread and once per class, not per event.
 
 **Sites and the frame below.** Each row is split by site, the `SiteKey` `hot` and `alloc`
@@ -57,9 +57,9 @@ with `--timing`, no filter, median of three runs, against `info` on the same fil
 **Checked against.** Two scripts over `jfr print --stack-depth 64` output of `d-1257.jfr`.
 `edt_flush_ab.py` (waits on `MTLRenderQueue$QueueFlusher` by `AWT-EventQueue` threads):
 25.3 s in 1,137, under `CSSBorder` 19.0 s in 829, longest 57 ms; `jfrq waits --thread
-'AWT-EventQueue-*' --monitor '*QueueFlusher'` gives the same, the `CSSBorder` share under
+'AWT-EventQueue-*' --class '*QueueFlusher'` gives the same, the `CSSBorder` share under
 `--app javax.swing.text.html`. `edt_park_sites.py` (the EDT's parks on
 `ReentrantLock$NonfairSync` by the first application frame): `SessionsSidebar$SessionList.paintComponent`
 18.4 s in 1,660, `MovableTabs.paint` 6.84 s in 681, `LockVeil$1.paint` 3.03 s in 313; `jfrq
-waits --thread AWT-EventQueue-0 --monitor '*ReentrantLock$NonfairSync' --app dev.example`
+waits --thread AWT-EventQueue-0 --class '*ReentrantLock$NonfairSync' --app dev.example`
 gives the same rows.

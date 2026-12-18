@@ -10,24 +10,27 @@ where the last dump stopped, so the next one can be a delta.
 
 ```
 $ jfrq-live 4242 start --max-age 10m
-JVM        4242, started 2026-10-02T10:48:54Z, 25.0.4.1+1-LTS
-Recording  1   jfrq-live        RUNNING  since 10:49:02.850Z, max-age 10m00s, to disk
-Settings   the JDK's 'profile' settings, then: thresholds FileRead 1 ms, ...
+... [output elided]
+Settings   the JDK's 'profile' settings, then: thresholds FileRead 1 ms, FileWrite 1 ms, JavaMonitorEnter 1 ms, SocketRead 1 ms, SocketWrite 1 ms, ThreadPark 1 ms, ThreadSleep 1 ms; throttle off for FileRead, FileWrite, SocketRead, SocketWrite; ObjectAllocationSample 1000/s; sampling ExecutionSample 10 ms, NativeMethodSample 10 ms
 
 $ jfrq-live 4242 full -- stalls --thread 'event-loop-*'
-Dumped     4242-full-104915.008Z.jfr  933 KB, 1 chunk, 10:49:02.850Z .. 10:49:15.125Z (12.3 s)
+... [output elided]
 Window     the start .. now (everything the recording kept)
-Cursor     next delta from 10:49:15.126Z; last window 10:49:02.850Z .. 10:49:15.125Z (~/.jfrq/live/4242.properties)
-...
-STALLS >= 50.0 ms: 38 found, showing 15, longest first
-   1  event-loop-3-2  +0.080s 10:49:02.931Z  174 ms  BLOCKED_MONITOR blocked on monitor dev.jfrq.demo.SessionRegistry@7a4a2d4b60 held by housekeeper ...
-   ...
+... [output elided]
+STALLS >= 50.0 ms: 0 found, longest first
+... [output elided]
 
-$ jfrq-live 4242 delta -- stalls --thread 'event-loop-*'      # only what happened since
+$ jfrq-live 4242 delta --out t1.jfr -- stalls --thread 'event-loop-*'  # only what happened since
+... [output elided]
 $ jfrq-live 4242 delta --out t2.jfr -- alloc --baseline t1.jfr # rate change between two windows
+... [output elided]
 $ jfrq-live 4242 again -- locks                                # the previous window, another question
+... [output elided]
 $ jfrq-live 4242 stop
+... [output elided]
 ```
+
+Replace `4242` with the target JVM's PID.
 
 ## Requirements
 
@@ -81,7 +84,7 @@ jfrq-live <pid> <command> [options] [-- <jfrq command> [jfrq options]]
 | Option | Meaning |
 |---|---|
 | `--recording ID\|NAME` | Which recording, when the JVM runs more than one. |
-| `--out FILE` | Where the dump goes (default `<pid>-<command>-<HHmmss.SSS>Z.jfr` in the current directory, UTC). |
+| `--out PATH` | A file for `full`, `delta`, `again` or `histo`. A directory for `watch`. Without it, a dump goes to `<pid>-<command>-<HHmmss.SSS>Z.jfr` in the current directory, using UTC. |
 | `--state DIR` | Where cursors are kept (default `~/.jfrq/live`). |
 | `--max-age D` | Keep this much recent data: `10m`, `1h` (`start`, `bound`). |
 | `--max-size SIZE` | Keep this much data: `200MB`, `1GB`; decimal units (`start`, `bound`). |
@@ -131,7 +134,7 @@ Live.java      the command line: parsing, the commands, the span check
 Jvm.java       attach to the process, connect to its FlightRecorderMXBean
 Snapshot.java  one dump: clone, stop, stream the window, close
 Cursor.java    the per-JVM state file: next delta start, last window
-Window.java    a [begin, end] pair, either end open
+Window.java    optional start and exclusive end for chunk selection
 ```
 
 Tests attach to the JVM they run in (`-Djdk.attach.allowAttachSelf=true` is set by the
