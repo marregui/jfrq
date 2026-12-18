@@ -213,6 +213,41 @@ class JsonTest {
         assertNull(map(doc, "threadsAlive").get("atEnd"));
     }
 
+    /// A file that joins a run without settings to one with them, either way round: where a setting is
+    /// unknown in part of the span, `changes` lists it with `null` from where it is unknown, and `enabled`
+    /// is `null` where it is unknown at the span's end.
+    @Test
+    void aSettingUnknownInPartIsListedWithNullWhereUnknown() {
+        final long second = 1_000_000_000L;
+        final Interval span = new Interval(5 * second, 7 * second);
+        final Map<String, List<RecordingInfo.Setting>> history = Map.of(
+                "jdk.ThreadSleep", List.of(new RecordingInfo.Setting(5 * second, "enabled", null),
+                        new RecordingInfo.Setting(6 * second, "enabled", "true")),
+                "jdk.ThreadPark", List.of(new RecordingInfo.Setting(5 * second, "enabled", "true"),
+                        new RecordingInfo.Setting(6 * second, "enabled", null)));
+        final RecordingInfo recording = new RecordingInfo(Path.of("fwd.jfr"), span, 2,
+                Map.of("jdk.ThreadSleep", 3L, "jdk.ThreadPark", 2L),
+                Map.of("jdk.ThreadSleep", Map.of("enabled", "true"), "jdk.ThreadPark", Map.of("enabled", "true")),
+                Set.of(), List.of(), span, history);
+        final Map<String, Object> doc = JsonParser.object(Json.info(recording, ThreadCensus.Result.UNKNOWN, "9.9.9"));
+        assertEquals(2L, doc.get("schema"));
+        final List<Map<String, Object>> types = list(doc, "eventTypes");
+        final Map<String, Object> sleep = types.get(0);
+        assertEquals("jdk.ThreadSleep", sleep.get("type"));
+        assertEquals(true, sleep.get("enabled"));
+        final List<Map<String, Object>> changes = list(sleep, "changes");
+        assertEquals(2, changes.size(), changes.toString());
+        assertEquals("enabled", changes.get(0).get("setting"));
+        assertEquals(0L, changes.get(0).get("atOffsetNanos"));
+        assertTrue(changes.get(0).containsKey("value") && changes.get(0).get("value") == null, changes.toString());
+        assertEquals(second, changes.get(1).get("atOffsetNanos"));
+        assertEquals("true", changes.get(1).get("value"));
+        final Map<String, Object> park = types.get(1);
+        assertEquals("jdk.ThreadPark", park.get("type"));
+        assertTrue(park.containsKey("enabled") && park.get("enabled") == null, park.toString());
+        assertEquals(2, list(park, "changes").size(), park.toString());
+    }
+
     @Test
     void aDiffHasNoRatioWhereTheBaselineHadNothing() {
         final AllocationReport before = new AllocationReport(info(), "jdk.ObjectAllocationSample", 0, 0, 0, Map.of(),
