@@ -191,6 +191,22 @@ public final class Main {
     }
 
     /**
+     * The files a question {@link #check} accepted will write, by the options the registry marks
+     * as writing one ({@link Options.Option#writes}): a caller that keeps files of its own can
+     * refuse a question that would write over one.
+     */
+    public static List<Path> writes(final String[] question) {
+        final Args args = parse(question[0], Arrays.copyOfRange(question, 1, question.length));
+        final List<Path> files = new ArrayList<>();
+        for (final Options.Use u : Options.command(question[0]).orElseThrow().all()) {
+            if (u.option().writes()) {
+                args.option(u.option().name()).ifPresent(v -> files.add(Path.of(v)));
+            }
+        }
+        return files;
+    }
+
+    /**
      * Whether a question {@link #check} accepted answers in JSON, by the same parser that will
      * run it: a caller that prints lines of its own around the answer moves them out of the way.
      */

@@ -89,6 +89,10 @@ Not applied yet. These are not waived: findings against them are still reported;
   one unbounded virtual thread per file, parsing on it, and a failed read discards the others' results).
 - G-1.5: `Hashes.spread(long)` folds without a multiply.
 - G-14.6: the phases `--timing` prints are not JFR events.
+- G-5.3, message shape, an open question: text printed for the person at the terminal (usage errors, unreadable
+  files, warnings) is prose with the values quoted (`--every given twice`, `a.jfr line 6: not a histogram row`);
+  exceptions that report a programming or data fault keep `verb phrase [key=value]`, as `Series.widthNanos` does.
+  Whether the first kind is a departure or is converted is decided at the 0.3 release; nothing is converted before.
 
 ## 6. Project packages
 

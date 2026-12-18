@@ -173,13 +173,20 @@ public final class Live {
                 throw new Args.UsageException("nothing after --: name the jfrq command to run on the dump");
             }
             if (command.equals("watch")) {
+                Dumps.refuseLinkedState(Dumps.stateDir(args), pid);
                 return new Watch(plan(pid, args, asks), out, err).run();
             }
             // Everything that can be checked without the JVM is checked before attaching: a typo
             // costs no attach, no dump and no cursor move.
             final Path file = dumps ? dumpFile(args, pid, command) : null;
+            if (dumps) {
+                Dumps.refuseStateFile(file, Dumps.stateDir(args), pid);
+            } else if (command.equals("histo") && args.option("out").isPresent()) {
+                Dumps.refuseStateFile(Path.of(args.option("out").orElseThrow()), Dumps.stateDir(args), pid);
+            }
             if (question.length > 0) {
                 Main.check(question, file);
+                Dumps.refuseQuestion(question, Dumps.stateDir(args), pid);
             }
             final List<String> notes = new ArrayList<>();
             final Map<String, String> limits = command.equals("start") || command.equals("bound")
@@ -451,6 +458,7 @@ public final class Live {
                 + DIR_STAMP.format(Instant.now())));
         for (final String[] q : asks) {
             Main.check(q, dir.resolve("w01.jfr"));
+            Dumps.refuseQuestion(q, Dumps.stateDir(args), pid);
         }
         if (Files.isDirectory(dir)) {
             try (final Stream<Path> entries = Files.list(dir)) {
@@ -471,7 +479,17 @@ public final class Live {
             out.print(jvm.classHistogram(Dumps.HISTO_TIMEOUT));
             return 0;
         }
-        Dumps.histogram(jvm, Dumps.HISTO_TIMEOUT, Path.of(to.orElseThrow()), out);
+        final Path file = Path.of(to.orElseThrow());
+        final Path state = Dumps.stateDir(args);
+        if (!Files.isDirectory(state) || !Files.isWritable(state)) {
+            // No file can be written into a state directory that is missing or read-only, so the
+            // histogram cannot land on a cursor there: it needs neither the lock nor a writable state.
+            Dumps.histogram(jvm, Dumps.HISTO_TIMEOUT, file, out);
+            return 0;
+        }
+        try (final Closeable _ = Dumps.claim(file, state, jvm.pid(), err)) {
+            Dumps.histogram(jvm, Dumps.HISTO_TIMEOUT, file, out);
+        }
         return 0;
     }
 
@@ -732,6 +750,7 @@ public final class Live {
             return 0;
         }
         line(to, "");
+        Dumps.refuseQuestion(question, Dumps.stateDir(args), jvm.pid());
         return Main.run(questionOn(question, file), out, err);
     }
 

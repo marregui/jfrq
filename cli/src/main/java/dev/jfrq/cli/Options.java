@@ -377,6 +377,11 @@ public final class Options {
             return valueOrNull == null;
         }
 
+        /** Whether its value names a file the command writes: the registry spells that value {@code FILE}. */
+        public boolean writes() {
+            return "FILE".equals(valueOrNull);
+        }
+
         /** {@code --top N}, {@code --json}. */
         public String spelled() {
             return "--" + name + (valueOrNull == null ? "" : " " + valueOrNull);

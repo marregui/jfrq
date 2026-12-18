@@ -8,6 +8,7 @@ import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -30,7 +31,9 @@ import dev.jfrq.core.util.Durations;
  * <p>Nothing is left behind, even when the dump is cut short: a shutdown hook, in place from
  * before the clone exists until it is closed, closes it and removes the partial file on
  * Ctrl-C or {@code SIGTERM}. A stopped clone left in the JVM would pin its chunks on disk
- * until the JVM exits. The hook waits for the JVM at most {@link Cleanup#HOOK_TIMEOUT}: a
+ * until the JVM exits. A dump already moved into place that has not committed to its count is
+ * undone by the hook as well: the earlier file at its name goes back, so a stopped dump replaces
+ * nothing. The hook waits for the JVM at most {@link Cleanup#HOOK_TIMEOUT}: a
  * JVM that does not answer (stopped with {@code SIGSTOP}, hung) cannot keep this process
  * from exiting, and the clone it keeps is named on standard error.
  *
@@ -60,7 +63,38 @@ public record Snapshot(Path file, long bytes, Instant stop) {
      */
     public static Snapshot take(final FlightRecorderMXBean fr, final String pid, final long recordingId,
             final Window window, final Path file, final boolean replace) throws IOException {
-        final Cleanup cleanup = new Cleanup(fr, pid);
+        return take(fr, pid, recordingId, window, file, replace, _ -> {
+        }, new Jvm.Gate(), _ -> {
+        }, System.err);
+    }
+
+    /** What a dump must pass, read from its temporary file, before it is moved to its target. */
+    @FunctionalInterface
+    interface Verify {
+        /** @throws IOException the dump is refused: the temporary file is removed and the target left as it was */
+        void verify(Path temporary) throws IOException;
+    }
+
+    /** What makes a dump count once it is in place: the cursor moved past it. */
+    @FunctionalInterface
+    interface Count {
+        /** @throws IOException the dump does not count: the earlier file at its name is put back */
+        void count(Snapshot snapshot) throws IOException;
+    }
+
+    /**
+     * {@link #take(FlightRecorderMXBean, String, long, Window, Path, boolean)}, with the dump
+     * refused before it replaces anything when {@code verify} throws, and counted by {@code count}
+     * once it is in place. Until {@code count} returns, an earlier file at {@code file} is kept
+     * under a sibling name: when {@code count} fails, or the process is stopped before
+     * {@code gate} is committed, the earlier file is put back (or, with none, the new one is
+     * removed), so a dump that does not count replaces nothing. Once counted, the kept file is
+     * removed, and a failure to remove it is a warning on {@code err}.
+     */
+    static Snapshot take(final FlightRecorderMXBean fr, final String pid, final long recordingId,
+            final Window window, final Path file, final boolean replace, final Verify verify, final Jvm.Gate gate,
+            final Count count, final PrintStream err) throws IOException {
+        final Cleanup cleanup = new Cleanup(fr, pid, gate);
         final Thread hook = new Thread(cleanup, "jfrq-live dump cleanup");
         // Before the clone exists, so there is no moment a clone is in the JVM with nothing to
         // close it; a JVM already shutting down refuses the hook, and nothing has been acquired.
@@ -78,16 +112,24 @@ public record Snapshot(Path file, long bytes, Instant stop) {
                 throw e;
             }
             cleanup.cloned(clone);
-            snapshot = write(fr, cleanup, clone, window, file, replace);
+            snapshot = write(fr, cleanup, clone, window, file, replace, verify);
+            count.count(snapshot);
+            cleanup.counted(err);
         } catch (final IOException | RuntimeException | Error e) {
-            failure = e;
+            // Put back while the hook is still in place, so a stop now cannot leave the new file instead.
+            failure = cleanup.undo(e);
         }
         try {
             Runtime.getRuntime().removeShutdownHook(hook);
         } catch (final IllegalStateException e) {
             // The JVM is already shutting down and the hook is running: it cleans up too.
         }
-        failure = cleanup.close(failure);
+        throwIfAny(cleanup.close(failure));
+        return snapshot;
+    }
+
+    /** Throws {@code failure}, one of the kinds {@link Cleanup} collects, unless it is {@code null}. */
+    private static void throwIfAny(final Throwable failure) throws IOException {
         if (failure instanceof final IOException e) {
             throw e;
         }
@@ -97,11 +139,10 @@ public record Snapshot(Path file, long bytes, Instant stop) {
         if (failure instanceof final Error e) {
             throw e;
         }
-        return snapshot;
     }
 
     private static Snapshot write(final FlightRecorderMXBean fr, final Cleanup cleanup, final long clone,
-            final Window window, final Path file, final boolean replace) throws IOException {
+            final Window window, final Path file, final boolean replace, final Verify verify) throws IOException {
         final Instant stop = stopTime(fr, clone);
         final Map<String, String> options = new HashMap<>();
         options.put("blockSize", Integer.toString(BLOCK_SIZE));
@@ -137,24 +178,20 @@ public record Snapshot(Path file, long bytes, Instant stop) {
                 bytes += block.length;
             }
         }
-        move(temporary, file, replace);
+        verify.verify(temporary);
+        // The stream and the clone are closed before the dump replaces anything: a close that
+        // fails leaves an earlier file at that name as it was.
+        throwIfAny(cleanup.release(null));
+        cleanup.place(temporary, file, replace);
         return new Snapshot(file, bytes, stop);
     }
 
-    /** Publishes a completed dump in one step where the filesystem supports it. */
-    private static void move(final Path temporary, final Path target, final boolean replace) throws IOException {
-        if (!replace) {
-            // Not atomic with the check, but the name is this process's own millisecond stamp.
-            if (Files.exists(target)) {
-                throw new IOException("the dump was not written: " + target + " already exists");
-            }
-            Files.move(temporary, target);
-            return;
-        }
+    /** Renames {@code from} to {@code to} in one step where the filesystem supports it. */
+    private static void rename(final Path from, final Path to) throws IOException {
         try {
-            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (final AtomicMoveNotSupportedException e) {
-            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -168,12 +205,14 @@ public record Snapshot(Path file, long bytes, Instant stop) {
     }
 
     /**
-     * What a dump leaves behind until it is done: the clone, its stream, the partial file.
+     * What a dump leaves behind until it is done: the clone, its stream, the partial file, and,
+     * once the dump is in place until it counts, the earlier file kept beside it.
      * Closed by whichever comes first: the dump finishing, or the shutdown hook when the
      * process is told to stop mid-dump; each resource is detached under the lock and freed
      * outside it (G-4.4), so the hook never waits on a thread that is itself waiting for the
-     * JVM. Every step is attempted; the first failure is the one reported and the rest are
-     * suppressed into it, unless a later one is an {@link Error} ({@link Closing#chain}, G-4.3).
+     * JVM. Only the local renames that move the dump into place run under the lock. Every step
+     * is attempted; the first failure is the one reported and the rest are suppressed into it,
+     * unless a later one is an {@link Error} ({@link Closing#chain}, G-4.3).
      * A resource acquired after the cleanup was closed is still registered, so the next
      * {@link #close} frees it, and the acquisition fails.
      */
@@ -184,6 +223,8 @@ public record Snapshot(Path file, long bytes, Instant stop) {
 
         private final FlightRecorderMXBean fr;
         private final String pid;
+        /** Abandoned by the shutdown hook, which then undoes a dump in place; committed by the dump's count. */
+        private final Jvm.Gate gate;
         private long clone = -1;
         private long cloneId = -1;
         private boolean closed;
@@ -194,10 +235,15 @@ public record Snapshot(Path file, long bytes, Instant stop) {
         private long source = -1;
         private long stream = -1;
         private Path temporary;
+        /** The dump moved to its target and not yet counted or undone; {@code null} otherwise. */
+        private Path placed;
+        /** The earlier file at {@link #placed}'s name, kept until the dump counts; {@code null} when there was none. */
+        private Path kept;
 
-        Cleanup(final FlightRecorderMXBean fr, final String pid) {
+        Cleanup(final FlightRecorderMXBean fr, final String pid, final Jvm.Gate gate) {
             this.fr = fr;
             this.pid = pid;
+            this.gate = gate;
         }
 
         synchronized void cloning(final long recordingId) {
@@ -231,14 +277,125 @@ public record Snapshot(Path file, long bytes, Instant stop) {
         /** A sibling temporary file makes an interrupted dump unable to damage {@code target}. */
         synchronized Path temporary(final Path target) throws IOException {
             interrupted();
+            temporary = sibling(target, ".part");
+            return temporary;
+        }
+
+        /** A new empty hidden file beside {@code target}, named for it, ending in {@code suffix}. */
+        private static Path sibling(final Path target, final String suffix) throws IOException {
             final Path absolute = target.toAbsolutePath();
             final Path parent = absolute.getParent();
             final Path name = absolute.getFileName();
             if (parent == null || name == null) {
                 throw new IOException("cannot create a temporary dump next to " + target);
             }
-            temporary = Files.createTempFile(parent, "." + name + ".", ".part");
-            return temporary;
+            return Files.createTempFile(parent, "." + name + ".", suffix);
+        }
+
+        /**
+         * Moves the finished dump {@code part} to {@code target}. With {@code replace}, an earlier
+         * file at {@code target} is first renamed to a sibling it is kept under until the dump
+         * counts ({@link #counted}) or is undone ({@link #undo}). Each step is one rename within
+         * the target's directory, so none leaves half a file; under the lock, so the shutdown hook
+         * finds the dump either not moved yet or in place.
+         */
+        synchronized void place(final Path part, final Path target, final boolean replace) throws IOException {
+            interrupted();
+            if (!replace) {
+                // Not atomic with the check, but the name is this process's own millisecond stamp.
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("the dump was not written: " + target + " already exists");
+                }
+                Files.move(part, target);
+                placed = target;
+                return;
+            }
+            // The entry itself, a link whose target is absent included, is what an undo puts back.
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                final Path keep = sibling(target, ".keep");
+                try {
+                    rename(target, keep);
+                } catch (final IOException | RuntimeException | Error e) {
+                    Closing.after(e, () -> Files.deleteIfExists(keep));
+                    throw e;
+                }
+                // From here the earlier file is at keep, and an undo puts it back whatever fails next.
+                placed = target;
+                kept = keep;
+            }
+            rename(part, target);
+            placed = target;
+        }
+
+        /**
+         * The dump in place counts: the earlier file kept beside it is removed. A failure to
+         * remove it is a warning on {@code err}, never a failed dump: the dump and its cursor are
+         * already good.
+         *
+         * @throws IOException the shutdown hook undid the dump first
+         */
+        void counted(final PrintStream err) throws IOException {
+            final Path k;
+            synchronized (this) {
+                if (placed == null) {
+                    throw new IOException("the dump was interrupted");
+                }
+                k = kept;
+                placed = null;
+                kept = null;
+                notifyAll();
+            }
+            if (k != null) {
+                try {
+                    Files.deleteIfExists(k);
+                } catch (final IOException | RuntimeException e) {
+                    Live.line(err, "jfrq-live: warning: the earlier file kept at " + k + " was not removed: "
+                            + Live.failure(e));
+                }
+            }
+        }
+
+        /**
+         * Undoes a dump in place that does not count, after {@code primary} (or {@code null} for
+         * the shutdown hook): the earlier file goes back to its name, or, with none, the new file
+         * is removed. Returns the failure to report: {@code primary}, or, when that step fails,
+         * one that names the paths involved, so the user can put the earlier file back by hand.
+         */
+        Throwable undo(final Throwable primary) {
+            final Path p;
+            final Path k;
+            synchronized (this) {
+                p = placed;
+                k = kept;
+                placed = null;
+                kept = null;
+                notifyAll();
+            }
+            if (p == null) {
+                return primary;
+            }
+            try {
+                if (k == null) {
+                    Files.deleteIfExists(p);
+                } else {
+                    rename(k, p);
+                }
+                return primary;
+            } catch (final IOException | RuntimeException e) {
+                if (primary instanceof Error) {
+                    return Closing.chain(primary, e);
+                }
+                final String what = primary == null ? "the dump was stopped"
+                        : "the dump does not count (" + Live.failure(primary) + ")";
+                final IOException failed = new IOException(k == null
+                        ? what + ", and its file " + p + " could not be removed: " + Live.failure(e)
+                        : what + ", and the earlier file could not be put back at " + p + "; it is kept at " + k
+                                + ": " + Live.failure(e), primary);
+                failed.addSuppressed(e);
+                return failed;
+            } catch (final Error e) {
+                return Closing.chain(primary, e);
+            }
         }
 
         private void interrupted() throws IOException {
@@ -255,9 +412,10 @@ public record Snapshot(Path file, long bytes, Instant stop) {
 
         /**
          * Closes everything without letting the JVM hold the process: the partial file is
-         * removed on this thread, the JMX calls run on a daemon thread, and after
-         * {@code timeout} without the clone closed the clone is named on {@code err} so the
-         * user can close it.
+         * removed and a dump in place short of its count undone on this thread, the JMX calls
+         * run on a daemon thread, and after {@code timeout} without the clone closed the clone is
+         * named on {@code err} so the user can close it, as is the earlier file of a dump still
+         * moving its cursor.
          */
         void abandon(final PrintStream err, final Duration timeout) {
             final Path part;
@@ -273,11 +431,20 @@ public record Snapshot(Path file, long bytes, Instant stop) {
                     // The process is exiting; the file is a hidden .part beside the target.
                 }
             }
+            // A dump in place that has not committed to its count never will now: the earlier file
+            // goes back. One that has committed is moving its cursor, and is waited for below.
+            if (gate.abandon()) {
+                final Throwable failed = undo(null);
+                if (failed != null) {
+                    err.print("jfrq-live: " + Live.failure(failed) + "\n");
+                    err.flush();
+                }
+            }
             Thread.ofPlatform().daemon().name("jfrq-live clone close").start(() -> close(null));
             final long deadline = System.nanoTime() + timeout.toNanos();
             synchronized (this) {
                 long left = deadline - System.nanoTime();
-                while ((pending || cloning) && left > 0) {
+                while ((pending || cloning || placed != null) && left > 0) {
                     try {
                         wait(TimeUnit.NANOSECONDS.toMillis(left) + 1);
                     } catch (final InterruptedException e) {
@@ -297,19 +464,19 @@ public record Snapshot(Path file, long bytes, Instant stop) {
                             + " stop --recording " + cloneId + "' closes it\n");
                     err.flush();
                 }
+                if (placed != null) {
+                    err.print("jfrq-live: the dump " + placed + " was still moving its cursor after "
+                            + Durations.format(timeout) + (kept == null ? "" : "; the earlier file is kept at " + kept)
+                            + "\n");
+                    err.flush();
+                }
             }
         }
 
         Throwable close(final Throwable primary) {
-            final long s;
-            final long c;
             final Path t;
             synchronized (this) {
                 closed = true;
-                s = stream;
-                stream = -1;
-                c = clone;
-                clone = -1;
                 t = temporary;
                 temporary = null;
             }
@@ -322,6 +489,23 @@ public record Snapshot(Path file, long bytes, Instant stop) {
                     failure = Closing.chain(failure, e);
                 }
             }
+            return release(failure);
+        }
+
+        /**
+         * Closes the stream and the clone, each at most once, and keeps the partial file: what a
+         * dump does before it moves the file into place, and what {@link #close} finishes with.
+         */
+        Throwable release(final Throwable primary) {
+            final long s;
+            final long c;
+            synchronized (this) {
+                s = stream;
+                stream = -1;
+                c = clone;
+                clone = -1;
+            }
+            Throwable failure = primary;
             if (s >= 0) {
                 try {
                     fr.closeStream(s);
