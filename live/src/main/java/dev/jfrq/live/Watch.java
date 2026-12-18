@@ -29,6 +29,7 @@ import dev.jfrq.cli.Args;
 import dev.jfrq.cli.Main;
 import dev.jfrq.core.util.Bytes;
 import dev.jfrq.core.util.Durations;
+import dev.jfrq.core.util.TestOnly;
 
 /**
  * {@code jfrq-live <pid> watch}: one process that follows a JVM for a set time over one JMX
@@ -40,7 +41,9 @@ import dev.jfrq.core.util.Durations;
  * Ctrl-C, and always with the summary table, on standard output and in {@code summary.txt}.
  *
  * <p>Every call over the connection has a deadline, and none reaches past {@code --for} plus
- * {@link #GRACE}: a JVM that stops answering cannot keep the watch beyond that. A connection
+ * {@link #GRACE}: a JVM that stops answering cannot keep the watch beyond that. The one local
+ * step after a committed dump, saving the cursor, is waited for whole, so a window is never
+ * reported failed after its cursor moved. A connection
  * that does not answer is opened again once; a second time ends the watch with status 1. A
  * window that fails while the connection is good is a line in the summary, and the next
  * window's delta covers its time; when the recording itself is gone or no longer running, no
@@ -132,6 +135,7 @@ final class Watch {
     private final PrintStream out;
     private final PrintStream err;
     private final Path stateDir;
+    private final Attach attach;
     private final List<Row> rows = new ArrayList<>();
     private final List<Point> points = new ArrayList<>();
     private final List<Path> histograms = new ArrayList<>();
@@ -156,16 +160,29 @@ final class Watch {
     private long endNanos;
 
     Watch(final Plan plan, final PrintStream out, final PrintStream err) {
+        this(plan, out, err, Jvm::attach);
+    }
+
+    /** A watch that reaches its JVM through {@code attach}: how a test hands it a recorder that fails on purpose. */
+    @TestOnly
+    Watch(final Plan plan, final PrintStream out, final PrintStream err, final Attach attach) {
         this.plan = plan;
         this.out = out;
         this.err = err;
+        this.attach = attach;
         this.stateDir = Dumps.stateDir(plan.args());
+    }
+
+    /** How a watch connects to its JVM, at the start and again when it stops answering. */
+    @FunctionalInterface
+    interface Attach {
+        Jvm attach(String pid, PrintStream err) throws IOException;
     }
 
     /** Runs the watch to its end and returns the exit status. */
     int run() throws IOException {
         // A JVM that cannot be watched at all is a failure of the command, with no summary to write.
-        final Jvm attached = Jvm.attach(plan.pid(), err);
+        final Jvm attached = attach.attach(plan.pid(), err);
         try {
             recording = Dumps.pick(attached, plan.args());
             tsv = Files.newBufferedWriter(plan.dir().resolve("samples.tsv"), StandardCharsets.UTF_8);
@@ -446,6 +463,20 @@ final class Watch {
     }
 
     /**
+     * Runs one question on this window's dump into {@code to}; one that would write over the
+     * cursor the dump just wrote is refused there, with the usage status, and the watch goes on.
+     */
+    private int answer(final String[] question, final Path file, final PrintStream to) throws IOException {
+        try {
+            Dumps.refuseQuestion(question, stateDir, plan.pid());
+        } catch (final Args.UsageException e) {
+            Live.line(to, "jfrq-live: " + e.getMessage());
+            return 2;
+        }
+        return Main.run(Live.questionOn(question, file), to, to);
+    }
+
+    /**
      * A class histogram into {@code <base>.histo.txt}. One that fails is a note in the summary
      * and one histogram fewer in the growth table, not a failed window.
      */
@@ -482,8 +513,10 @@ final class Watch {
             command = Cursor.load(stateDir, plan.pid(), Jvm.within(on::startTime, bound(SAMPLE_TIMEOUT),
                     "the window's dump")).next() == null ? "full" : "delta";
             // The dump's own bound is the watch's end: a JVM that stops answering cannot hold it past --for.
-            taken = Jvm.within(() -> Dumps.take(on, command, of, stateDir, file, true, err), untilEnd(),
-                    "the window's dump");
+            // A dump given up on cannot move the cursor later, behind a row that says it failed.
+            final Jvm.Gate gate = new Jvm.Gate();
+            taken = Jvm.within(() -> Dumps.take(on, command, of, stateDir, file, true, err, gate), untilEnd(),
+                    "the window's dump", gate);
         } catch (final IOException | RuntimeException e) {
             final Failure why;
             try {
@@ -532,7 +565,7 @@ final class Watch {
             try (final PrintStream to = new PrintStream(Files.newOutputStream(plan.dir().resolve(name)), true,
                     StandardCharsets.UTF_8)) {
                 // The answer and any complaint go to one file, so the file says why it is short.
-                status = Main.run(Live.questionOn(question, file), to, to);
+                status = answer(question, file, to);
             }
             answers.add(new Answer(name, status, System.nanoTime() - q0Nanos));
         }
@@ -578,7 +611,7 @@ final class Watch {
             Live.line(err, "jfrq-live: warning: the connection that did not answer did not close: " + Live.failure(c));
         }
         try {
-            final Jvm again = Jvm.within(() -> Jvm.attach(plan.pid(), err), untilEnd(), "the attach");
+            final Jvm again = Jvm.within(() -> attach.attach(plan.pid(), err), untilEnd(), "the attach");
             synchronized (this) {
                 jvm = again;
             }

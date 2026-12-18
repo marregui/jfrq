@@ -5,6 +5,7 @@ package dev.jfrq.live;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
@@ -16,16 +17,19 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import jdk.management.jfr.FlightRecorderMXBean;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -106,6 +110,36 @@ class WatchTest {
                     .contains("Recording"));
             // The cursor moved with the windows, so a delta after the watch continues where it stopped.
             assertTrue(LiveTest.run(PID, "status", "--state", dir.toString()).out().contains("Cursor     next delta"));
+        } finally {
+            LiveTest.run(PID, "stop", "--recording", name);
+        }
+    }
+
+    /// A window whose cursor cannot be saved, the state directory not writable, is reported with no dump, and no file
+    /// is left under its name to be taken for its dump.
+    @Test
+    void aWindowWhoseCursorCannotBeSavedLeavesNoDump() throws Exception {
+        final String name = "watch-cursor-" + System.nanoTime();
+        final Path state = Files.createDirectory(dir.resolve("state"));
+        assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
+        try {
+            // The lock file is there from an earlier run, as it is when only the cursor cannot be saved.
+            try (final PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)) {
+                Cursor.lock(state, PID, err).close();
+            }
+            final Path out = dir.resolve("w");
+            final LiveTest.Run watch;
+            try (final Closeable _ = DumpCursorFailureTest.readOnly(state)) {
+                watch = LiveTest.run(PID, "watch", "--every", "1s", "--for", "1s", "--recording", name, "--state",
+                        state.toString(), "--out", out.toString());
+            }
+            final String summary = Files.readString(out.resolve("summary.txt"), StandardCharsets.UTF_8);
+            assertTrue(summary.contains("window 1 has no dump (the cursor could not be saved to "), summary);
+            final List<String> files = new ArrayList<>();
+            try (final Stream<Path> list = Files.list(out)) {
+                list.forEach(p -> files.add(p.getFileName().toString()));
+            }
+            assertEquals(0, count(files, "", ".jfr"), files + "\n" + watch.err());
         } finally {
             LiveTest.run(PID, "stop", "--recording", name);
         }
@@ -275,6 +309,53 @@ class WatchTest {
                 list.forEach(p -> files.add(p.getFileName().toString()));
             }
             assertEquals(1, count(files, "w01-", ".jfr"), files.toString());
+        } finally {
+            LiveTest.run(PID, "stop", "--recording", name);
+        }
+    }
+
+    /// A window whose dump is refused (it holds no complete chunk) is a failed row with no dump, and the next window's
+    /// delta asks for the same start, so it covers the refused window's time.
+    @Test
+    void aRefusedDumpLeavesItsTimeToTheNextWindow() throws Exception {
+        final String name = "watch-refused-" + System.nanoTime();
+        assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
+        try {
+            final AtomicReference<DumpCursorFailureTest.Cut> cut = new AtomicReference<>();
+            // Only the first window's dump is cut.
+            cut.set(whole -> {
+                cut.set(DumpCursorFailureTest.WHOLE);
+                return DumpCursorFailureTest.HEADER_ONLY.apply(whole);
+            });
+            final List<String> starts = Collections.synchronizedList(new ArrayList<>());
+            final FlightRecorderMXBean recorder = DumpCursorFailureTest.recorder(cut, starts);
+            final Instant previousStop = Instant.now().minusSeconds(10);
+            Cursor.load(dir, PID, DumpCursorFailureTest.START).advance(Window.EVERYTHING, previousStop);
+            final Path out = dir.resolve("r");
+            final Args args = Args.parse(new String[] {"--every", "1s", "--for", "2s", "--recording", name, "--state",
+                dir.toString(), "--out", out.toString()}, Set.of("every", "for", "sample", "recording", "state", "out"),
+                Set.of("histo"));
+            final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            final int status;
+            try (final PrintStream stream = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+                status = new Watch(Live.plan(PID, args, List.of()), stream, stream, (_, _) -> {
+                    try {
+                        return DumpCursorFailureTest.inProcess(recorder);
+                    } catch (final ReflectiveOperationException e) {
+                        throw new IOException(e);
+                    }
+                }).run();
+            }
+            final String text = bytes.toString(StandardCharsets.UTF_8);
+            assertEquals(1, status, text);
+            final String summary = Files.readString(out.resolve("summary.txt"), StandardCharsets.UTF_8);
+            assertTrue(summary.contains("window 1 has no dump ("), summary);
+            // The refusal names the window's file only as left as it was, never as the dump that held nothing.
+            assertTrue(summary.contains("the new dump holds no complete chunk"), summary);
+            assertTrue(summary.contains(".jfr was left as it was"), summary);
+            assertTrue(summary.contains("window 2's delta covers its time"), summary);
+            final String begin = previousStop.plusMillis(1).toString();
+            assertEquals(List.of(begin, begin), starts, text);
         } finally {
             LiveTest.run(PID, "stop", "--recording", name);
         }

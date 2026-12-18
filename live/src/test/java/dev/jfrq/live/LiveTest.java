@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -29,6 +30,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import jdk.jfr.Recording;
 import jdk.management.jfr.FlightRecorderMXBean;
 
@@ -159,6 +161,171 @@ class LiveTest {
         assertEquals(2, run("99999999999999999999", "status").status());
     }
 
+    /// An `--out` that is this JVM's cursor or its lock, by its own name, another spelling, a link or a linked
+    /// directory, is a usage error for every command that writes one, whether the cursor exists yet or not: a dump
+    /// there would be overwritten by the cursor it moves. The refusal leaves no cursor where there was none, the
+    /// cursor and the lock as they were, and no dump.
+    @Test
+    void anOutThatNamesTheCursorIsRefused() throws IOException {
+        try (final Recording recording = new Recording()) {
+            recording.setName("cursor-alias-" + System.nanoTime());
+            recording.start();
+            final String name = recording.getName();
+            final Path state = Files.createDirectory(dir.resolve("state"));
+            final Path cursor = Files.writeString(state.resolve(PID + ".properties"), "cursor\n");
+            final Path lock = Files.createFile(state.resolve(PID + ".lock"));
+            final Path link = Files.createSymbolicLink(dir.resolve("link.jfr"), cursor);
+            final List<Path> existing = List.of(cursor, state.resolve("../state/" + PID + ".properties"), link, lock);
+            for (final String command : List.of("full", "delta", "again")) {
+                for (final Path out : existing) {
+                    refused(out, PID, command, "--recording", name, "--state", state.toString(), "--out",
+                            out.toString());
+                }
+            }
+            assertEquals("cursor\n", Files.readString(cursor));
+            assertEquals(0, Files.size(lock));
+
+            // A fresh state: the cursor the dump would write does not exist yet.
+            final Path fresh = Files.createDirectory(dir.resolve("fresh"));
+            final Path parent = Files.createSymbolicLink(dir.resolve("parent"), fresh);
+            final List<Path> future = new ArrayList<>(List.of(fresh.resolve("../fresh/" + PID + ".properties"),
+                    parent.resolve(PID + ".properties"), parent.resolve(PID + ".lock")));
+            if (foldsCase()) {
+                future.add(fresh.resolve(PID + ".PROPERTIES"));
+            }
+            for (final Path out : future) {
+                refused(out, PID, "full", "--recording", name, "--state", fresh.toString(), "--out", out.toString());
+                assertEquals(List.of(PID + ".lock"), names(fresh), out.toString());
+                assertEquals(0, Files.size(fresh.resolve(PID + ".lock")), out.toString());
+            }
+            // histo keeps its state where every command does by default, under the user's home: here a temporary one.
+            final String home = System.getProperty("user.home");
+            try {
+                System.setProperty("user.home", dir.resolve("home").toString());
+                final Path live = Files.createDirectories(dir.resolve("home/.jfrq/live"));
+                final List<Path> outs = List.of(live.resolve(PID + ".properties"),
+                        live.resolve("../live/" + PID + ".lock"));
+                for (final Path out : outs) {
+                    refused(out, PID, "histo", "--out", out.toString());
+                    assertEquals(List.of(PID + ".lock"), names(live), out.toString());
+                }
+            } finally {
+                System.setProperty("user.home", home);
+            }
+        }
+    }
+
+    /// A cursor or lock path that is a symbolic link, dangling or not, is a usage error before anything attaches,
+    /// whatever `--out` is, and the link is left as it was.
+    @Test
+    void aLinkedCursorPathIsRefused() throws IOException {
+        final Path state = Files.createDirectory(dir.resolve("linked"));
+        final Path dangling = Files.createSymbolicLink(state.resolve(PID + ".properties"), dir.resolve("absent"));
+        for (final String out : List.of(dangling.toString(), dir.resolve("other.jfr").toString())) {
+            final Run r = run(PID, "full", "--state", state.toString(), "--out", out);
+            assertEquals(2, r.status(), r.err());
+            assertTrue(r.err().contains("the cursor path " + dangling + " is a symbolic link"), r.err());
+        }
+        assertEquals(dir.resolve("absent"), Files.readSymbolicLink(dangling));
+        Files.delete(dangling);
+        final Path lock = Files.createSymbolicLink(state.resolve(PID + ".lock"), dir.resolve("absent"));
+        final Run r = run(PID, "delta", "--state", state.toString());
+        assertEquals(2, r.status(), r.err());
+        assertTrue(r.err().contains("the cursor path " + lock + " is a symbolic link"), r.err());
+    }
+
+    /// A question that would write a file over the cursor or its lock (`-- info --html <cursor>`) is refused as
+    /// `--out` is: before attaching when the cursor exists, for every command that runs a question; and, on a fresh
+    /// state, after the dump wrote the cursor and before the question runs, which leaves the cursor whole.
+    @Test
+    void aQuestionThatWritesOverTheCursorIsRefused() throws IOException {
+        final Path state = Files.createDirectory(dir.resolve("q-state"));
+        final Path cursor = Files.writeString(state.resolve(PID + ".properties"), "cursor\n");
+        final Path lock = Files.createFile(state.resolve(PID + ".lock"));
+        for (final Path target : List.of(cursor, lock)) {
+            for (final String command : List.of("full", "delta", "again")) {
+                final Run r = run(PID, command, "--state", state.toString(), "--out", dir.resolve("q.jfr").toString(),
+                        "--", "info", "--html", target.toString());
+                assertEquals(2, r.status(), command + ": " + r.err());
+                assertTrue(r.err().contains("--html " + target + " is where jfrq-live keeps JVM " + PID + "'s cursor"),
+                        r.err());
+            }
+            final Run watch = run(PID, "watch", "--every", "1s", "--for", "1s", "--state", state.toString(), "--out",
+                    dir.resolve("q-watch").toString(), "--ask", "info --html '" + target + "'");
+            assertEquals(2, watch.status(), watch.err());
+            assertTrue(watch.err().contains("--html " + target + " is where jfrq-live keeps JVM " + PID + "'s cursor"),
+                    watch.err());
+        }
+        assertEquals("cursor\n", Files.readString(cursor));
+        assertEquals(0, Files.size(lock));
+        assertFalse(Files.exists(dir.resolve("q.jfr")));
+
+        try (final Recording recording = new Recording()) {
+            recording.setName("question-cursor-" + System.nanoTime());
+            recording.start();
+            final Path fresh = Files.createDirectory(dir.resolve("q-fresh"));
+            final Path future = fresh.resolve(PID + ".properties");
+            final Run r = run(PID, "full", "--recording", recording.getName(), "--state", fresh.toString(), "--out",
+                    dir.resolve("q-fresh.jfr").toString(), "--", "info", "--html", future.toString());
+            assertEquals(2, r.status(), r.err());
+            assertTrue(Files.readString(future).contains("jvm="), "the cursor is whole: " + Files.readString(future));
+        }
+    }
+
+    /// An `--out` that is an existing cursor is a usage error with no JVM to attach to: exit 2, not a failed attach.
+    @Test
+    void anOutThatNamesAnExistingCursorNeedsNoJvm() throws IOException {
+        final String gone = "99999999";
+        final Path state = Files.createDirectory(dir.resolve("gone"));
+        final Path cursor = Files.writeString(state.resolve(gone + ".properties"), "cursor\n");
+        final Run r = run(gone, "full", "--state", state.toString(), "--out", state.resolve("../gone/" + gone
+                + ".properties").toString());
+        assertEquals(2, r.status(), r.err());
+        assertTrue(r.err().contains("is where jfrq-live keeps JVM " + gone + "'s cursor"), r.err());
+        assertEquals("cursor\n", Files.readString(cursor));
+    }
+
+    /// `histo --out` to a writable place works when the default state directory is read-only: no file can land
+    /// on a cursor there, so the histogram needs no lock.
+    @Test
+    void histoNeedsNoWritableStateDirectory() throws IOException {
+        final String home = System.getProperty("user.home");
+        final Path live = Files.createDirectories(dir.resolve("ro-home/.jfrq/live"));
+        final Path out = dir.resolve("histo.txt");
+        try (final Closeable _ = DumpCursorFailureTest.readOnly(live)) {
+            System.setProperty("user.home", dir.resolve("ro-home").toString());
+            final Run r = run(PID, "histo", "--out", out.toString());
+            assertEquals(0, r.status(), r.err());
+            assertTrue(Files.size(out) > 0);
+        } finally {
+            System.setProperty("user.home", home);
+        }
+        assertEquals(List.of(), names(live));
+    }
+
+    /// Whether the file system under the test's directory takes two names that differ only in case for one file.
+    private boolean foldsCase() throws IOException {
+        final Path lower = Files.createFile(dir.resolve("case-probe"));
+        final boolean folds = Files.exists(dir.resolve("CASE-PROBE"));
+        Files.delete(lower);
+        return folds;
+    }
+
+    /// The names in `directory`, sorted.
+    private static List<String> names(final Path directory) throws IOException {
+        try (final Stream<Path> list = Files.list(directory)) {
+            return list.map(p -> p.getFileName().toString()).sorted().toList();
+        }
+    }
+
+    /// Runs `argv` and asserts it is refused with exit 2 for naming `out`, the cursor, printing nothing on stdout.
+    private static void refused(final Path out, final String... argv) {
+        final Run r = run(argv);
+        assertEquals(2, r.status(), String.join(" ", argv) + ": " + r.err());
+        assertTrue(r.err().contains("--out " + out + " is where jfrq-live keeps JVM " + PID + "'s cursor"), r.err());
+        assertEquals("", r.out(), String.join(" ", argv));
+    }
+
     @Test
     void theQuestionIsCheckedBeforeTheDump() throws Exception {
         final Path file = dir.resolve("never.jfr");
@@ -255,7 +422,7 @@ class LiveTest {
             Thread.sleep(20);
             final long clone = fr.cloneRecording(r.getId(), true);
             try {
-                final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(fr, PID);
+                final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(fr, PID, new Jvm.Gate());
                 cleanup.cloned(clone);
                 final Path part = cleanup.temporary(dir.resolve("d.jfr"));
                 assertTrue(Files.exists(part));
@@ -279,14 +446,14 @@ class LiveTest {
         }
         // A cleanup step that fails is suppressed into the failure that started the cleanup.
         final IOException primary = new IOException("the dump failed");
-        final Snapshot.Cleanup unknown = new Snapshot.Cleanup(fr, PID);
+        final Snapshot.Cleanup unknown = new Snapshot.Cleanup(fr, PID, new Jvm.Gate());
         assertThrows(IOException.class, () -> {
             unknown.close(null);
             unknown.cloned(Long.MAX_VALUE);
         });
         assertEquals(primary, unknown.close(primary));
         assertEquals(1, primary.getSuppressed().length);
-        final Snapshot.Cleanup again = new Snapshot.Cleanup(fr, PID);
+        final Snapshot.Cleanup again = new Snapshot.Cleanup(fr, PID, new Jvm.Gate());
         again.cloned(Long.MAX_VALUE);
         assertTrue(again.close(null) instanceof IllegalArgumentException);
         // Closed once, it has nothing left to close.
@@ -304,7 +471,7 @@ class LiveTest {
                     return null;
                 });
         try {
-            final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(wedged, "4242");
+            final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(wedged, "4242", new Jvm.Gate());
             cleanup.cloned(17);
             final Path part = cleanup.temporary(dir.resolve("d.jfr"));
             final ByteArrayOutputStream err = new ByteArrayOutputStream();
@@ -334,7 +501,7 @@ class LiveTest {
                     }
                     return null;
                 });
-        final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(fr, "4242");
+        final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(fr, "4242", new Jvm.Gate());
         cleanup.cloning(3);
         final ByteArrayOutputStream err = new ByteArrayOutputStream();
         final Thread hook = Thread.ofPlatform().start(
@@ -353,7 +520,7 @@ class LiveTest {
     void aCloneRequestTheJvmNeverAnswersIsNamed() throws Exception {
         final Snapshot.Cleanup cleanup = new Snapshot.Cleanup((FlightRecorderMXBean) Proxy.newProxyInstance(
                 FlightRecorderMXBean.class.getClassLoader(), new Class<?>[] {FlightRecorderMXBean.class},
-                (proxy, method, args) -> null), "4242");
+                (proxy, method, args) -> null), "4242", new Jvm.Gate());
         cleanup.cloning(3);
         final ByteArrayOutputStream err = new ByteArrayOutputStream();
         cleanup.abandon(new PrintStream(err, true, StandardCharsets.UTF_8), Duration.ofMillis(200));
