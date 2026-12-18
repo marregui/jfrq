@@ -28,9 +28,9 @@ class ParkAnswerTest {
     @TempDir
     Path dir;
 
-    /// A pretty array name selects its park and leaves the other blocker class out.
+    /// The displayed array name and its JVM spelling both select the same recorded blocker.
     @Test
-    void aPrettyArrayClassSelectsOnlyItsParks() throws Exception {
+    void eitherArrayClassSpellingSelectsOnlyItsParks() throws Exception {
         final Path file = dir.resolve("parks.jfr");
         try (final Recording recording = new Recording()) {
             recording.enable("jdk.ThreadPark").withThreshold(Duration.ZERO);
@@ -56,17 +56,20 @@ class ParkAnswerTest {
         final long nanos = bytes.getFirst().getDuration().toNanos();
         assertTrue(nanos > 0);
 
-        final MainTest.Run run = MainTest.run("waits", file.toString(), "--thread", THREAD,
-                "--class", "byte[]", "--json");
-        assertEquals(0, run.status(), run.err());
-        final Map<String, Object> answer = JsonParser.object(run.out());
-        assertEquals(1L, answer.get("waits"), run.out());
-        assertEquals(nanos, answer.get("totalNanos"), run.out());
-        final List<?> classes = (List<?>) answer.get("classes");
-        assertEquals(1, classes.size(), run.out());
-        final Map<?, ?> row = (Map<?, ?>) classes.getFirst();
-        assertEquals("PARK", row.get("kind"), run.out());
-        assertEquals(bytes.getFirst().getClass("parkedClass").getName(), row.get("class"), run.out());
-        assertEquals(nanos, row.get("totalNanos"), run.out());
+        final String rawClass = bytes.getFirst().getClass("parkedClass").getName();
+        for (final String selector : List.of("byte[]", rawClass)) {
+            final MainTest.Run run = MainTest.run("waits", file.toString(), "--thread", THREAD,
+                    "--class", selector, "--json");
+            assertEquals(0, run.status(), run.err());
+            final Map<String, Object> answer = JsonParser.object(run.out());
+            assertEquals(1L, answer.get("waits"), selector);
+            assertEquals(nanos, answer.get("totalNanos"), selector);
+            final List<?> classes = (List<?>) answer.get("classes");
+            assertEquals(1, classes.size(), selector);
+            final Map<?, ?> row = (Map<?, ?>) classes.getFirst();
+            assertEquals("PARK", row.get("kind"), selector);
+            assertEquals(rawClass, row.get("class"), selector);
+            assertEquals(nanos, row.get("totalNanos"), selector);
+        }
     }
 }
