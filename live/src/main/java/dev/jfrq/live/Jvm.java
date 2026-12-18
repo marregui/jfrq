@@ -112,7 +112,11 @@ public final class Jvm implements Closeable {
         }
     }
 
-    /** @throws IOException when the process does not exist, is not a JVM, or refuses attachment */
+    /**
+     * @throws IOException when the process does not exist, is not a JVM, refuses attachment, or
+     *         its agent cannot be reached; when another process holds the agent's port on loopback
+     *         (see {@link LoopbackSockets#heldByAnother}), the message says so and names the port
+     */
     public static Jvm attach(final String pid) throws IOException {
         // RMI names this side's endpoint by resolving the machine's own hostname, which on a Mac
         // whose name does not resolve costs five seconds per connection. The local connector
@@ -146,7 +150,19 @@ public final class Jvm implements Closeable {
         }
         vm.detach();
         LoopbackSockets.install();
-        final JMXConnector connector = JMXConnectorFactory.connect(new JMXServiceURL(address));
+        final JMXConnector connector;
+        try {
+            connector = JMXConnectorFactory.connect(new JMXServiceURL(address));
+        } catch (final IOException e) {
+            // A process that binds the agent's port on loopback takes every dial to it, for as
+            // long as it holds the port; the handshake it fails says nothing of that.
+            final int port = LoopbackSockets.lastPort();
+            if (port > 0 && LoopbackSockets.heldByAnother(port)) {
+                throw new IOException("cannot connect to JVM " + pid
+                        + "'s management agent: another process answers on its loopback port [port=" + port + "]", e);
+            }
+            throw e;
+        }
         try {
             final MBeanServerConnection mbsc = connector.getMBeanServerConnection();
             final FlightRecorderMXBean fr = ManagementFactory.newPlatformMXBeanProxy(mbsc, FLIGHT_RECORDER,

@@ -4,6 +4,7 @@
 package dev.jfrq.live;
 
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -33,6 +34,14 @@ final class LoopbackSockets extends RMISocketFactory {
      */
     private static final int CONNECT_TIMEOUT_MILLIS = 5_000;
 
+    /**
+     * The port of the last connection this factory dialled, -1 before the first. Written by
+     * whichever thread RMI dials on, read by {@link Jvm#attach(String)} after a failed connect;
+     * every dial of one jfrq-live process goes to the one agent it attached to, so the last
+     * port is that agent's whichever thread wrote it.
+     */
+    private static volatile int lastPort = -1;
+
     private final RMISocketFactory fallback = RMISocketFactory.getDefaultSocketFactory();
 
     private LoopbackSockets() {
@@ -48,8 +57,52 @@ final class LoopbackSockets extends RMISocketFactory {
         }
     }
 
+    /** The port of the last connection dialled through this factory, -1 when none was. */
+    static int lastPort() {
+        return lastPort;
+    }
+
+    /**
+     * True when a socket bound to exactly the loopback address and {@code port} is held by
+     * someone other than a wildcard listener on that port, the management agent's kind: a dial
+     * to loopback then reaches that socket, not the agent.
+     *
+     * <p>The answer comes from a bind of that address with {@code SO_REUSEADDR}, closed at
+     * once, and means something only where the OS lets such a bind share a port with a
+     * wildcard listener, as macOS does; there another holder of the exact address is the one
+     * thing that makes it fail. Linux refuses the bind because of the agent's own listener,
+     * and Windows because Java binds exclusively there, so on those a failed bind proves
+     * nothing, and neither lets another process take the address in the first place. Which
+     * kind of OS this is, is not guessed from its name: the same bind is first tried over a
+     * wildcard listener of this process's own, on a port nobody else holds, and only where
+     * that succeeds is the bind on {@code port} asked. False when either bind fails in any
+     * other way, since then nothing is proven.
+     */
+    static boolean heldByAnother(final int port) {
+        try (final ServerSocket wildcard = new ServerSocket(0)) {
+            if (!bindsLoopback(wildcard.getLocalPort())) {
+                return false;
+            }
+            return !bindsLoopback(port);
+        } catch (final IOException e) {
+            return false;
+        }
+    }
+
+    /** Whether the loopback address and {@code port} can be bound now; the socket is closed at once. */
+    private static boolean bindsLoopback(final int port) throws IOException {
+        try (final ServerSocket probe = new ServerSocket()) {
+            probe.setReuseAddress(true);
+            probe.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
+            return true;
+        } catch (final BindException e) {
+            return false;
+        }
+    }
+
     @Override
     public Socket createSocket(final String host, final int port) throws IOException {
+        lastPort = port;
         final Socket socket = new Socket();
         try {
             socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), CONNECT_TIMEOUT_MILLIS);
