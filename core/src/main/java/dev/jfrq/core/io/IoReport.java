@@ -206,7 +206,7 @@ public record IoReport(RecordingInfo info, String siteKey, long minNanos, long e
 
     /** Whether the recording says {@code type} was not enabled anywhere in the span; unknown is not off. */
     private boolean isOff(final String type) {
-        return info.hasSettings() && !info.isEnabledAnywhere(type);
+        return info.hasSettings() && !info.isEnabledAnywhere(type) && !info.isUnknownAnywhere(type, "enabled");
     }
 
     /** The event an operation came from; JSON names it by the constant's name. */
