@@ -24,12 +24,12 @@ Start with total wait time by class. Follow a class down to its call sites and t
 | `--class GLOB` | Filter by the class of the object on which the thread called Object.wait or by the recorded blocker class for a park, for example '*ReentrantLock*'. Parks with no recorded object appear as '(no blocker object)'. |
 | `--app PREFIX` | name each site by the innermost frame under one of these comma-separated class or package prefixes, e.g. 'com.example,org.example', instead of the innermost frame outside the JDK; a prefix ends at a '.' or '$', so 'io.nett' is not 'io.netty' and 'com.x.Handler' covers 'com.x.Handler$Inner'. Below-site rows come from the recorded wait stacks. |
 | `--sites N` | Show N sites per class in text and HTML (default 4). Combine remaining sites in one row. JSON limits sites with --top, which also ranks the classes. |
-| `--min D` | Keep waits of at least D (default 0, e.g. 10ms). With a window, compare only the time inside it. |
+| `--min D` | Keep waits of at least D (default 0, e.g. 10ms). With a window, compare only the time inside it. A duration crossing the recording's start counts from the start. Time past the recording's end still counts. |
 | `--bucket D\|auto` | the timeline's resolution (default auto: the window over 24, rounded up to the next of 1s 2s 5s 10s 30s 1m 2m 5m 10m 30m 1h, at most 1h). Buckets start at the window's start (--from, else the recording's), the last one cut short by its end and marked so; a width that would make more than 1,000 buckets is widened to the smallest multiple of it that does not, and the report says the width it used. An event that spans buckets counts in each for its part; each class's wait time per bucket |
 | `--lines` | name each frame a site is named by with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name; the code below a site too |
 | `--top N` | Limit ranked tables to N rows (default 15). A shortened table shows how many rows it had before the limit. |
-| `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. When you give either bound, a duration event contributes only its time inside the window. |
-| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from |
+| `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. Either --from or --to makes the read a window, even one as long as the recording: a duration event contributes only its time inside it. |
+| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from, and a window as it says |
 | `--html FILE` | also write a self-contained HTML report (never over a recording read) |
 | `--json` | Print JSON instead of text. The schema field is 2. Field names carry units and timestamps use UTC (docs/JSON.md). |
 | `--timing` | print how long reading and analysing took, to stderr |

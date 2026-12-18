@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 
 import dev.jfrq.core.jfr.EventKinds;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.report.RecordingSummary;
 import dev.jfrq.core.report.Series;
@@ -32,13 +33,14 @@ import dev.jfrq.core.util.Durations;
  * @param minNanos   the shortest operation reported, by its time inside the span ({@code --min}); 0 reports all
  * @param eventsRead the file and socket events read, before {@code --thread} and {@code --min}
  * @param clipped    how many reported operations {@link RecordingInfo#clip} cut
+ * @param outside    the reported operations a whole read counted with time outside the span the file states
  * @param totals     time, operations and bytes per kind, in {@link Kind} order, a kind with none included
  * @param targets    the operations by kind and target: kinds in {@link Kind} order, each kind's targets ranked
  * @param families   the operations by the family of the thread that made them
  * @param sites      the operations by the frame a site key names in their stack, over every kind and target
  */
 public record IoReport(RecordingInfo info, String siteKey, long minNanos, long eventsRead, long clipped,
-        List<Total> totals, List<Target> targets, List<Family> families, List<Site> sites) {
+        OutsideSpan outside, List<Total> totals, List<Target> targets, List<Family> families, List<Site> sites) {
 
     /** Threads listed beside each target by text and HTML; the rest are summed as one entry. */
     public static final int SHOWN = 3;
@@ -112,7 +114,7 @@ public record IoReport(RecordingInfo info, String siteKey, long minNanos, long e
     /** What text and HTML say of the {@link #clipped} operations; only printed when there are any. */
     public String clippedNote() {
         return clipped + (clipped == 1 ? " operation " : " operations ") + info.clippedWhat()
-                + "; only the part of its time inside " + info.spanName() + " is counted, and its bytes whole";
+                + "; " + info.clippedRule() + ", and its bytes whole";
     }
 
     /**

@@ -29,10 +29,10 @@ public final class Options {
             + "table shows how many rows it had before the limit.");
     static final Option FROM = new Option("from", "TIME", "Start the window at TIME. Use +30s after the recording "
             + "starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as "
-            + "2026-09-22T15:15:00Z. When you give either bound, a duration event contributes only its time inside "
-            + "the window.");
+            + "2026-09-22T15:15:00Z. Either --from or --to makes the read a window, even one as long as the "
+            + "recording: a duration event contributes only its time inside it.");
     static final Option TO = new Option("to", "TIME", "answer for the recording up to TIME, not included; the same "
-            + "forms as --from");
+            + "forms as --from, and a window as it says");
     static final Option HTML = new Option("html", "FILE",
             "also write a self-contained HTML report (never over a recording read)");
     static final Option JSON = new Option("json", null, "Print JSON instead of text. The schema field is 2. "
@@ -57,9 +57,12 @@ public final class Options {
             + "that does not, and the report says the width it used. An event that spans buckets counts in each for "
             + "its part");
     static final Option MIN = new Option("min", "D", "Keep waits of at least D (default 0, e.g. 10ms). With a window, "
-            + "compare only the time inside it.");
+            + "compare only the time inside it. A duration crossing the recording's start counts from the start. "
+            + "Time past the recording's end still counts.");
     static final Option GAP = new Option("gap", "D", "Report a delay of at least D between waits for work (default "
-            + "50ms). With a window, a block crossing its edge contributes only its time inside the window.");
+            + "50ms). With a window, a block crossing its edge contributes only its time inside the window. A "
+            + "duration crossing the recording's start counts from the start. Time past the recording's end still "
+            + "counts.");
     static final Option IDLE = new Option("idle", "REGEX", "comma-separated regexes for what is idle; 'none' for no "
             + "idle rule");
     static final Option BY_SITE = new Option("by-site", null, "Group lock instances by the recorded waiter "
