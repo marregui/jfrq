@@ -63,6 +63,8 @@ public final class Interner {
     private long lastFields;
     /** Frames of the stack being resolved; grown to the deepest stack seen, reused for life (G-3.3). */
     private Frame[] scratch = new Frame[64];
+    /** The JVM run being read, {@link #run()}. */
+    private int run;
 
     /** The {@link Fields} an event type has; a holder because the identity table maps to objects. */
     private record TypeFields(long present) {
@@ -112,7 +114,7 @@ public final class Interner {
         if (index < 0) {
             return threadsByIdentity.valueAtQuick(index);
         }
-        final ThreadRef ref = ThreadRef.of(t);
+        final ThreadRef ref = ThreadRef.of(t, run);
         final int canonical = threadRefs.keyIndex(ref);
         final ThreadRef result = canonical < 0 ? threadRefs.valueAtQuick(canonical) : threadRefs.putAt(canonical, ref, ref);
         if (threadsByIdentity.size() >= IDENTITY_LIMIT) {
@@ -129,6 +131,24 @@ public final class Interner {
      */
     public ThreadRef thread(@Transient final RecordedEvent e) {
         return Events.thread(e, (fields(e) & SAMPLED_THREAD) != 0 ? Fields.SAMPLED_THREAD : Fields.EVENT_THREAD, this);
+    }
+
+    /**
+     * The JVM run the events being read belong to: a file that joins several recordings
+     * ({@code cat a.jfr b.jfr}) is read one run at a time, counted from 0 in file order, and the
+     * reader sets it before each ({@code JfrReader.runs}); 0 in a file of one run. A thread is one
+     * run's ({@link ThreadRef#run}), and so is every fact a sink keeps per run.
+     */
+    public int run() {
+        return run;
+    }
+
+    /** Starts reading run {@code run} ({@link #run()}): a run's threads are new pool objects, never the last run's. */
+    public void run(final int run) {
+        if (run != this.run) {
+            this.run = run;
+            threadsByIdentity.clear();
+        }
     }
 
     /**

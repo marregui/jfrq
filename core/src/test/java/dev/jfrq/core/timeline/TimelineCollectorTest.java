@@ -249,13 +249,13 @@ class TimelineCollectorTest {
         final long[] ends = {quarter, 2 * quarter, 3 * quarter, 4 * quarter};
         final boolean[] estimated = new boolean[4];
         assertArrayEquals(new long[] {quarter, quarter, MILLI, 0}, HealthCollector.pausedPerBucket(pauses, phases,
-                new Interval(0, 10 * MILLI), _ -> true, ends, estimated));
+                new LongList(1), new Interval(0, 10 * MILLI), _ -> true, ends, estimated));
         assertArrayEquals(new boolean[] {true, true, true, true}, estimated);
         // [0, 6) ms paused 1 ms, no GC id: all of it lands in the first bucket, its span reaches the third.
         final boolean[] spanned = new boolean[4];
         assertArrayEquals(new long[] {MILLI, 0, 0, 0}, HealthCollector.pausedPerBucket(
-                longs(0, 6 * MILLI, MILLI, MILLI, Nulls.LONG_NULL), new LongList(0), new Interval(0, 10 * MILLI),
-                _ -> true, ends, spanned));
+                longs(0, 6 * MILLI, MILLI, MILLI, Nulls.LONG_NULL), new LongList(0), new LongList(1),
+                new Interval(0, 10 * MILLI), _ -> true, ends, spanned));
         assertArrayEquals(new boolean[] {true, true, true, false}, spanned);
     }
 
@@ -269,8 +269,8 @@ class TimelineCollectorTest {
             for (int b = 0; b < n; b++) {
                 ends[b] = Math.min(window.start() + (b + 1) * width, window.end());
             }
-            final long[] paused = HealthCollector.pausedPerBucket(pauses, phases, window, _ -> false, ends,
-                    new boolean[n]);
+            final long[] paused = HealthCollector.pausedPerBucket(pauses, phases, new LongList(1), window, _ -> false,
+                    ends, new boolean[n]);
             long sum = 0;
             int over = -1;
             long from = window.start();
