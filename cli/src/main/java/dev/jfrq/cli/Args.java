@@ -221,7 +221,7 @@ public final class Args {
                 throw new UsageException("--" + name + ": " + e.getMessage());
             }
             final String maximum = e instanceof Durations.OutOfRange
-                    ? " Maximum duration: " + Durations.format(Durations.INFINITE - 1) + "." : "";
+                    ? " Maximum duration: about " + Durations.format(Durations.INFINITE - 1) + "." : "";
             throw new UsageException("--" + name + " needs " + form + " [value=" + v + "]." + maximum);
         }
     }

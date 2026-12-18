@@ -62,7 +62,7 @@ class ArgsTest {
         final String maximum = assertThrows(Args.UsageException.class,
                 () -> huge.durationOption("gap", "50ms", false)).getMessage();
         assertTrue(maximum.startsWith("--gap needs a positive duration with a unit, for example 50ms "
-                + "[value=999999999999d]. Maximum duration: "), maximum);
+                + "[value=999999999999d]. Maximum duration: about "), maximum);
         final Args other = parse("--top", "1x");
         assertTrue(assertThrows(Args.UsageException.class, () -> other.durationOption("top", "5ms", false))
                 .getMessage().startsWith("--top: "));

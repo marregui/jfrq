@@ -114,7 +114,7 @@ public final class Options {
             use(CLASS, "Filter by the class of the object on which the thread called Object.wait or by the recorded "
                     + "blocker class for a park, for example '*ReentrantLock*'. Parks with no recorded object appear "
                     + "as '(no blocker object)'."),
-            use(APP, APP.meaning() + ". Show the sampled calls beneath each chosen wait site."),
+            use(APP, APP.meaning() + ". Below-site rows come from the recorded wait stacks."),
             use(SITES, "Show N sites per class in text and HTML (default 4). Combine remaining sites in one row. "
                     + "JSON limits sites with --top, which also ranks the classes."),
             use(MIN),
