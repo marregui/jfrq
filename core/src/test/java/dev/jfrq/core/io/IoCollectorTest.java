@@ -479,4 +479,25 @@ class IoCollectorTest {
                 + "operations, time and bytes here are the sample's, not every operation's", r.sampledNote());
         assertTrue(r.totalsLine().endsWith("socket write off"), r.totalsLine());
     }
+
+    /// A type whose setting is unknown in part of the span (a run that wrote no settings) and off in the
+    /// rest is not named off: it may have been on, and recorded nothing, in the unknown part.
+    @Test
+    void aTypeUnknownInPartIsNotNamedOff() {
+        final Map<String, Map<String, String>> settings = Map.of(
+                "jdk.FileRead", Map.of("enabled", "true"),
+                "jdk.FileWrite", Map.of("enabled", "true"),
+                "jdk.SocketRead", Map.of("enabled", "true"),
+                "jdk.SocketWrite", Map.of("enabled", "false"));
+        final Interval span = new Interval(T0, T0 + SPAN_NANOS);
+        final Map<String, List<RecordingInfo.Setting>> history = Map.of("jdk.SocketWrite", List.of(
+                new RecordingInfo.Setting(T0, "enabled", null),
+                new RecordingInfo.Setting(T0 + SPAN_NANOS / 2, "enabled", "false")));
+        final IoCollector c = new IoCollector(Glob.any(), SiteKey.culpritMethod(), 0, Series.AUTO);
+        c.finish(new RecordingInfo(Path.of("t.jfr"), span, 2, Map.of(), settings, Set.of(), List.of(), span,
+                history));
+        final IoReport r = c.report();
+        assertFalse(r.noOperations().contains("Off in this recording"), r.noOperations());
+        assertTrue(r.totalsLine().endsWith("socket write none"), r.totalsLine());
+    }
 }

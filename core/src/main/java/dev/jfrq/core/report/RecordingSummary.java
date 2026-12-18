@@ -121,6 +121,8 @@ public final class RecordingSummary {
      * {@code no} for {@code enabled}, a duration for {@code threshold} and {@code period}. When it
      * changed in the span, each value with where it starts ({@link RecordingInfo#inWords}), since the
      * last alone would describe the whole span by its end; empty when the type has no such setting.
+     * Where the setting is unknown in part of the span, {@code unknown from +offset} among them, and
+     * {@code unknown} alone where nothing of it is known.
      */
     public static String settingCell(final RecordingInfo info, final String type, final String name) {
         final List<RecordingInfo.Setting> over = info.settingOver(type, name);
@@ -130,6 +132,9 @@ public final class RecordingSummary {
                 case "threshold", "period" -> RecordingInfo::asDuration;
                 default -> v -> v;
             });
+        }
+        if (over.isEmpty() && info.isUnknownAnywhere(type, name)) {
+            return "unknown";
         }
         return switch (name) {
             case "enabled" -> info.settings().containsKey(type) ? (info.isEnabled(type) ? "yes" : "no") : "";

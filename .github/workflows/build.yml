@@ -53,6 +53,73 @@ jobs:
             build/smoke/
           if-no-files-found: ignore
 
+  # TEMPORARY (case 9 PR, removed before merge): JoinedRunsTest 20 times on the runners where it
+  # failed, and how long after its chunk start a fresh JVM writes its settings there.
+  joined-runs-repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Setting lag of a fresh JVM, 5 runs
+        shell: bash
+        run: |
+          mkdir -p build/lag && cd build/lag
+          cat > Child.java <<'JAVA'
+          import java.nio.file.Path;
+          import java.time.Duration;
+          import jdk.jfr.Recording;
+          public class Child {
+              public static void main(String[] args) throws Exception {
+                  try (Recording r = new Recording()) {
+                      r.enable("jdk.ActiveSetting");
+                      r.enable("jdk.ThreadSleep").withThreshold(Duration.ofMillis(90));
+                      r.start();
+                      Thread.sleep(200);
+                      r.stop();
+                      r.dump(Path.of(args[0]));
+                  }
+              }
+          }
+          JAVA
+          cat > Lag.java <<'JAVA'
+          import java.nio.ByteBuffer;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import jdk.jfr.consumer.RecordedEvent;
+          import jdk.jfr.consumer.RecordingFile;
+          public class Lag {
+              public static void main(String[] a) throws Exception {
+                  long first = Long.MAX_VALUE;
+                  for (RecordedEvent e : RecordingFile.readAllEvents(Path.of(a[0]))) {
+                      if (e.getEventType().getName().equals("jdk.ActiveSetting")) {
+                          first = Math.min(first, e.getStartTime().getEpochSecond() * 1_000_000_000L + e.getStartTime().getNano());
+                      }
+                  }
+                  long start = ByteBuffer.wrap(Files.readAllBytes(Path.of(a[0]))).getLong(32);
+                  System.out.printf("first setting %.3f ms after the chunk start%n", (first - start) / 1e6);
+              }
+          }
+          JAVA
+          for i in 1 2 3 4 5; do java Child.java s$i.jfr && java Lag.java s$i.jfr; done
+      - name: JoinedRunsTest 20 times
+        shell: bash
+        run: |
+          pass=0
+          for i in $(seq 1 20); do
+            if ./gradlew :core:test --tests dev.jfrq.core.jfr.JoinedRunsTest --rerun-tasks -q; then pass=$((pass+1)); echo "run $i: pass"; else echo "run $i: FAIL"; fi
+          done
+          echo "JoinedRunsTest passed $pass of 20"
+          test "$pass" -eq 20
+
   # A recording an older JDK made, read by this one: event fields and settings differ (JDK 21's
   # profile leaves jdk.JavaExceptionThrow off), and every test records with JDK 25 in-process.
   jdk21-recording:
