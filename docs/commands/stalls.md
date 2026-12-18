@@ -20,19 +20,19 @@ Find the thread selector with [info](info.md). Read each stall's time, duration 
 
 | Option | What it does |
 |---|---|
-| `--thread GLOB` | threads to watch (required; e.g. 'event-loop-*') |
-| `--gap D` | a stall is at least D without returning to idle (default 50ms); a block that crosses an end of the recording counts only the part inside it |
+| `--thread GLOB` | Watch threads whose names match GLOB (required). Run 'jfrq info FILE' to find a thread or family pattern. |
+| `--gap D` | Report a delay of at least D between waits for work (default 50ms). With a window, a block crossing its edge contributes only its time inside the window. |
 | `--bucket D\|auto` | the timeline's resolution (default auto: the window over 24, rounded up to the next of 1s 2s 5s 10s 30s 1m 2m 5m 10m 30m 1h, at most 1h). Buckets start at the window's start (--from, else the recording's), the last one cut short by its end and marked so; a width that would make more than 1,000 buckets is widened to the smallest multiple of it that does not, and the report says the width it used. An event that spans buckets counts in each for its part; each stalled thread's stalled time per bucket |
 | `--idle REGEX` | comma-separated regexes that mean "idle", each matching a whole 'pkg.Class.method' (so no commas inside one); replaces the defaults (JDK selectors, Netty transports, park, Object.wait). A sleep, wait or park under a frame you name is idle too. Workers waiting for their own queue (thread pools, the AWT event thread) and timer loops waiting out their own timeout stay apart whatever you name; 'none' turns that off too |
-| `--app PREFIX` | name a busy thread's culprit by the innermost frame under one of these comma-separated prefixes, as alloc's --app does, instead of the innermost frame outside the JDK, which on a framework-heavy program is always the framework's |
+| `--app PREFIX` | Choose the innermost method under one of these comma-separated package or class prefixes to name busy work. The default uses the innermost method outside the JDK. |
 | `--lines` | name a busy thread's culprit frame with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number keeps its plain name |
-| `--top N` | rows per table (default 15); a table cut short says how many rows it has |
-| `--from TIME` | answer for the recording from TIME on: +D after its start, -D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses the edge counts for its part inside |
+| `--top N` | Limit ranked tables to N rows (default 15). A shortened table shows how many rows it had before the limit. |
+| `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. When you give either bound, a duration event contributes only its time inside the window. |
 | `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from |
 | `--html FILE` | also write a self-contained HTML report (never over a recording read) |
-| `--json` | print the answer as one JSON document instead of text: stable field names, units in the names, UTC instants (docs/JSON.md) |
+| `--json` | Print JSON instead of text. The schema field is 2. Field names carry units and timestamps use UTC (docs/JSON.md). |
 | `--timing` | print how long reading and analysing took, to stderr |
-| `--help` | print this help and exit |
+| `--help` | Show help and exit. Short form: -h. |
 | `--version` | print the version and exit |
 
 ## 4. What the numbers rest on

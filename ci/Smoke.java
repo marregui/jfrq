@@ -145,7 +145,7 @@ public final class Smoke {
             expect(run(JFRQ, "io", a.toString(), "--class", "x"), 2);
             final Run outside = run(JFRQ, "locks", a.toString(), "--from", "+10h");
             expect(outside, 2);
-            check(outside.err().contains("outside the recording"), "a window outside the recording says so");
+            check(outside.err().contains("do not overlap this recording"), "a window outside the recording says so");
         } finally {
             workload.destroy();
             if (!workload.waitFor(20, TimeUnit.SECONDS)) {

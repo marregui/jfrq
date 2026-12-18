@@ -23,6 +23,8 @@ import dev.jfrq.core.util.Durations;
  */
 public record Window(Bound fromOrNull, Bound toOrNull) {
 
+    private static final String SIGNED_FORM = "needs a finite offset with a unit, for example +30s or -2m";
+
     /** The whole recording: no bound given. */
     public static final Window WHOLE = new Window(null, null);
 
@@ -37,13 +39,11 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
             try {
                 nanos = Durations.parseNanos(text.substring(1));
             } catch (final IllegalArgumentException e) {
-                throw new IllegalArgumentException("bound is not a duration; a bound is +D, -D, HH:MM[:SS] or an "
-                        + "instant [bound=" + text + "]", e);
+                throw new IllegalArgumentException(SIGNED_FORM + " [value=" + text + "].", e);
             }
             if (nanos == Durations.INFINITE || !Character.isLetter(text.charAt(text.length() - 1))
                     && !text.substring(1).equals("0")) {
-                throw new IllegalArgumentException("bound needs a finite duration with a unit, such as +30s or -2m "
-                        + "[bound=" + text + "]");
+                throw new IllegalArgumentException(SIGNED_FORM + " [value=" + text + "].");
             }
             return text.charAt(0) == '+' ? new Bound(text, Kind.FROM_START, nanos, 0, null)
                     : new Bound(text, Kind.FROM_END, nanos, 0, null);
@@ -54,8 +54,8 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
             }
             return new Bound(text, Kind.TIME_OF_DAY, 0, 0, LocalTime.parse(text));
         } catch (final DateTimeParseException e) {
-            throw new IllegalArgumentException("bound is not a time: give +30s (after the start), -2m (before the "
-                    + "end), 15:15[:30] (UTC) or 2026-09-22T15:15:00Z [bound=" + text + "]", e);
+            throw new IllegalArgumentException("needs an offset such as +30s or -2m, a UTC time such as 15:15, or a "
+                    + "UTC timestamp such as 2026-09-22T15:15:00Z [value=" + text + "].", e);
         }
     }
 
@@ -71,12 +71,7 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
      * day (a recording across midnight puts 00:05 after 23:55), is known only on a file.
      */
     public boolean missesEveryFile() {
-        if (toOrNull != null && (toOrNull.kind() == Kind.FROM_START && toOrNull.offsetNanos() == 0
-                || toOrNull.kind() == Kind.INSTANT && toOrNull.epochNanos() == Long.MIN_VALUE)) {
-            return true;
-        }
-        if (fromOrNull != null && (fromOrNull.kind() == Kind.FROM_END && fromOrNull.offsetNanos() == 0
-                || fromOrNull.kind() == Kind.INSTANT && fromOrNull.epochNanos() == Long.MAX_VALUE)) {
+        if (emptyEdgeOrNull() != null) {
             return true;
         }
         if (fromOrNull == null || toOrNull == null || fromOrNull.kind() != toOrNull.kind()) {
@@ -94,6 +89,22 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
     }
 
     /**
+     * The bound that alone ends every file's window where it begins, or {@code null}: {@code --to +0s},
+     * {@code --from -0s}, an instant held at the far limit.
+     */
+    public Bound emptyEdgeOrNull() {
+        if (toOrNull != null && (toOrNull.kind() == Kind.FROM_START && toOrNull.offsetNanos() == 0
+                || toOrNull.kind() == Kind.INSTANT && toOrNull.epochNanos() == Long.MIN_VALUE)) {
+            return toOrNull;
+        }
+        if (fromOrNull != null && (fromOrNull.kind() == Kind.FROM_END && fromOrNull.offsetNanos() == 0
+                || fromOrNull.kind() == Kind.INSTANT && fromOrNull.epochNanos() == Long.MAX_VALUE)) {
+            return fromOrNull;
+        }
+        return null;
+    }
+
+    /**
      * This window on a file whose chunks span {@code file}, clipped to it. A bound past what a
      * {@code long} of nanoseconds holds is taken as that limit, so it clips or misses the file
      * as the instant it names would.
@@ -108,21 +119,23 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
         // refuses them as outside the recording.
         if (fromOrNull != null && toOrNull != null && startNanos >= endNanos && startNanos != Long.MAX_VALUE
                 && endNanos != Long.MIN_VALUE) {
-            throw new Outside("--from is not before --to [from=" + fromOrNull.text() + ", to=" + toOrNull.text()
-                    + ", file=" + name + "]");
+            throw new Outside("Set --from earlier than --to [from=" + fromOrNull.text() + ", to=" + toOrNull.text()
+                    + ", file=" + name + ", start=" + Instant.ofEpochSecond(0, file.start()) + ", end="
+                    + Instant.ofEpochSecond(0, file.end()) + "].");
         }
         final long clippedStartNanos = Math.max(startNanos, file.start());
         final long clippedEndNanos = Math.min(endNanos, file.end());
         if (clippedStartNanos >= clippedEndNanos) {
-            throw new Outside("the window is outside the recording [from=" + describe(fromOrNull) + ", to="
-                    + describe(toOrNull) + ", file=" + name + ", start=" + Instant.ofEpochSecond(0, file.start())
-                    + ", end=" + Instant.ofEpochSecond(0, file.end()) + "]");
+            throw new Outside("The selected times do not overlap this recording. Use a time within its start and end "
+                    + "[from=" + describe(fromOrNull, "recording start") + ", to=" + describe(toOrNull, "recording end")
+                    + ", file=" + name + ", start=" + Instant.ofEpochSecond(0, file.start()) + ", end="
+                    + Instant.ofEpochSecond(0, file.end()) + "].");
         }
         return new Interval(clippedStartNanos, clippedEndNanos);
     }
 
-    private static String describe(final Bound boundOrNull) {
-        return boundOrNull == null ? "(the file's own)" : boundOrNull.text();
+    private static String describe(final Bound boundOrNull, final String omitted) {
+        return boundOrNull == null ? omitted : boundOrNull.text();
     }
 
     private static long at(final Bound b, final Interval file, final String name) {
@@ -155,8 +168,8 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
             }
         }
         if (inside > 1) {
-            throw new Outside("the time of day falls on more than one day of the recording; give an instant "
-                    + "[bound=" + b.text() + ", file=" + name + "]");
+            throw new Outside("This UTC time occurs on more than one day of the recording. Include the date, for "
+                    + "example 2026-09-22T15:15:00Z [value=" + b.text() + ", file=" + name + "].");
         }
         return insideNanos;
     }
