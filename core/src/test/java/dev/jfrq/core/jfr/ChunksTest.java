@@ -4,6 +4,7 @@
 package dev.jfrq.core.jfr;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.management.ManagementFactory;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -401,7 +402,8 @@ class ChunksTest {
     /// A first chunk cut anywhere around its middle, with the rest of its recording joined behind it, is damage at
     /// byte 0 and never a chunk, and every whole chunk after it is still found where it now sits. Where the cut chunk's
     /// header says its last constant pool is, the joined chunk's event bytes sit, and at about one cut in a hundred
-    /// they read as a pool event: only the chain of pools behind it tells the two apart.
+    /// they read as a pool event, at about seven in a thousand as a chain of them: there the joined chunk, which
+    /// starts before the cut chunk's declared end, tells the two apart.
     @Test
     void aFirstChunkCutAnywhereAroundItsMiddleIsNeverIntact() throws Exception {
         final Path file = multiChunk(false, 0);
@@ -437,6 +439,42 @@ class ChunksTest {
         assertEquals(List.of(), taken, taken.size() + " of " + cuts + " cuts read as an intact first chunk");
     }
 
+    /// A first chunk cut anywhere from just before its last constant pool to its last byte, with the rest of its
+    /// recording joined behind it, is damage at byte 0, and the next chunk is found at the cut. Cut inside the pool,
+    /// the chunk keeps every structure its header points at, and only the next chunk starting before the declared
+    /// end tells.
+    @Test
+    void aFirstChunkCutInsideItsLastPoolIsNeverIntact() throws Exception {
+        final Path file = multiChunk(false, 0);
+        final byte[] whole = Files.readAllBytes(file);
+        final List<Chunks.Header> headers = Chunks.scan(file).headers();
+        assertTrue(headers.size() >= 3, headers.toString());
+        final Chunks.Header first = headers.getFirst();
+        final long second = headers.get(1).offset();
+        final byte[] rest = Arrays.copyOfRange(whole, (int) second, whole.length);
+        final Path cut = dir.resolve("cut-tail.jfr");
+        final int pool = (int) ByteBuffer.wrap(whole).getLong(16);
+        final List<Integer> taken = new ArrayList<>();
+        int cuts = 0;
+        for (int at = pool - 127; at < first.size(); at++) {
+            cuts++;
+            try (final FileChannel ch = FileChannel.open(cut, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING)) {
+                ch.write(new ByteBuffer[] {ByteBuffer.wrap(whole, 0, at), ByteBuffer.wrap(rest)});
+            }
+            final Chunks chunks = Chunks.scan(cut);
+            if (chunks.damaged().isEmpty() || chunks.damaged().getFirst().offset() != 0) {
+                taken.add(at);
+                continue;
+            }
+            assertEquals(at, chunks.damaged().getFirst().length(), "cut at " + at);
+            assertEquals(headers.size() - 1, chunks.count(), "cut at " + at);
+            assertEquals(at, chunks.headers().getFirst().offset(), "cut at " + at);
+        }
+        assertTrue(cuts > 127, cuts + " cuts");
+        assertEquals(List.of(), taken, taken.size() + " of " + cuts + " cuts read as an intact first chunk");
+    }
+
     /// Chunks flushed many times hold a chain of constant pools, one per flush, and every chunk is intact.
     @Test
     void chunksWithManyFlushesAreIntact() throws Exception {
@@ -462,6 +500,42 @@ class ChunksTest {
         }
         assertEquals(whole.length, sum);
         assertTrue(chained >= 2, chained + " chunks hold more than one constant pool");
+    }
+
+    /// A chunk whose first constant pool sits well behind its header is intact, alone and with another recording
+    /// joined behind it. JDK 11 writes the first pool when it first needs one, which can be far into the chunk. The
+    /// chunk is the last of nine that `ci/Rotate.java` recorded with JDK 11.0.22 on macOS (its first pool is at
+    /// byte 61463), cut out at its header's offset and size.
+    @Test
+    void aChunkWhoseFirstPoolIsNotBehindItsHeaderIsIntact() throws Exception {
+        final Path file = dir.resolve("jdk11.jfr");
+        try (final InputStream in = ChunksTest.class.getResourceAsStream("jdk11-late-first-pool.jfr")) {
+            Files.copy(in, file);
+        }
+        final ByteBuffer whole = ByteBuffer.wrap(Files.readAllBytes(file));
+        long first = whole.getLong(16);
+        long delta;
+        do {
+            final ByteBuffer pool = whole.slice((int) first, 45);
+            for (int i = 0; i < 4; i++) {
+                leb128(pool);
+            }
+            delta = leb128(pool);
+            first += delta;
+        } while (delta != 0);
+        assertEquals(61463, first, "the first pool of the chunk");
+
+        final Chunks alone = Chunks.scan(file);
+        assertEquals(List.of(), alone.damaged());
+        assertEquals(List.of(whole.capacity()), alone.headers().stream().map(h -> (int) h.size()).toList());
+
+        final Path other = recording();
+        final Path joined = dir.resolve("joined.jfr");
+        Files.write(joined, whole.array());
+        Files.write(joined, Files.readAllBytes(other), StandardOpenOption.APPEND);
+        final Chunks both = Chunks.scan(joined);
+        assertEquals(List.of(), both.damaged());
+        assertEquals(1 + Chunks.scan(other).count(), both.count());
     }
 
     /// A recording to a file, ended twice by a second recording that starts and stops while it runs, with a sleep of
