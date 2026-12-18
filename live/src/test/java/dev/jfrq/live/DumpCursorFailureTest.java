@@ -17,6 +17,10 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
@@ -53,7 +57,6 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /// A dump that fails, or delivers less than its window, moves the cursor only past what it delivered, and never
 /// replaces an earlier file with a refused one. The dumps are of this JVM's own recorder, through a stand-in for the
@@ -390,7 +393,6 @@ class DumpCursorFailureTest {
     /// naming the cursor save, and leaves the earlier file and the cursor as they were, with nothing beside them.
     @Test
     void aCursorThatCannotBeSavedLeavesTheEarlierOutFile() throws Exception {
-        assumeTrue(posixPermissions(), "POSIX permissions");
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path file = dir.resolve("previous.jfr");
         try (final Recording recording = new Recording()) {
@@ -417,7 +419,6 @@ class DumpCursorFailureTest {
     /// The same failure with no earlier file at `--out` leaves no file there.
     @Test
     void aCursorThatCannotBeSavedLeavesNoNewFile() throws Exception {
-        assumeTrue(posixPermissions(), "POSIX permissions");
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path first = dir.resolve("first.jfr");
         final Path second = dir.resolve("second.jfr");
@@ -441,7 +442,6 @@ class DumpCursorFailureTest {
     /// entry is the link itself, not what it points to.
     @Test
     void aCursorThatCannotBeSavedLeavesADanglingOutLink() throws Exception {
-        assumeTrue(posixPermissions(), "POSIX permissions");
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path first = dir.resolve("first.jfr");
         final Path absent = dir.resolve("absent.jfr");
@@ -484,7 +484,6 @@ class DumpCursorFailureTest {
     /// both its name and the sibling it is kept under, and it is kept there whole.
     @Test
     void anEarlierFileThatCannotBePutBackIsNamedWhereItIsKept() throws Exception {
-        assumeTrue(posixPermissions(), "POSIX permissions");
         final Path out = Files.createDirectory(dir.resolve("out"));
         final Path file = Files.writeString(out.resolve("previous.jfr"), "an earlier dump");
         final FlightRecorderMXBean fr = ManagementFactory.getPlatformMXBean(FlightRecorderMXBean.class);
@@ -603,18 +602,36 @@ class DumpCursorFailureTest {
             file.toString()};
     }
 
-    /// Whether this platform has the POSIX permissions the tests make a directory read-only with; Windows has not, and
-    /// its read-only attribute does not stop a directory taking new files.
-    static boolean posixPermissions() {
+    /// Whether this platform has the POSIX permissions; Windows has not, and its read-only attribute does not stop a
+    /// directory taking new files, so `readOnly` uses an access control list there.
+    private static boolean posixPermissions() {
         return !System.getProperty("os.name", "").startsWith("Windows");
     }
 
     /// Makes `directory` readable and not writable, as a state directory on a read-only volume is, until the returned
-    /// handle is closed.
-    private static Closeable readOnly(final Path directory) throws IOException {
-        final Set<PosixFilePermission> was = Files.getPosixFilePermissions(directory);
-        Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("r-xr-xr-x"));
-        return () -> Files.setPosixFilePermissions(directory, was);
+    /// handle is closed. Where there are no POSIX permissions, a deny entry for the owner is put first in the access
+    /// control list: it refuses new files (`ADD_FILE`, which is `WRITE_DATA` on a directory) and new subdirectories
+    /// (`ADD_SUBDIRECTORY`, which is `APPEND_DATA`) and removals through the directory (`DELETE_CHILD`), as `r-x` does,
+    /// and is first because the first entry that matches decides.
+    /// Files already in the directory keep their own entries, so an existing lock file can still be opened.
+    static Closeable readOnly(final Path directory) throws IOException {
+        if (posixPermissions()) {
+            final Set<PosixFilePermission> was = Files.getPosixFilePermissions(directory);
+            Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("r-xr-xr-x"));
+            return () -> Files.setPosixFilePermissions(directory, was);
+        }
+        final AclFileAttributeView view = Files.getFileAttributeView(directory, AclFileAttributeView.class);
+        final List<AclEntry> was = view.getAcl();
+        final List<AclEntry> denying = new ArrayList<>(was.size() + 1);
+        denying.add(AclEntry.newBuilder()
+                .setType(AclEntryType.DENY)
+                .setPrincipal(view.getOwner())
+                .setPermissions(AclEntryPermission.ADD_FILE, AclEntryPermission.ADD_SUBDIRECTORY,
+                        AclEntryPermission.DELETE_CHILD)
+                .build());
+        denying.addAll(was);
+        view.setAcl(denying);
+        return () -> view.setAcl(was);
     }
 
     /// The names in `directory`, hidden ones included, sorted.

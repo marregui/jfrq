@@ -16,7 +16,6 @@ import java.lang.reflect.UndeclaredThrowableException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -51,7 +50,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The loop against the JVM the tests run in: the test task sets
@@ -291,18 +289,15 @@ class LiveTest {
     /// on a cursor there, so the histogram needs no lock.
     @Test
     void histoNeedsNoWritableStateDirectory() throws IOException {
-        assumeTrue(DumpCursorFailureTest.posixPermissions(), "POSIX permissions");
         final String home = System.getProperty("user.home");
         final Path live = Files.createDirectories(dir.resolve("ro-home/.jfrq/live"));
         final Path out = dir.resolve("histo.txt");
-        try {
+        try (final Closeable _ = DumpCursorFailureTest.readOnly(live)) {
             System.setProperty("user.home", dir.resolve("ro-home").toString());
-            Files.setPosixFilePermissions(live, PosixFilePermissions.fromString("r-xr-xr-x"));
             final Run r = run(PID, "histo", "--out", out.toString());
             assertEquals(0, r.status(), r.err());
             assertTrue(Files.size(out) > 0);
         } finally {
-            Files.setPosixFilePermissions(live, PosixFilePermissions.fromString("rwxr-xr-x"));
             System.setProperty("user.home", home);
         }
         assertEquals(List.of(), names(live));

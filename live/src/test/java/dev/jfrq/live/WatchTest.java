@@ -5,14 +5,13 @@ package dev.jfrq.live;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermission;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -43,7 +42,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /// `watch` and `histo` against the JVM the tests run in, and `watch` against a child JVM that exits under it. Sizes are
 /// asserted in counts of windows, files and rows, never in time: a late runner makes a window late, or, when it ends
@@ -121,7 +119,6 @@ class WatchTest {
     /// is left under its name to be taken for its dump.
     @Test
     void aWindowWhoseCursorCannotBeSavedLeavesNoDump() throws Exception {
-        assumeTrue(DumpCursorFailureTest.posixPermissions(), "POSIX permissions");
         final String name = "watch-cursor-" + System.nanoTime();
         final Path state = Files.createDirectory(dir.resolve("state"));
         assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
@@ -131,14 +128,10 @@ class WatchTest {
                 Cursor.lock(state, PID, err).close();
             }
             final Path out = dir.resolve("w");
-            final Set<PosixFilePermission> was = Files.getPosixFilePermissions(state);
             final LiveTest.Run watch;
-            Files.setPosixFilePermissions(state, PosixFilePermissions.fromString("r-xr-xr-x"));
-            try {
+            try (final Closeable _ = DumpCursorFailureTest.readOnly(state)) {
                 watch = LiveTest.run(PID, "watch", "--every", "1s", "--for", "1s", "--recording", name, "--state",
                         state.toString(), "--out", out.toString());
-            } finally {
-                Files.setPosixFilePermissions(state, was);
             }
             final String summary = Files.readString(out.resolve("summary.txt"), StandardCharsets.UTF_8);
             assertTrue(summary.contains("window 1 has no dump (the cursor could not be saved to "), summary);
