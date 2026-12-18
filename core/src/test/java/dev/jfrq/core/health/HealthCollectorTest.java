@@ -136,13 +136,15 @@ class HealthCollectorTest {
                 "jdk.JavaErrorThrow", "jdk.EvacuationFailed")) {
             r.enable(type);
         }
-        for (final String type : List.of("jdk.GCConfiguration", "jdk.GCHeapConfiguration", "jdk.CPULoad",
-                "jdk.ResidentSetSize")) {
+        for (final String type : List.of("jdk.CPULoad", "jdk.ResidentSetSize")) {
             r.enable(type).withPeriod(Duration.ofMillis(50));
         }
         // Read when the chunk begins and when it ends, so the two readings bracket the body
         // whatever the platform's timer does: on Windows the first 50 ms reading can come only
-        // after the body has thrown everything, and the threads started need two readings.
+        // after the body has thrown everything, and the threads started need two readings. The
+        // collector's configuration is read the same way: a run on Windows held no 50 ms reading of it.
+        r.enable("jdk.GCConfiguration").with("period", "everyChunk");
+        r.enable("jdk.GCHeapConfiguration").with("period", "everyChunk");
         r.enable("jdk.ExceptionStatistics").with("period", "everyChunk");
         r.enable("jdk.JavaThreadStatistics").with("period", "everyChunk");
         r.enable("jdk.JavaExceptionThrow").withStackTrace().with("throttle", "off");
