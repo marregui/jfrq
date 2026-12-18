@@ -133,7 +133,7 @@ class FiltersTest {
                             if (!stopped.await(90, TimeUnit.SECONDS)) {
                                 stuck.add("the recording never stopped");
                             }
-                        } catch (final InterruptedException e) {
+                        } catch (final InterruptedException _) {
                             Thread.currentThread().interrupt();
                         }
                     }, SINGLE),
@@ -178,7 +178,7 @@ class FiltersTest {
             }
         } catch (final IOException e) {
             stuck.add("cannot start java -version: " + e);
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
     }
@@ -192,7 +192,7 @@ class FiltersTest {
                     gate.wait(millis);
                 }
             }
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
             stuck.add("the waiter was interrupted");
         }

@@ -639,7 +639,7 @@ class RecordingTest {
                 final Thread t = new Thread(() -> {
                     try {
                         release.await();
-                    } catch (final InterruptedException e) {
+                    } catch (final InterruptedException _) {
                         Thread.currentThread().interrupt();
                     }
                 }, "parked-" + i);

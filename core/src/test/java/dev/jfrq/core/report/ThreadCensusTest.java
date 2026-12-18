@@ -293,7 +293,7 @@ class ThreadCensusTest {
     private static void await(final CountDownLatch latch) {
         try {
             latch.await();
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
     }
