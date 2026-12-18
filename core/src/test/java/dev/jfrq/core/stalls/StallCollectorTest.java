@@ -492,7 +492,7 @@ class StallCollectorTest {
                     slept.incrementAndGet();
                     try {
                         Thread.sleep(WOKEN_BEFORE_NANOS / 1_000_000L);
-                    } catch (final InterruptedException e) {
+                    } catch (final InterruptedException _) {
                         // woken, as the test means it to be
                     }
                 }

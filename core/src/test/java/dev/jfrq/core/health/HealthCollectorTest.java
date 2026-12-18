@@ -103,7 +103,7 @@ class HealthCollectorTest {
         for (int i = 0; i < THROWN; i++) {
             try {
                 throw LeafException.of(i);
-            } catch (final LeafException e) {
+            } catch (final LeafException _) {
                 made++;
             }
         }
