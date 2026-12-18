@@ -3,7 +3,12 @@
 
 package dev.jfrq.core.report;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.LongFunction;
+
 import dev.jfrq.core.model.Interval;
+import dev.jfrq.core.util.Durations;
 import dev.jfrq.core.util.TestOnly;
 
 /**
@@ -203,5 +208,26 @@ public final class Series {
         public Series build() {
             return new Series(startNanos, endNanos, bucketNanos, values.clone());
         }
+    }
+
+    /**
+     * A timeline table's rows, one per bucket of the cut the {@code series} share: the bucket's start against
+     * {@code originNanos}, marked when the window's end cuts the last one short, then each series' value through
+     * {@code cell}.
+     */
+    public static List<Object[]> rows(final List<Series> series, final long originNanos,
+            final LongFunction<Object> cell) {
+        final Series cut = series.getFirst();
+        final List<Object[]> rows = new ArrayList<>(cut.size());
+        for (int b = 0; b < cut.size(); b++) {
+            final Object[] cells = new Object[series.size() + 1];
+            final String from = Durations.at(cut.bucketStartNanos(b), originNanos);
+            cells[0] = b == cut.size() - 1 && cut.isLastPartial() ? from + " (partial)" : from;
+            for (int s = 0; s < series.size(); s++) {
+                cells[s + 1] = cell.apply(series.get(s).value(b));
+            }
+            rows.add(cells);
+        }
+        return rows;
     }
 }

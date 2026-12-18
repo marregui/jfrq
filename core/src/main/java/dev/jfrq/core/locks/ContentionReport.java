@@ -710,6 +710,33 @@ public final class ContentionReport {
     }
 
     /**
+     * The columns of the locks timeline: the first {@code shown} ranked locks, or sites under {@code --by-site}.
+     *
+     * @param names  one heading per column
+     * @param series the contended wait of each, per bucket
+     */
+    public record Lanes(List<String> names, List<Series> series) {
+    }
+
+    public Lanes lanes(final int shown, final boolean bySite) {
+        final List<String> names = new ArrayList<>();
+        final List<Series> series = new ArrayList<>();
+        if (bySite) {
+            int n = 1;
+            for (final SiteStats s : lockSites(shown)) {
+                names.add("Site " + n++);
+                series.add(timeline(s.locks()));
+            }
+        } else {
+            for (final LockStats l : locks(shown)) {
+                names.add(l.lock().pretty());
+                series.add(timeline(List.of(l.lock())));
+            }
+        }
+        return new Lanes(names, series);
+    }
+
+    /**
      * The contended wait on {@code locks} per {@code --bucket} over the window: their reported
      * waits, each split across the buckets it overlaps and any part outside the window in the
      * bucket at that end ({@link Series.Builder#counted}), so it adds up to the row's total in
