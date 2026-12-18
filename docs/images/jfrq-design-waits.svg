@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="369" viewBox="0 0 860 369"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">Where did threads wait or park?</title>
+  <desc id="description">JavaMonitorWait, ThreadPark, Waiting thread and stack. Clip and filter durations, Group by waited-on class, Attribute by recorded stack. Durations and wait counts, Waiting threads and sites, Wait time over buckets. Threads can wait at the same time. Their summed durations can exceed the window length.</desc>
+  <defs>
+    <radialGradient id="ground" cx=".28" cy="0" r="1">
+      <stop stop-color="#1B1B1B"/>
+      <stop offset="1" stop-color="#121212"/>
+    </radialGradient>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/>
+    </marker>
+  </defs>
+  <rect width="860" height="369" rx="10" fill="url(#ground)"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · DESIGN · WAITS</text>
+  <text x="36" y="77" fill="#E8E8E8" font-size="32" font-weight="300">Where did threads wait or park?</text>
+  <path d="M36 97H824 M36 329H824" stroke="#424850"/>
+  <g>
+    <rect x="36" y="119" width="250" height="173" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+    <text x="50" y="147" fill="#AEB6C1" font-size="18">JFR evidence</text>
+      <text x="50" y="179" font-family="Menlo, Consolas, monospace" fill="#E8E8E8" font-size="14">JavaMonitorWait</text>
+      <text x="50" y="203" font-family="Menlo, Consolas, monospace" fill="#E8E8E8" font-size="14">ThreadPark</text>
+      <text x="50" y="227" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Waiting thread and stack</text>
+  </g>
+  <g>
+    <rect x="321" y="119" width="232" height="173" rx="5" fill="#302919" stroke="#E7C55A"/>
+    <text x="335" y="147" fill="#E7C55A" font-size="18">Analysis</text>
+      <text x="335" y="179" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Clip and filter durations</text>
+      <text x="335" y="203" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Group by waited-on class</text>
+      <text x="335" y="227" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Attribute by recorded stack</text>
+  </g>
+  <g>
+    <rect x="588" y="119" width="236" height="173" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+    <text x="602" y="147" fill="#AEB6C1" font-size="18">Answer</text>
+      <text x="602" y="179" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Durations and wait counts</text>
+      <text x="602" y="203" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Waiting threads and sites</text>
+      <text x="602" y="227" font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#E8E8E8" font-size="15">Wait time over buckets</text>
+  </g>
+  <g fill="none" stroke="#9AA0A6" marker-end="url(#arrow)">
+    <path d="M291 194H316"/>
+    <path d="M558 194H583"/>
+  </g>
+  <text x="36" y="316" fill="#9AA0A6" font-size="15">Threads can wait at the same time. Their summed durations can exceed the window length.</text>
+  <text x="36" y="353" fill="#AEB6C1" font-size="14">jfrq · docs/design/waits</text>
+</svg>

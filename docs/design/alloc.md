@@ -1,5 +1,11 @@
 # Design: `alloc`
 
+![Allocation samples contribute weighted bytes by class, thread or site. JVM counters provide a separately measured total.](../images/jfrq-design-alloc.svg)
+
+## In one paragraph
+
+`alloc` uses each allocation sample’s weight to estimate bytes by class, thread and site. It shows the JVM’s allocation counters separately when available and uses the same grouping to compare two recordings.
+
 Part of the [design](README.md). How `alloc` estimates allocation from samples, checks the estimate against the JVM's own counters, groups sites and compares two recordings.
 
 **Events.** `jdk.ObjectAllocationSample` (JDK 16+): a throttled sample whose `weight`
@@ -194,3 +200,9 @@ virtual-thread one, is said once with both counts.
 it ranks threads and classes and gets shares within a few percent; it cannot show that a
 site allocating 0.1 % of the total grew by half. Class names are
 JVM names in the file (`[B`) and are printed in source form (`byte[]`).
+
+## Where next
+
+- [Run `alloc`](../commands/alloc.md)
+- [Find the code behind a CPU sample](hot.md)
+- [Design index](README.md)

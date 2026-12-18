@@ -12,6 +12,14 @@ Use `io` when you suspect a slow file, a peer that took a long time to reply, or
 
 ## 2. Run it and read the answer
 
+Use `info` to choose a thread. Here `request-reader` reads a socket and the event-loop family reads files.
+
+```sh
+jfrq io my.jfr --thread request-reader --min 10ms --top 4
+jfrq io my.jfr --thread 'event-loop-*-*' --top 4
+jfrq io my.jfr --thread request-reader --bucket 100ms --top 4
+```
+
 <!-- Final-build capture: io (loopback socket read), io-files (file target) and io-buckets (elapsed time by bucket). -->
 
 Check the recording thresholds before reading the totals. Within each kind of I/O, targets are ranked by summed elapsed time. The longest operation exposes a single slow call. The operation count and total time expose repeated calls to the same target. Use the thread and site tables to find the code behind that load. A socket target uses the recorded host and port, or the address and port when the host is missing.

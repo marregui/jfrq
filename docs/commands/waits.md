@@ -12,6 +12,12 @@ Start from the waiting thread when you want to locate a notification wait or par
 
 ## 2. Run it and read the answer
 
+Use `info` to find a thread or family with waits. Replace the quoted selector with yours.
+
+```sh
+jfrq waits my.jfr --thread 'event-loop-*-*' --min 10ms --bucket 1s --top 4
+```
+
 <!-- Final-build capture: waits and waits-buckets. -->
 
 Start with total wait time by class. Follow a class down to its call sites and the methods below them, using the same rule as [hot](hot.md). The text and HTML tables list three methods below each site and sum the rest. Use a thread selector to focus on one workload, or a class selector to follow one kind of blocker.

@@ -12,6 +12,12 @@ Use this when a thread missed a latency target. An idle point is where that thre
 
 ## 2. Run it and read the answer
 
+Use `info` to find the thread or family to watch. Replace the quoted selector with yours.
+
+```sh
+jfrq stalls my.jfr --thread 'event-loop-*-*' --lines --bucket 1s --top 4
+```
+
 <!-- Final-build capture: stalls and stalls-buckets. -->
 
 Find the thread selector with [info](info.md). Read each stall's time, duration and verdict. `[samples]` marks a run of observations. `[silence]` marks a gap in observations explained by other events. A blocking event gives a measured interval. When the holder is unknown, `Seen running meanwhile` lists up to three other threads observed running during the stall. That list gives leads about overlapping activity.

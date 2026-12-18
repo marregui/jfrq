@@ -12,6 +12,12 @@ Use this when subprocess launches recur and you need to find the Java code respo
 
 ## 2. Run it and read the answer
 
+Use a recording of a JVM that launched a child process. The report shows its command and where it started.
+
+```sh
+jfrq procs my.jfr --lines --sites 2 --top 4
+```
+
 <!-- Final-build capture: procs. -->
 
 Start with the command counts and rate, then look for the thread family and site that launched the process. Text and HTML list three families per command and three commands per family. Text shortens the earliest example command line when it exceeds 100 characters. HTML and JSON retain the full example.

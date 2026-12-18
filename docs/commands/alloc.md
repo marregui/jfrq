@@ -12,6 +12,13 @@ Use this to find allocation pressure even when the heap stays steady between col
 
 ## 2. Run it and read the answer
 
+Replace the thread glob and array class with the ones you want to inspect. For a comparison, put the earlier recording in `baseline.jfr`.
+
+```sh
+jfrq alloc my.jfr --thread 'event-loop-*-*' --class 'byte[]' --lines --sites 2 --top 4
+jfrq alloc my.jfr --baseline baseline.jfr --top 4
+```
+
 <!-- Final-build capture: alloc and alloc-baseline. -->
 
 Check the allocation source before interpreting the estimate. Then read the thread, class and site rankings. The site table combines paths that allocate at the same method and shows the number of samples and stacks behind each row. A comparison reports the two rates over their respective spans. A large change based on a handful of samples is a lead to check, even when the percentage is large.

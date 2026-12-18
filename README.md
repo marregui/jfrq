@@ -10,7 +10,7 @@ To run jfrq, install the Java Development Kit (JDK) version 25 or later. It supp
 
 [Quick start](#quick-start) · [Choose a command](docs/README.md#1-choose-a-question)
 
-![Nine recording questions with the jfrq command and JFR evidence that answer each one.](docs/images/questions.svg)
+![Ten recording questions with the jfrq command and JFR evidence that answer each one.](docs/images/questions.svg)
 
 ## When it fits
 
