@@ -204,8 +204,17 @@ public final class Options {
             use(LINES, LINES.meaning() + " This applies to throwable sites, humongous allocation sites and creation "
                     + "paths.")));
 
+    static final Command TIMELINE = new Command("timeline", "Show when activity occurred: CPU samples, GC pause, "
+            + "allocation and lock wait per interval, one row each, with their totals. A row's offset can be pasted "
+            + "into --from. Allocation is the window's alloc estimate split by time, so its column adds up to alloc "
+            + "on the window, not each row to alloc on that interval alone. Every interval is listed, so --top does "
+            + "not apply.", List.of(
+            use(BUCKET, BUCKET.meaning() + " Show one row per interval."),
+            use(THREAD, "Keep the CPU samples, allocation and lock waits of threads matching GLOB. A GC pause stops "
+                    + "every thread, so the GC column stays JVM-wide and says so.")));
+
     /** In the order {@code --help} lists them. */
-    static final List<Command> COMMANDS = List.of(INFO, HOT, PROCS, WAITS, IO, ALLOC, LOCKS, STALLS, HEALTH);
+    static final List<Command> COMMANDS = List.of(INFO, HOT, PROCS, WAITS, IO, ALLOC, LOCKS, STALLS, HEALTH, TIMELINE);
 
     /** The help's line length, indent included: an 80-column terminal shows each line whole. */
     private static final int WIDTH = 80;
@@ -329,7 +338,7 @@ public final class Options {
             wrap(sb, "  ", TIMER_MARGIN, 3);
         }
         sb.append("\ncommon options:\n");
-        for (final Use u : COMMON) {
+        for (final Use u : c.common()) {
             option(sb, u);
         }
         sb.append('\n').append(FOOTER);
@@ -428,8 +437,18 @@ public final class Options {
 
         List<Use> all() {
             final List<Use> all = new ArrayList<>(options);
-            all.addAll(COMMON);
+            all.addAll(common());
             return all;
+        }
+
+        /** The common options it takes: every one, but {@code --top} on {@code timeline}, which lists every bucket. */
+        List<Use> common() {
+            if (this != TIMELINE) {
+                return COMMON;
+            }
+            final List<Use> common = new ArrayList<>(COMMON);
+            common.removeIf(u -> u.option() == TOP);
+            return common;
         }
 
         Set<String> valued() {

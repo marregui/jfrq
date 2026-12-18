@@ -37,6 +37,7 @@ import dev.jfrq.core.stalls.Perch;
 import dev.jfrq.core.stalls.Stall;
 import dev.jfrq.core.stalls.StallReport;
 import dev.jfrq.core.stalls.Timeline.Pause;
+import dev.jfrq.core.timeline.TimelineReport;
 import dev.jfrq.core.util.Bytes;
 import dev.jfrq.core.util.ClassNames;
 import dev.jfrq.core.util.Count;
@@ -53,6 +54,8 @@ public final class Html {
     private static final int TIMELINE_WIDTH = 1000;
     private static final int ROW_HEIGHT = 22;
     private static final int LABEL_WIDTH = 220;
+    /** Height of a timeline bar chart's plot; the tallest bucket fills it. */
+    private static final int BAR_HEIGHT = 60;
     /**
      * Boxes drawn per timeline row. A recording with a 1 ms threshold can hold hundreds of
      * thousands of waits; the longest ones are the ones a reader can see anyway, and the
@@ -477,6 +480,85 @@ public final class Html {
         }
         timelineTable(p, r.info(), "samples", names, series, n -> n);
         return p.finish();
+    }
+
+    /**
+     * {@code jfrq timeline}: the text's table, then one bar chart per quantity on the same axis. A
+     * bucket whose quantity was not recorded has no bar and says {@code off} in the table.
+     */
+    public static String timeline(final TimelineReport r) {
+        final RecordingInfo info = r.info();
+        final Page p = new Page("jfrq timeline", info);
+        p.kv("Sampling", RecordingSummary.settings(info, "jdk.ExecutionSample"));
+        p.kv("Allocation", RecordingSummary.settings(info, "jdk.ObjectAllocationSample",
+                "jdk.ObjectAllocationInNewTLAB"));
+        p.kv("Locks", RecordingSummary.settings(info, "jdk.JavaMonitorEnter", "jdk.ThreadPark"));
+        p.kv("GC pause", "JVM-wide: a collection stops every thread, so --thread does not select it");
+        p.h2("Timeline (per " + Durations.format(r.bucketNanos()) + " from the window's start, UTC)");
+        p.tableStart("From", "CPU samples", "GC pause", "Allocation", "Lock wait");
+        for (int b = 0; b < r.buckets().size(); b++) {
+            final TimelineReport.Bucket bucket = r.buckets().get(b);
+            final String from = Durations.at(bucket.startNanos(), info.originNanos());
+            p.row(RecordingSummary.timelineCells(b == r.buckets().size() - 1 && r.lastPartial()
+                    ? from + " (partial)" : from, bucket.row()));
+        }
+        p.row(RecordingSummary.timelineCells("Total", r.totals()));
+        p.tableEnd();
+        p.para(RecordingSummary.TIMELINE_LEGEND + ".");
+        for (final String note : r.notes()) {
+            p.para(note + ".");
+        }
+        bars(p, r, "CPU samples", TimelineReport.Row::cpuSamples, Long::toString, 0);
+        bars(p, r, "GC pause", TimelineReport.Row::gcPauseNanos, Durations::format, 1);
+        bars(p, r, "Allocation", TimelineReport.Row::allocationBytes, Bytes::format, 2);
+        bars(p, r, "Lock wait", TimelineReport.Row::lockWaitNanos, Durations::format, 3);
+        return p.finish();
+    }
+
+    /** One quantity's bars, each as wide as its bucket and as tall as its share of the largest. */
+    private static void bars(final Page p, final TimelineReport r, final String quantity,
+                             final Function<TimelineReport.Row, TimelineReport.Cell> pick,
+                             final LongFunction<String> format, final int colour) {
+        p.h2(quantity);
+        final List<TimelineReport.Bucket> buckets = r.buckets();
+        if (buckets.isEmpty()) {
+            return;
+        }
+        final long from = buckets.getFirst().startNanos();
+        final long to = buckets.getLast().startNanos() + buckets.getLast().durationNanos();
+        final double scale = to <= from ? 0 : (double) TIMELINE_WIDTH / (to - from);
+        long max = 0;
+        for (final TimelineReport.Bucket b : buckets) {
+            max = Math.max(max, pick.apply(b.row()).value());
+        }
+        final StringBuilder svg = new StringBuilder();
+        svg.append("<svg class=\"timeline\" viewBox=\"0 0 ").append(LABEL_WIDTH + TIMELINE_WIDTH + 10).append(' ')
+                .append(BAR_HEIGHT + 20).append("\" xmlns=\"http://www.w3.org/2000/svg\">\n");
+        svg.append("<text x=\"0\" y=\"15\" class=\"lbl\">").append(escape(quantity)).append("</text>\n");
+        svg.append("<rect x=\"").append(LABEL_WIDTH).append("\" y=\"0\" width=\"").append(TIMELINE_WIDTH)
+                .append("\" height=\"").append(BAR_HEIGHT).append("\" class=\"track\"/>\n");
+        for (final TimelineReport.Bucket b : buckets) {
+            final TimelineReport.Cell cell = pick.apply(b.row());
+            if (cell.isOff() || max == 0) {
+                continue;
+            }
+            final double height = (double) BAR_HEIGHT * cell.value() / max;
+            svg.append("<rect x=\"").append(fmt(LABEL_WIDTH + (b.startNanos() - from) * scale))
+                    .append("\" y=\"").append(fmt(BAR_HEIGHT - height)).append("\" width=\"")
+                    .append(fmt(Math.max(1.5, b.durationNanos() * scale))).append("\" height=\"").append(fmt(height))
+                    .append("\" fill=\"").append(PALETTE[colour]).append(cell.isPartial() ? "\" opacity=\"0.5" : "")
+                    .append("\"><title>").append(escape(Durations.at(b.startNanos(), r.info().originNanos())))
+                    .append(": ").append(escape(RecordingSummary.timelineCell(cell, format)))
+                    .append("</title></rect>\n");
+        }
+        for (int t = 0; t <= 10; t++) {
+            final double x = LABEL_WIDTH + t * (TIMELINE_WIDTH / 10.0);
+            final long nanos = from - r.info().originNanos() + (long) ((to - from) * (t / 10.0));
+            svg.append("<text x=\"").append(fmt(x)).append("\" y=\"").append(BAR_HEIGHT + 12)
+                    .append("\" class=\"axis\">").append(Durations.offset(nanos)).append("</text>\n");
+        }
+        svg.append("</svg>\n");
+        p.raw(svg.toString());
     }
 
     /**

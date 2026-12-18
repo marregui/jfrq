@@ -33,6 +33,7 @@ import dev.jfrq.core.stalls.Perch;
 import dev.jfrq.core.stalls.Stall;
 import dev.jfrq.core.stalls.StallReport;
 import dev.jfrq.core.stalls.Timeline.Pause;
+import dev.jfrq.core.timeline.TimelineReport;
 import dev.jfrq.core.util.Bytes;
 import dev.jfrq.core.util.ClassNames;
 import dev.jfrq.core.util.Count;
@@ -942,6 +943,49 @@ final class Text {
         }
         sb.append(table.render("  "));
         return sb.toString();
+    }
+
+    /**
+     * {@code timeline}: one row per bucket, its start as an offset that pastes into {@code --from},
+     * then the four quantities, and their totals. A quantity whose events were not recorded over a
+     * bucket says {@code off}, not 0; one recorded over part of it is marked {@code ~}.
+     */
+    static String timeline(final TimelineReport r) {
+        final RecordingInfo info = r.info();
+        final StringBuilder sb = new StringBuilder(header(info));
+        sb.append(settingsLine(info, "Sampling", "jdk.ExecutionSample"));
+        sb.append(settingsLine(info, "Allocation", "jdk.ObjectAllocationSample", "jdk.ObjectAllocationInNewTLAB"));
+        sb.append(settingsLine(info, "Locks", "jdk.JavaMonitorEnter", "jdk.ThreadPark"));
+        sb.append(String.format(Locale.ROOT, "%-10s %s\n", "GC pause",
+                "JVM-wide: a collection stops every thread, so --thread does not select it"));
+        sb.append(String.format(Locale.ROOT, "\nTIMELINE (per %s from the window's start, UTC)\n",
+                Durations.format(r.bucketNanos())));
+        final TextTable table = new TextTable("From", "CPU samples", "GC pause", "Allocation", "Lock wait")
+                .numeric(1, 2, 3, 4);
+        boolean marked = false;
+        for (int b = 0; b < r.buckets().size(); b++) {
+            final TimelineReport.Bucket bucket = r.buckets().get(b);
+            final String from = Durations.at(bucket.startNanos(), info.originNanos());
+            table.row(RecordingSummary.timelineCells(b == r.buckets().size() - 1 && r.lastPartial()
+                    ? from + " (partial)" : from, bucket.row()));
+            marked |= isMarked(bucket.row());
+        }
+        table.row(RecordingSummary.timelineCells("Total", r.totals()));
+        sb.append(table.render("  "));
+        if (marked || isMarked(r.totals())) {
+            sb.append("  ").append(RecordingSummary.TIMELINE_LEGEND).append('\n');
+        }
+        for (final String note : r.notes()) {
+            sb.append("  ").append(note).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static boolean isMarked(final TimelineReport.Row row) {
+        return row.cpuSamples().coverage() != TimelineReport.Coverage.FULL
+                || row.gcPauseNanos().coverage() != TimelineReport.Coverage.FULL
+                || row.allocationBytes().coverage() != TimelineReport.Coverage.FULL
+                || row.lockWaitNanos().coverage() != TimelineReport.Coverage.FULL;
     }
 
     /** The cell of a timeline of nanoseconds. */

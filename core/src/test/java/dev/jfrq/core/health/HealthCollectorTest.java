@@ -49,6 +49,7 @@ import dev.jfrq.core.report.JsonParser;
 import dev.jfrq.core.util.Durations;
 import dev.jfrq.core.util.Glob;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -1079,7 +1080,8 @@ class HealthCollectorTest {
                 .orElseThrow(() -> new AssertionError(kind + " not in " + report.findings()));
     }
 
-    /// A collection's pauses come as one figure: a whole file counts its sum; a window counts the
+    /// A collection's pauses come as one figure: a whole file is placed over its span, by the same
+    /// rule as a window; a window counts the
     /// part of the collection's own `jdk.GCPhasePause`s inside it, none inside being zero, so a
     /// 1 ms window inside an 8.78 ms pause is not 878 % paused and one between a concurrent
     /// cycle's pauses is not paused at all; a collection made while the phases were not recorded
@@ -1269,6 +1271,51 @@ class HealthCollectorTest {
         // window, their sum does not; pauses never overlap, so the window holds at most its own length.
         assertEquals(1_467_376L, HealthCollector.pausedIn(pauses, new LongList(1),
                 new Interval(29_000_000L, 30_467_376L), never, false));
+        // The cycle first in the file: it takes [20, 30.135042) ms, and the full collection only
+        // the 332,333 ns of its span the cycle leaves free.
+        final LongList cycleFirst = longs(startNanos, endNanos, 10_135_042L, 10_135_042L, 11,
+                29_000_000L, 30_467_375L, 1_467_375L, 1_467_375L, 10);
+        assertEquals(10_467_375L, HealthCollector.pausedIn(cycleFirst, new LongList(1),
+                new Interval(startNanos, endNanos + 1), never, false));
+    }
+
+    /// A file joined from two JVMs that ran at the same time: their phase pauses overlap, and each
+    /// counts whole, since each JVM was paused for its own; an estimate takes only the time neither
+    /// pause holds. A bucket can then hold more than its length.
+    @Test
+    void twoJvmsPhasePausesAtTheSameTimeAreSummed() {
+        final long ms = 1_000_000L;
+        // JVM a: [0, 10) ms, id 1, paused [2, 6) ms; JVM b: [1, 12) ms, id 2, paused [4, 8) ms;
+        // [0, 10) ms paused 5 ms, no GC id: [0, 2) and [8, 10) ms are free.
+        final LongList pauses = longs(0, 10 * ms, 4 * ms, 4 * ms, 1, ms, 12 * ms, 4 * ms, 4 * ms, 2,
+                0, 10 * ms, 5 * ms, 5 * ms, Nulls.LONG_NULL);
+        final LongList phases = longs(2 * ms, 6 * ms, 1, 4 * ms, 8 * ms, 2);
+        final LongPredicate always = _ -> true;
+        assertEquals(12 * ms, HealthCollector.pausedIn(pauses, phases, new Interval(0, 10 * ms), always, false));
+        assertEquals(12 * ms, HealthCollector.pausedIn(pauses, phases, null, always, false));
+        final boolean[] estimated = new boolean[2];
+        assertArrayEquals(new long[] {6 * ms, 6 * ms}, HealthCollector.pausedPerBucket(pauses, phases,
+                new Interval(0, 10 * ms), always, new long[] {5 * ms, 10 * ms}, estimated));
+        assertArrayEquals(new boolean[] {true, true}, estimated);
+    }
+
+    /// A collection without phases takes its figure only from the time no other pause holds: inside
+    /// a window, and over all time, a phase pause comes first and the estimate gets what is left of
+    /// its span. A collection whose span is paused throughout adds nothing.
+    @Test
+    void anEstimateCountsOnlyTheTimeOtherPausesLeaveFree() {
+        final long ms = 1_000_000L;
+        // [2, 6) ms, id 1, paused [3, 5) ms by its phase; [0, 10) ms paused 9 ms, no GC id: 8 ms is free.
+        final LongList pauses = longs(2 * ms, 6 * ms, 2 * ms, 2 * ms, 1,
+                0, 10 * ms, 9 * ms, 9 * ms, Nulls.LONG_NULL);
+        final LongList phases = longs(3 * ms, 5 * ms, 1);
+        final LongPredicate always = _ -> true;
+        assertEquals(10 * ms, HealthCollector.pausedIn(pauses, phases, new Interval(0, 10 * ms), always, false));
+        assertEquals(10 * ms, HealthCollector.pausedIn(pauses, phases, null, always, false));
+        assertEquals(4 * ms, HealthCollector.pausedIn(pauses, phases, new Interval(2 * ms, 6 * ms), always, false));
+        // A third collection, [4, 5) ms with no GC id, finds its span already paused.
+        final LongList third = longs(2 * ms, 6 * ms, 2 * ms, 2 * ms, 1, 4 * ms, 5 * ms, ms, ms, Nulls.LONG_NULL);
+        assertEquals(2 * ms, HealthCollector.pausedIn(third, phases, null, always, false));
     }
 
     /// The same layout with each collection's phase pauses recorded: the cycle's window counts its

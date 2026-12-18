@@ -97,6 +97,8 @@ public final class HealthCollector implements JfrReader.Sink {
     private static final String SYSTEM_GC = "System.gc()";
     private static final String OUT_OF_MEMORY = "java.lang.OutOfMemoryError";
     private static final String ERROR = "java.lang.Error";
+    /** The window of {@link #pausedIn} with no bound. */
+    private static final Interval ALL_TIME = new Interval(Long.MIN_VALUE, Long.MAX_VALUE);
 
     private final ObjLongHashMap<String> collections = new ObjLongHashMap<>(8);
     private final ObjLongHashMap<String> causes = new ObjLongHashMap<>(8);
@@ -215,11 +217,7 @@ public final class HealthCollector implements JfrReader.Sink {
         switch (kind) {
             case EventKinds.GARBAGE_COLLECTION -> collection(e);
             case EventKinds.OLD_GARBAGE_COLLECTION -> oldCycles++;
-            case EventKinds.GC_PHASE_PAUSE -> {
-                phasePauses.add(Events.startNanos(e));
-                phasePauses.add(Events.endNanos(e));
-                phasePauses.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
-            }
+            case EventKinds.GC_PHASE_PAUSE -> addPhasePause(phasePauses, e, interner);
             case EventKinds.EVACUATION_FAILED -> {
                 evacuationFailures.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
                 when(Finding.Kind.EVACUATION_FAILED, Events.startNanos(e));
@@ -377,11 +375,32 @@ public final class HealthCollector implements JfrReader.Sink {
         if (FULL_COLLECTORS.contains(name)) {
             when(Finding.Kind.FULL_GC, t);
         }
-        pauses.add(t);
+        addCollection(pauses, t, e, interner);
+    }
+
+    /**
+     * Appends one {@code jdk.GarbageCollection}, which started at {@code startNanos}, to
+     * {@code pauses} in the five slots {@link #pausedIn} reads: start, end, sum of pauses, longest
+     * pause, GC id.
+     */
+    public static void addCollection(final LongList pauses, final long startNanos, @Transient final RecordedEvent e,
+            final Interner interner) {
+        pauses.add(startNanos);
         pauses.add(Events.endNanos(e));
         pauses.add(Events.durationNanosOr(e, Fields.SUM_OF_PAUSES, 0, interner));
         pauses.add(Events.durationNanosOr(e, Fields.LONGEST_PAUSE, 0, interner));
         pauses.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
+    }
+
+    /**
+     * Appends one {@code jdk.GCPhasePause} to {@code phases} in the three slots {@link #pausedIn}
+     * reads: start, end, GC id.
+     */
+    public static void addPhasePause(final LongList phases, @Transient final RecordedEvent e,
+            final Interner interner) {
+        phases.add(Events.startNanos(e));
+        phases.add(Events.endNanos(e));
+        phases.add(Events.longOr(e, Fields.GC_ID, Nulls.LONG_NULL, interner));
     }
 
     /** A timed sleep or park that asked for {@code askedNanos}; one that woke far past it is counted. */
@@ -880,15 +899,18 @@ public final class HealthCollector implements JfrReader.Sink {
 
     /**
      * The collections' pauses in the span read, summed, or the longest of them. A whole file
-     * counts each collection's own sum and longest pause. In a {@code --from}/{@code --to}
+     * counts each collection's own longest pause. In a {@code --from}/{@code --to}
      * window, a collection gives its pauses as one figure, not when each was: a 1 ms window
      * inside an 8.78 ms pause said 8.78 ms paused in 1.00 ms. So the window counts the part of
      * each collection's own phase pauses inside it (see {@link #phaseShares}); a collection with
      * none inside counts zero when its phases were recorded (the window fell between its pauses),
-     * and otherwise at most its overlap with the window, which bounds its pauses.
+     * and otherwise at most its overlap with the window, which bounds its pauses. The sum is the
+     * pause time {@link #pausedPerBucket} places over the span read, whole file or window, so a
+     * {@code timeline} of the same span adds up to it.
      */
     private long paused(final RecordingInfo info, final boolean longest) {
-        return pausedIn(pauses, phasePauses, info.isWindowed() ? info.span() : null, phaseTimed(info), longest);
+        return pausedIn(pauses, phasePauses, info.isWindowed() || !longest ? info.span() : null, phaseTimed(info),
+                longest);
     }
 
     /**
@@ -896,7 +918,7 @@ public final class HealthCollector implements JfrReader.Sink {
      * enabled then with no threshold to drop the short ones, both as in force at that time, since
      * settings can change between chunks.
      */
-    static LongPredicate phaseTimed(final RecordingInfo info) {
+    public static LongPredicate phaseTimed(final RecordingInfo info) {
         final String phase = EventKinds.nameOf(EventKinds.GC_PHASE_PAUSE);
         return startNanos -> info.isEnabledAt(phase, startNanos) && info.thresholdNanosAt(phase, startNanos) == 0;
     }
@@ -904,36 +926,35 @@ public final class HealthCollector implements JfrReader.Sink {
     /**
      * {@link #paused} over {@code pauses} (five slots per collection: start, end, sum of pauses,
      * longest pause, GC id) and {@code phases} (three slots per pause: start, end, GC id).
-     * {@code windowOrNull} is {@code null} for a whole file, which counts each collection's own
-     * figures; {@code phaseTimedAt} says whether a collection starting at a time had its phase
-     * pauses recorded, for one with none in the window.
+     * {@code windowOrNull} is {@code null} for no bound: the longest is then each collection's
+     * own, and the sum is placed as {@link #pausedPerBucket} places it, over all time;
+     * {@code phaseTimedAt} says whether a collection starting at a time had its phase pauses
+     * recorded, for one with none in the window.
      */
     static long pausedIn(final LongList pauses, final LongList phases, final Interval windowOrNull,
             final LongPredicate phaseTimedAt, final boolean longest) {
-        long totalNanos = 0;
+        if (!longest) {
+            return place(pauses, phases, windowOrNull == null ? ALL_TIME : windowOrNull, phaseTimedAt, null, null,
+                    null);
+        }
         long longestNanos = 0;
         if (windowOrNull == null) {
             for (int i = 0, n = pauses.size(); i < n; i += 5) {
-                totalNanos += pauses.getQuick(i + 2);
                 longestNanos = Math.max(longestNanos, pauses.getQuick(i + 3));
             }
-            return longest ? longestNanos : totalNanos;
+            return longestNanos;
         }
         final long[] shares = phaseShares(pauses, phases, windowOrNull);
         for (int i = 0, c = 0, n = pauses.size(); i < n; i += 5, c += 4) {
             if (shares[c + 2] >= 0) {
-                totalNanos += shares[c];
                 longestNanos = Math.max(longestNanos, shares[c + 1]);
             } else if (!isPhaseTimed(pauses, i, phaseTimedAt)) {
                 final long overlapNanos = Math.max(0, Math.min(pauses.getQuick(i + 1), windowOrNull.end())
                         - Math.max(pauses.getQuick(i), windowOrNull.start()));
-                totalNanos += Math.min(pauses.getQuick(i + 2), overlapNanos);
                 longestNanos = Math.max(longestNanos, Math.min(pauses.getQuick(i + 3), overlapNanos));
             }
         }
-        // Pauses stop every thread, so two never overlap: estimates of nested collections without phase
-        // pauses can add up to more than the window, which no pause can.
-        return longest ? longestNanos : Math.min(totalNanos, windowOrNull.end() - windowOrNull.start());
+        return longestNanos;
     }
 
     /** Whether the collection at slot {@code i} of {@code pauses} had its phase pauses recorded: it needs a GC id. */
@@ -948,6 +969,12 @@ public final class HealthCollector implements JfrReader.Sink {
      * collection's GC id and starts within it: a file joined from two JVMs numbers both from 0.
      */
     static long[] phaseShares(final LongList pauses, final LongList phases, final Interval window) {
+        return phaseShares(pauses, phases, window, null);
+    }
+
+    /** {@link #phaseShares}, adding each counted phase pause's part inside {@code window} to {@code insideOrNull}. */
+    private static long[] phaseShares(final LongList pauses, final LongList phases, final Interval window,
+            final LongList insideOrNull) {
         final int collections = pauses.size() / 5;
         final long[] shares = new long[collections * 4];
         final LongObjHashMap<LongList> byId = new LongObjHashMap<>(16);
@@ -979,11 +1006,178 @@ public final class HealthCollector implements JfrReader.Sink {
                         shares[c * 4 + 2] = endNanos - startNanos;
                         shares[c * 4 + 3] = startNanos;
                     }
+                    if (insideOrNull != null) {
+                        insideOrNull.add(Math.max(startNanos, window.start()));
+                        insideOrNull.add(Math.min(endNanos, window.end()));
+                    }
                     break;
                 }
             }
         }
         return shares;
+    }
+
+    /**
+     * {@link #pausedIn} over {@code window} cut into consecutive buckets, the first starting at the
+     * window's start and bucket {@code b} ending at {@code bucketEnds[b]}: each bucket gets the
+     * pause time {@link #place} puts inside it, and the buckets an estimate's span covers are set
+     * in {@code estimated}. The buckets add up to the window's figure whatever their width, and no
+     * bucket holds more than its length unless two JVMs joined in one file paused at once.
+     *
+     * @return the pause per bucket
+     */
+    public static long[] pausedPerBucket(final LongList pauses, final LongList phases, final Interval window,
+            final LongPredicate phaseTimedAt, final long[] bucketEnds, final boolean[] estimated) {
+        final long[] paused = new long[bucketEnds.length];
+        place(pauses, phases, window, phaseTimedAt, bucketEnds, paused, estimated);
+        return paused;
+    }
+
+    /**
+     * Puts the collections' pause time on the time line inside {@code window}. Pauses stop every
+     * thread, so no instant of one JVM holds two. A collection's own phase pauses go first, at
+     * their times, each counted whole: in a file joined from two JVMs that ran at the same time,
+     * the two JVMs' pauses can overlap. Then each collection without them, in file order, takes
+     * its figure (its sum of pauses, at most its overlap with the window) from the time no pause
+     * holds yet in its span, earliest first; what finds none is not placed, since its span is
+     * already paused throughout. The earliest free time does not depend on bucket edges, so any
+     * cut of the window adds up to the total. With {@code bucketEndsOrNull}, adds each bucket's
+     * part to {@code pausedOrNull} and sets {@code estimatedOrNull} over every bucket an
+     * estimate's span covers.
+     *
+     * @return the time placed
+     */
+    private static long place(final LongList pauses, final LongList phases, final Interval window,
+            final LongPredicate phaseTimedAt, final long[] bucketEndsOrNull, final long[] pausedOrNull,
+            final boolean[] estimatedOrNull) {
+        final LongList exact = new LongList(16);
+        final long[] shares = phaseShares(pauses, phases, window, exact);
+        // Start, end and figure of each collection without phase pauses, in file order.
+        final LongList estimates = new LongList(16);
+        for (int i = 0, c = 0, n = pauses.size(); i < n; i += 5, c += 4) {
+            if (shares[c + 2] >= 0 || isPhaseTimed(pauses, i, phaseTimedAt)) {
+                continue;
+            }
+            final long startNanos = Math.max(pauses.getQuick(i), window.start());
+            final long endNanos = Math.min(pauses.getQuick(i + 1), window.end());
+            final long figureNanos = Math.min(pauses.getQuick(i + 2), endNanos - startNanos);
+            if (figureNanos > 0) {
+                estimates.add(startNanos);
+                estimates.add(endNanos);
+                estimates.add(figureNanos);
+            }
+        }
+        // Every span's edges cut the time line into segments; a segment is paused from its start,
+        // since every span that holds part of it holds all of it.
+        final long[] edges = new long[exact.size() + estimates.size() / 3 * 2];
+        int k = 0;
+        for (int i = 0, n = exact.size(); i < n; i++) {
+            edges[k++] = exact.getQuick(i);
+        }
+        for (int i = 0, n = estimates.size(); i < n; i += 3) {
+            edges[k++] = estimates.getQuick(i);
+            edges[k++] = estimates.getQuick(i + 1);
+        }
+        Arrays.sort(edges);
+        k = 0;
+        for (int i = 0; i < edges.length; i++) {
+            if (i == 0 || edges[i] != edges[k - 1]) {
+                edges[k++] = edges[i];
+            }
+        }
+        final int segments = Math.max(0, k - 1);
+        final long[] usedNanos = new long[segments];
+        final boolean[] phased = new boolean[segments];
+        // The first segment not yet full at or after each one, the last being a sentinel.
+        final int[] next = new int[segments + 1];
+        for (int g = 0; g <= segments; g++) {
+            next[g] = g;
+        }
+        for (int i = 0, n = exact.size(); i < n; i += 2) {
+            final int to = Arrays.binarySearch(edges, 0, k, exact.getQuick(i + 1));
+            for (int g = notFull(next, Arrays.binarySearch(edges, 0, k, exact.getQuick(i))); g < to;
+                    g = notFull(next, g + 1)) {
+                usedNanos[g] = edges[g + 1] - edges[g];
+                phased[g] = true;
+                next[g] = g + 1;
+            }
+        }
+        for (int i = 0, n = estimates.size(); i < n; i += 3) {
+            final int to = Arrays.binarySearch(edges, 0, k, estimates.getQuick(i + 1));
+            long leftNanos = estimates.getQuick(i + 2);
+            for (int g = notFull(next, Arrays.binarySearch(edges, 0, k, estimates.getQuick(i)));
+                    leftNanos > 0 && g < to; g = notFull(next, g + 1)) {
+                final long lengthNanos = edges[g + 1] - edges[g];
+                final long takenNanos = Math.min(leftNanos, lengthNanos - usedNanos[g]);
+                usedNanos[g] += takenNanos;
+                leftNanos -= takenNanos;
+                if (usedNanos[g] == lengthNanos) {
+                    next[g] = g + 1;
+                }
+            }
+        }
+        // Each phase pause counts whole, even where another overlaps it: only two JVMs' pauses in a
+        // joined file can, and each JVM was paused for its own.
+        long totalNanos = 0;
+        for (int i = 0, n = exact.size(); i < n; i += 2) {
+            totalNanos += exact.getQuick(i + 1) - exact.getQuick(i);
+            if (bucketEndsOrNull != null) {
+                addToBuckets(window, bucketEndsOrNull, exact.getQuick(i), exact.getQuick(i + 1), pausedOrNull);
+            }
+        }
+        for (int g = 0; g < segments; g++) {
+            if (phased[g]) {
+                continue;
+            }
+            totalNanos += usedNanos[g];
+            if (bucketEndsOrNull != null && usedNanos[g] > 0) {
+                addToBuckets(window, bucketEndsOrNull, edges[g], edges[g] + usedNanos[g], pausedOrNull);
+            }
+        }
+        // An estimate's place is a convention, so every bucket its span covers is marked.
+        for (int i = 0, n = estimates.size(); bucketEndsOrNull != null && i < n; i += 3) {
+            for (int j = firstBucketAfter(bucketEndsOrNull, estimates.getQuick(i)); j < bucketEndsOrNull.length;
+                    j++) {
+                estimatedOrNull[j] = true;
+                if (bucketEndsOrNull[j] >= estimates.getQuick(i + 1)) {
+                    break;
+                }
+            }
+        }
+        return totalNanos;
+    }
+
+    /** Adds the part of {@code [startNanos, endNanos)} inside each bucket to {@code paused}. */
+    private static void addToBuckets(final Interval window, final long[] bucketEnds, final long startNanos,
+            final long endNanos, final long[] paused) {
+        for (int j = firstBucketAfter(bucketEnds, startNanos); j < bucketEnds.length; j++) {
+            final long fromNanos = j == 0 ? window.start() : bucketEnds[j - 1];
+            paused[j] += Math.min(endNanos, bucketEnds[j]) - Math.max(startNanos, fromNanos);
+            if (bucketEnds[j] >= endNanos) {
+                break;
+            }
+        }
+    }
+
+    /** The first bucket that ends after {@code nanos}. */
+    private static int firstBucketAfter(final long[] bucketEnds, final long nanos) {
+        final int i = Arrays.binarySearch(bucketEnds, nanos);
+        return i >= 0 ? i + 1 : -i - 1;
+    }
+
+    /** The first segment at or after {@code g} that is not full, shortening the path walked for the next call. */
+    private static int notFull(final int[] next, final int g) {
+        int root = g;
+        while (next[root] != root) {
+            root = next[root];
+        }
+        int j = g;
+        while (j != root) {
+            final int up = next[j];
+            next[j] = root;
+            j = up;
+        }
+        return root;
     }
 
     /**
