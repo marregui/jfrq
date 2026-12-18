@@ -106,6 +106,15 @@ public final class StallCollector implements JfrReader.Sink {
         }
     };
 
+    /**
+     * A sleep or timed park waited out its timeout unless JFR's clock read it shorter by more
+     * than the timeout over this many parts: 1 %. JFR times the wait in its own ticks, which
+     * read 150 ms waits as 149.71 ms (0.19 % short) on a GitHub-hosted Ubuntu runner, while a
+     * wait something woke ends well short. The recording's own clock error is not measured:
+     * a chunk header holds the wall-clock length of its chunk but no tick count at its end,
+     * so 1 % is the fallback the timer-loop rule was given for a clock it cannot measure.
+     */
+    public static final long TIMER_MARGIN_PARTS = 100;
     /** The coarsest wall-clock tick a deadline and an event end can disagree by: Windows' 15.6 ms. */
     private static final long WALL_CLOCK_TICK_NANOS = 16_000_000L;
     /** GC pauses are kept flat until the end (G-1.8): three longs per pause. */
@@ -300,9 +309,9 @@ public final class StallCollector implements JfrReader.Sink {
             case EventKinds.THREAD_SLEEP -> {
                 final Interval interval = Events.interval(e);
                 // In the recording's own unit: nanoseconds on JDK 25, milliseconds on JDK 17.
-                final long time = Events.durationNanosOr(e, Fields.TIME, Nulls.LONG_NULL, interner);
+                final long timeNanos = Events.durationNanosOr(e, Fields.TIME, Nulls.LONG_NULL, interner);
                 t.blocks.add(new Block(interval, BlockKind.SLEEP, "", Events.stack(e, interner),
-                        time != Nulls.LONG_NULL && interval.duration() >= time));
+                        timeNanos != Nulls.LONG_NULL && ranOut(interval.duration(), timeNanos)));
             }
             case EventKinds.SOCKET_READ -> block(t, e, BlockKind.SOCKET_READ, peerNames.from(peer(e)),
                     Events.longOr(e, Fields.BYTES_READ, 0, interner));
@@ -330,9 +339,18 @@ public final class StallCollector implements JfrReader.Sink {
     }
 
     /**
+     * Whether a wait that lasted {@code durationNanos} by JFR's clock ran out the
+     * {@code timeoutNanos} it asked for, within {@link #TIMER_MARGIN_PARTS}.
+     */
+    static boolean ranOut(final long durationNanos, final long timeoutNanos) {
+        return durationNanos >= timeoutNanos - timeoutNanos / TIMER_MARGIN_PARTS;
+    }
+
+    /**
      * Whether a park ran out the time it was given: a relative timeout (nanoseconds) it lasted
-     * at least, or an absolute deadline (epoch milliseconds) it ended at or after. An untimed
-     * park carries neither.
+     * at least, within {@link #ranOut}, or an absolute deadline (epoch milliseconds) it ended
+     * at or after. An untimed park carries neither. A deadline gets the clock-tick tolerance
+     * below and no 1 % margin: its error is the clocks' offset, not a share of the wait.
      *
      * <p>The deadline was read from the wall clock and the event's end is JFR's tick clock
      * placed on the wall clock at the chunk's start; the two can disagree by a clock tick,
@@ -341,9 +359,9 @@ public final class StallCollector implements JfrReader.Sink {
      */
     private boolean parkTimedOut(@Transient final RecordedEvent e, final Interval interval) {
         // Nanoseconds on every JDK, and Long.MIN_VALUE for an untimed park, which a Duration cannot hold.
-        final long timeout = Events.longOr(e, Fields.TIMEOUT, Nulls.LONG_NULL, interner);
-        if (timeout > 0) {
-            return interval.duration() >= timeout;
+        final long timeoutNanos = Events.longOr(e, Fields.TIMEOUT, Nulls.LONG_NULL, interner);
+        if (timeoutNanos > 0) {
+            return ranOut(interval.duration(), timeoutNanos);
         }
         final long until = Events.longOr(e, Fields.UNTIL, Nulls.LONG_NULL, interner);
         return until > 0 && interval.end() >= until * 1_000_000L - WALL_CLOCK_TICK_NANOS;

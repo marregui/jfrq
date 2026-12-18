@@ -29,6 +29,7 @@ import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.procs.ProcessReport;
 import dev.jfrq.core.stalls.Meanwhile;
 import dev.jfrq.core.stalls.Stall;
+import dev.jfrq.core.stalls.StallCollector;
 import dev.jfrq.core.stalls.StallReport;
 import dev.jfrq.core.stalls.Timeline.Pause;
 import dev.jfrq.core.util.Count;
@@ -505,6 +506,8 @@ public final class Json {
         final Writer w = envelope("stalls", version, r.info());
         final RecordingInfo info = r.info();
         w.name("gapNanos").value(r.gapNanos());
+        // How far short of its timeout a sleep or park may read and still be a timer waiting it out.
+        w.name("timerMargin").value(1.0 / StallCollector.TIMER_MARGIN_PARTS);
         outsideSpan(w, r.outside());
         w.name("samplingPeriodNanos").object();
         w.name("java").value(info.periodNanos("jdk.ExecutionSample"));

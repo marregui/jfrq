@@ -21,13 +21,13 @@ Read the recording span before comparing counts. In the thread table, `Seen` cou
 | Option | What it does |
 |---|---|
 | `--thread GLOB` | also say how the matching threads were started: how many, the most in 100 ms and in 1 s, and the code that started them |
-| `--top N` | rows per table (default 15); a table cut short says how many rows it has |
-| `--from TIME` | answer for the recording from TIME on: +D after its start, -D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses the edge counts for its part inside. Either --from or --to makes the read a window cut at both edges, even one as long as the recording |
+| `--top N` | Limit ranked tables to N rows (default 15). A shortened table shows how many rows it had before the limit. |
+| `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. Either --from or --to makes the read a window, even one as long as the recording: a duration event contributes only its time inside it. |
 | `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from, and a window as it says |
 | `--html FILE` | also write a self-contained HTML report (never over a recording read) |
-| `--json` | print the answer as one JSON document instead of text: stable field names, units in the names, UTC instants (docs/JSON.md) |
+| `--json` | Print JSON instead of text. The schema field is 2. Field names carry units and timestamps use UTC (docs/JSON.md). |
 | `--timing` | print how long reading and analysing took, to stderr |
-| `--help` | print this help and exit |
+| `--help` | Show help and exit. Short form: -h. |
 | `--version` | print the version and exit |
 
 ## 4. What the numbers rest on
