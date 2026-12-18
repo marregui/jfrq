@@ -46,7 +46,8 @@ class OptionsTest {
                 if (u.option().writes()) {
                     writing.add(u.option().name());
                     final List<String> q = List.of(c.name(), "--" + u.option().name(), "out.file");
-                    assertEquals(List.of(Path.of("out.file")), Main.writes(q.toArray(String[]::new)), c.name());
+                    assertEquals(Map.of(u.option().name(), Path.of("out.file")), Main.writes(q.toArray(String[]::new)),
+                            c.name());
                 }
             }
         }

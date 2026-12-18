@@ -17,6 +17,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import jdk.management.jfr.FlightRecorderMXBean;
 import jdk.management.jfr.RecordingInfo;
@@ -84,11 +85,12 @@ final class Dumps {
      * anything attaches: a usage error needs no JVM. A cursor not written yet is compared by
      * {@link #claim}, inside the lock.
      */
-    static void refuseStateFile(final Path out, final Path stateDir, final String pid) throws IOException {
+    static void refuseStateFile(final String option, final Path out, final Path stateDir, final String pid)
+            throws IOException {
         refuseLinkedState(stateDir, pid);
         for (final Path p : List.of(Cursor.fileOf(stateDir, pid), Cursor.lockOf(stateDir, pid))) {
             if (Files.exists(p) && Files.exists(out) && Files.isSameFile(out, p)) {
-                throw new Args.UsageException("--out " + out + " is where jfrq-live keeps JVM " + pid
+                throw new Args.UsageException(option + " " + out + " is where jfrq-live keeps JVM " + pid
                         + "'s cursor: name another file");
             }
         }
@@ -104,8 +106,8 @@ final class Dumps {
         if (question.length == 0) {
             return;
         }
-        for (final Path p : Main.writes(question)) {
-            refuseStateFile(p, stateDir, pid);
+        for (final Map.Entry<String, Path> w : Main.writes(question).entrySet()) {
+            refuseStateFile("--" + w.getKey(), w.getValue(), stateDir, pid);
         }
     }
 

@@ -248,12 +248,14 @@ class LiveTest {
                 final Run r = run(PID, command, "--state", state.toString(), "--out", dir.resolve("q.jfr").toString(),
                         "--", "info", "--html", target.toString());
                 assertEquals(2, r.status(), command + ": " + r.err());
-                assertTrue(r.err().contains("--out " + target + " is where jfrq-live keeps JVM " + PID + "'s cursor"),
+                assertTrue(r.err().contains("--html " + target + " is where jfrq-live keeps JVM " + PID + "'s cursor"),
                         r.err());
             }
             final Run watch = run(PID, "watch", "--every", "1s", "--for", "1s", "--state", state.toString(), "--out",
-                    dir.resolve("q-watch").toString(), "--", "info", "--html", target.toString());
+                    dir.resolve("q-watch").toString(), "--ask", "info --html " + target);
             assertEquals(2, watch.status(), watch.err());
+            assertTrue(watch.err().contains("--html " + target + " is where jfrq-live keeps JVM " + PID + "'s cursor"),
+                    watch.err());
         }
         assertEquals("cursor\n", Files.readString(cursor));
         assertEquals(0, Files.size(lock));

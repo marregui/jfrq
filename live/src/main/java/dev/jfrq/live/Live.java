@@ -180,9 +180,9 @@ public final class Live {
             // costs no attach, no dump and no cursor move.
             final Path file = dumps ? dumpFile(args, pid, command) : null;
             if (dumps) {
-                Dumps.refuseStateFile(file, Dumps.stateDir(args), pid);
+                Dumps.refuseStateFile("--out", file, Dumps.stateDir(args), pid);
             } else if (command.equals("histo") && args.option("out").isPresent()) {
-                Dumps.refuseStateFile(Path.of(args.option("out").orElseThrow()), Dumps.stateDir(args), pid);
+                Dumps.refuseStateFile("--out", Path.of(args.option("out").orElseThrow()), Dumps.stateDir(args), pid);
             }
             if (question.length > 0) {
                 Main.check(question, file);
