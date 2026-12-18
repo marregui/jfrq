@@ -67,7 +67,7 @@ with `--timing`, no filter, median of three runs, against `info` on the same fil
 `--app javax.swing.text.html`. `edt_park_sites.py` (the EDT's parks on
 `ReentrantLock$NonfairSync` by the first application frame): `SessionsSidebar$SessionList.paintComponent`
 18.4 s in 1,660, `MovableTabs.paint` 6.84 s in 681, `LockVeil$1.paint` 3.03 s in 313; `jfrq
-waits --thread AWT-EventQueue-0 --class '*ReentrantLock$NonfairSync' --app dev.marregui`
+waits --thread AWT-EventQueue-0 --class '*ReentrantLock$NonfairSync' --app dev.example`
 gives the same rows.
 
 ## Where next
