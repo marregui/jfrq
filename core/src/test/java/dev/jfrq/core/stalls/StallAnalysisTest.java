@@ -429,6 +429,27 @@ class StallAnalysisTest {
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("beyond the recording's span")), r.warnings().toString());
     }
 
+    /// On a whole read a block that crosses the span's end counts whole, as `waits` and `locks` count it: the last
+    /// chunk holds it, so its time past the end is the clocks' disagreement. 55 ms of blocking, 40 ms of it before
+    /// the end, is a stall over the 50 ms gap; a `--from`/`--to` window ending at the same instant still cuts it
+    /// to 40 ms, below the gap.
+    @Test
+    void aWholeReadCountsABlockCrossingTheEndWhole() {
+        final Block monitor = block(1_960, 2_015, BlockKind.MONITOR, "dev.app.Registry@1", HOLDER);
+        final StallReport whole = analyse(window(1_000, 2_000), idle(1_000, 2_000, 10), List.of(monitor), List.of());
+        assertEquals(1, whole.stalls().size(), whole.stalls().toString());
+        assertEquals(new Interval(1_960 * MS, 2_015 * MS), whole.stalls().getFirst().interval());
+        assertTrue(whole.warnings().stream().noneMatch(w -> w.contains("beyond the recording's span")),
+                whole.warnings().toString());
+
+        final RecordingInfo windowed = new RecordingInfo(Path.of("test.jfr"), new Interval(1_000 * MS, 2_000 * MS), 1,
+                Map.of("jdk.ExecutionSample", 1L),
+                Map.of("jdk.ExecutionSample", Map.of("enabled", "true", "period", "10 ms")), Set.of(), List.of(),
+                new Interval(0, 3_000 * MS), Map.of());
+        final StallReport cut = analyse(windowed, idle(1_000, 2_000, 10), List.of(monitor), List.of());
+        assertTrue(cut.stalls().isEmpty(), cut.stalls().toString());
+    }
+
     @Test
     void aBusyRunDoesNotReachPastTheEndOfTheRecording() {
         // The last sample is 2 ms before the end, so the run's one-period tail would overrun it.
@@ -1326,15 +1347,30 @@ class StallAnalysisTest {
             final ThreadTimeline tl = rnd.nextBoolean() ? new ThreadTimeline(LOOP, samples, blocks)
                     : new ThreadTimeline(LOOP, samples, blocks, lifeStart * MS, spanMs * MS);
             final long gapMs = 5 + rnd.nextInt(100);
-            final RecordingInfo info = info(spanMs, Map.of("jdk.ExecutionSample",
-                    Map.of("enabled", "true", "period", (5 + rnd.nextInt(20)) + " ms")), "jdk.ExecutionSample");
+            final Map<String, Map<String, String>> settings = Map.of("jdk.ExecutionSample",
+                    Map.of("enabled", "true", "period", (5 + rnd.nextInt(20)) + " ms"));
+            // A window cuts a block at both its edges. A whole read cuts one only where it crosses the start, so a
+            // stall can run past the end, or lie wholly before the start, as far as the block that explains it.
+            final boolean windowed = rnd.nextBoolean();
+            final RecordingInfo whole = info(spanMs, settings, "jdk.ExecutionSample");
+            final RecordingInfo info = windowed ? new RecordingInfo(Path.of("test.jfr"), whole.span(), 1,
+                    whole.eventCounts(), settings, Set.of(), List.of(),
+                    new Interval(-1_000 * MS, (spanMs + 1_000) * MS), Map.of()) : whole;
+            long startNanos = info.span().start();
+            long endNanos = info.span().end();
+            for (final Block b : windowed ? List.<Block>of() : blocks) {
+                if (b.interval().end() <= info.span().start()) {
+                    startNanos = Math.min(startNanos, b.interval().start());
+                }
+                endNanos = Math.max(endNanos, b.interval().end());
+            }
             final StallReport r = new StallAnalysis(gapMs * MS).analyse(info, List.of(tl), pauses);
             final List<Stall> stalls = r.stallsOf(LOOP);
             long total = 0;
             for (int i = 0; i < stalls.size(); i++) {
                 final Stall s = stalls.get(i);
                 assertTrue(s.duration() >= gapMs * MS, replay + ", round " + round + ": below the gap " + s);
-                assertTrue(info.span().start() <= s.start() && s.interval().end() <= info.span().end(),
+                assertTrue(startNanos <= s.start() && s.interval().end() <= endNanos,
                         replay + ", round " + round + ": outside the span " + s);
                 if (i > 0) {
                     assertTrue(stalls.get(i - 1).interval().end() <= s.start(),
@@ -1344,7 +1380,7 @@ class StallAnalysisTest {
             }
             final long stalled = r.threads().isEmpty() ? 0 : r.threads().getFirst().stalledNanos();
             assertEquals(total, stalled, replay + ", round " + round);
-            assertTrue(stalled <= info.span().duration(), replay + ", round " + round);
+            assertTrue(stalled <= endNanos - startNanos, replay + ", round " + round);
         }
     }
 

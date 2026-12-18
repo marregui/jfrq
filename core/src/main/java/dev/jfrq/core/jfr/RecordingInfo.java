@@ -36,7 +36,7 @@ import dev.jfrq.core.util.TestOnly;
  * @param span        what the analyses cover: the data span (first chunk start to last chunk
  *                    end, from the chunk headers alone, see {@link Chunks}, so the same for
  *                    every command), or the part of it {@code --from}/{@code --to} chose;
- *                    every analysis clips events to it and takes rates over it
+ *                    every analysis clips events to it ({@link #clip}) and takes rates over it
  * @param chunks      how many chunks the file holds
  * @param eventCounts events per type name, only for types present among those the pass
  *                    read (all of them for {@code info}, the subscribed ones otherwise); iterates
@@ -120,9 +120,41 @@ public record RecordingInfo(
         return !span.equals(fileSpan);
     }
 
+    /**
+     * The part of {@code event} an analysis counts. A window ({@code --from}/{@code --to}) cuts it
+     * to {@link #span}, at both edges. A whole read cuts it only where it crosses the span's start;
+     * an event's time runs on ticks from its chunk's start and the headers' on the wall clock, so
+     * the file can hold an event milliseconds outside the span the headers give, and:
+     * <ul>
+     *   <li>one wholly before the start counts whole: it cannot have ended before the recording
+     *       began, so it is there only by the clocks' disagreement;</li>
+     *   <li>one that crosses the start is cut at it: it may truly have begun before the
+     *       recording;</li>
+     *   <li>one that begins at or after the start counts whole, whatever its end: the span ends
+     *       with the last chunk, and no event ends after the chunk that holds it, so any time past
+     *       the end is the clocks' disagreement (a write at the end of a recording on Windows,
+     *       whose wall clock ticks coarsely).</li>
+     * </ul>
+     * Returns {@code event} when nothing is cut.
+     */
+    public Interval clip(final Interval event) {
+        if (isWindowed()) {
+            return event.clampTo(span);
+        }
+        if (event.start() >= span.start() || event.end() <= span.start()) {
+            return event;
+        }
+        return new Interval(span.start(), event.end());
+    }
+
     /** What the answer covers, in the words it prints: {@code the window} or {@code the recording}. */
     public String spanName() {
         return isWindowed() ? "the window" : "the recording";
+    }
+
+    /** What the events {@link #clip} cut did, in the words the notes print: a window cuts at both edges. */
+    public String clippedWhat() {
+        return isWindowed() ? "began before the window or outlived it" : "began before the recording";
     }
 
     private static <V> Map<String, V> sorted(final Map<String, V> map) {

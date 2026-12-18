@@ -253,8 +253,8 @@ public final class Html {
         p.kv("Total blocked time", Durations.format(report.totalNanos()) + " across " + report.waits().size()
                 + (report.waits().size() == 1 ? " wait" : " waits"));
         if (report.clippedCount() > 0) {
-            p.kv("Clipped to the window", report.clippedCount() + (report.clippedCount() == 1 ? " wait" : " waits")
-                    + " began before the recording or outlived it, and count only for the part inside it");
+            p.kv("Clipped", report.clippedCount() + (report.clippedCount() == 1 ? " wait " : " waits ")
+                    + report.info().clippedWhat() + ", and count only for the part inside " + report.info().spanName());
         }
         if (!report.moved().isEmpty()) {
             p.kv("Moved by the collector", Durations.format(report.movedNanos()) + " of it on locks the collector "
