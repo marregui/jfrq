@@ -290,6 +290,12 @@ class MainTest {
     void helpAndVersion() {
         assertEquals(0, run().status());
         assertTrue(run().out().contains("usage: jfrq"));
+        // A first argument that starts with "--" asks for a command, except these.
+        for (final String top : new String[] {"--help", "-h", "help", "--version"}) {
+            final Run r = run(top);
+            assertEquals(0, r.status(), top + ": " + r.err());
+            assertTrue(r.out().startsWith("jfrq " + Main.VERSION), top + ": " + r.out());
+        }
         assertTrue(run("--help").out().contains("stalls"));
         assertTrue(run("-h").out().contains("locks"));
         assertTrue(run("help").out().contains("alloc"));
