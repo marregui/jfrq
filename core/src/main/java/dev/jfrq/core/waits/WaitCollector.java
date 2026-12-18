@@ -21,6 +21,7 @@ import dev.jfrq.core.jfr.EventKinds;
 import dev.jfrq.core.jfr.Events;
 import dev.jfrq.core.jfr.Fields;
 import dev.jfrq.core.jfr.JfrReader;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.jfr.ThreadFilter;
 import dev.jfrq.core.jfr.Transient;
@@ -140,21 +141,26 @@ public final class WaitCollector implements JfrReader.Sink {
     public void finish(final RecordingInfo info) {
         final List<WaitReport.Monitor> rows = new ArrayList<>();
         final long[] totals = new long[3];
-        monitors(WaitReport.Kind.WAIT, waits, info, rows, totals);
-        monitors(WaitReport.Kind.PARK, parks, info, rows, totals);
+        final OutsideSpan.Counter outside = new OutsideSpan.Counter(info);
+        monitors(WaitReport.Kind.WAIT, waits, info, rows, totals, outside);
+        monitors(WaitReport.Kind.PARK, parks, info, rows, totals, outside);
         rows.sort(Comparator.comparingLong(WaitReport.Monitor::totalNanos).reversed()
                 .thenComparing(WaitReport.Monitor::className).thenComparing(WaitReport.Monitor::kind));
-        report = new WaitReport(info, key.description(), minNanos, totals[0], totals[1], totals[2],
+        report = new WaitReport(info, key.description(), minNanos, totals[0], totals[1], totals[2], outside.done(),
                 List.copyOf(rows));
     }
 
-    /** A row per class of {@code byClass}, by {@link RecordingInfo#clip}; {@code totals}: time, waits, clipped. */
+    /**
+     * A row per class of {@code byClass}, by {@link RecordingInfo#clip}; {@code totals}: time, waits, clipped;
+     * {@code outside}: the time a whole read counted outside the span.
+     */
     private void monitors(final WaitReport.Kind kind, final ObjObjHashMap<String, Waits> byClass,
-            final RecordingInfo info, final List<WaitReport.Monitor> rows, final long[] totals) {
+            final RecordingInfo info, final List<WaitReport.Monitor> rows, final long[] totals,
+            final OutsideSpan.Counter outside) {
         for (int s = 0, n = byClass.slots(); s < n; s++) {
             if (byClass.hasKeyAtSlot(s) && byClass.valueAtSlot(s) != null) {
                 final WaitReport.Monitor row = monitor(kind, byClass.keyAtSlot(s), byClass.valueAtSlot(s), info,
-                        totals);
+                        totals, outside);
                 if (row != null) {
                     rows.add(row);
                 }
@@ -163,7 +169,7 @@ public final class WaitCollector implements JfrReader.Sink {
     }
 
     private WaitReport.Monitor monitor(final WaitReport.Kind kind, final String cls, final Waits w,
-            final RecordingInfo info, final long[] totals) {
+            final RecordingInfo info, final long[] totals, final OutsideSpan.Counter outside) {
         // Per distinct stack first: the site and the frame below it are resolved once per stack.
         final Map<Stack, Acc> byStack = new IdentityHashMap<>();
         final Series.Builder timeline = Series.over(info.span(), bucketNanos);
@@ -177,6 +183,7 @@ public final class WaitCollector implements JfrReader.Sink {
             if (insideNanos < whole.duration()) {
                 totals[2]++;
             }
+            outside.add(counted);
             byStack.computeIfAbsent(w.stacks.getQuick(i), _ -> new Acc()).add(insideNanos);
             timeline.counted(counted.start(), counted.end());
         }

@@ -156,12 +156,14 @@ public final class JfrReader {
         joins(chunks, warnings);
         final Interval fileSpan = new Interval(chunks.startNanos(), chunks.endNanos());
         final Interval span = window.isWhole() ? fileSpan : window.resolve(fileSpan, file.toString());
+        // Any --from or --to cuts at both edges, even where its bounds resolve to the whole file:
+        // the file can hold events outside the span its headers state, and a window leaves them out.
+        final boolean windowed = !window.isWhole();
 
         // The parser reads nothing after the first damage, so complete chunks behind one are
         // handed to it in a copy without the damage; a file that joins runs is read one run at a time.
         final List<Chunks> runs = runs(chunks);
-        // A window that covers the whole file reads as the whole file: no time test per event.
-        final Pass pass = new Pass(sinks, span, !span.equals(fileSpan), startsInTimeOrder(chunks), runs);
+        final Pass pass = new Pass(sinks, span, windowed, startsInTimeOrder(chunks), runs);
         for (final Sink s : sinks) {
             s.begin(pass.interner);
         }
@@ -198,7 +200,7 @@ public final class JfrReader {
         // The chunk headers alone bound the span. Widening it to the last event read made the
         // span depend on which event types a command subscribed to.
         final RecordingInfo info = new RecordingInfo(file, span, chunks.count(), pass.eventCounts(), pass.settings(),
-                pass.threads(), warnings, fileSpan, pass.settingHistory(fileSpan.start()));
+                pass.threads(), warnings, fileSpan, pass.settingHistory(fileSpan.start()), windowed);
         final long parsed = System.nanoTime();
         for (final Sink s : sinks) {
             s.finish(info);

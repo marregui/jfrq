@@ -20,7 +20,7 @@ Start with the locks ranked by total wait time. A lock's sites show where waiter
 
 | Option | What it does |
 |---|---|
-| `--min D` | Keep waits of at least D (default 0, e.g. 10ms). With a window, compare only the time inside it. |
+| `--min D` | Keep waits of at least D (default 0, e.g. 10ms). With a window, compare only the time inside it. A duration crossing the recording's start counts from the start. Time past the recording's end still counts. |
 | `--thread GLOB` | only waits by threads matching GLOB (e.g. 'event-loop-*,worker-?') |
 | `--idle REGEX` | comma-separated regexes naming the frame of a pool waiting for work; those parks are reported apart from contention, as is any lock one thread sits on for most of the recording with nobody holding it. 'none' reports every park as contention (default: the JDK pools, Netty, logback) |
 | `--class GLOB` | Filter by class, for example '*Registry', or copy a lock's printed CLASS@ADDRESS to select that instance. |
@@ -30,8 +30,8 @@ Start with the locks ranked by total wait time. A lock's sites show where waiter
 | `--sites N` | Show N waiter sites per lock in text and HTML (default 4). Combine remaining sites in one row. JSON limits sites with --top, which also ranks the locks. |
 | `--lines` | name each frame a site is named by with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name, in the sites each lock was waited for from |
 | `--top N` | Limit ranked tables to N rows (default 15). A shortened table shows how many rows it had before the limit. |
-| `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. When you give either bound, a duration event contributes only its time inside the window. |
-| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from |
+| `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. Either --from or --to makes the read a window, even one as long as the recording: a duration event contributes only its time inside it. |
+| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from, and a window as it says |
 | `--html FILE` | also write a self-contained HTML report (never over a recording read) |
 | `--json` | Print JSON instead of text. The schema field is 2. Field names carry units and timestamps use UTC (docs/JSON.md). |
 | `--timing` | print how long reading and analysing took, to stderr |

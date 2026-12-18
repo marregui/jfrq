@@ -25,8 +25,8 @@ Read the time span and findings first. In the GC section, compare pause time and
 | `--sites N` | humongous allocation sites, and creating paths per --throwable class, listed (default 4); the rest are summed on one line. --top still cuts every table, the classes with creating paths included; one recording only |
 | `--lines` | name a throwable's site with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number keeps its plain name; in humongous sites and creating paths too |
 | `--top N` | Limit ranked tables to N rows (default 15). A shortened table shows how many rows it had before the limit. |
-| `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. When you give either bound, a duration event contributes only its time inside the window. |
-| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from |
+| `--from TIME` | Start the window at TIME. Use +30s after the recording starts, -2m before it ends, a UTC time such as 15:15:30.250, or a full UTC timestamp such as 2026-09-22T15:15:00Z. Either --from or --to makes the read a window, even one as long as the recording: a duration event contributes only its time inside it. |
+| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from, and a window as it says |
 | `--html FILE` | also write a self-contained HTML report (never over a recording read) |
 | `--json` | Print JSON instead of text. The schema field is 2. Field names carry units and timestamps use UTC (docs/JSON.md). |
 | `--timing` | print how long reading and analysing took, to stderr |

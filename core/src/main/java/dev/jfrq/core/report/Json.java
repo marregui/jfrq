@@ -18,6 +18,7 @@ import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.health.ThreadCpu;
 import dev.jfrq.core.hot.HotReport;
 import dev.jfrq.core.io.IoReport;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.locks.Wait;
@@ -486,6 +487,19 @@ public final class Json {
         w.end();
     }
 
+    /**
+     * {@code outsideSpan}: how many reported events a whole read counted with time before the span's start and
+     * past its end, and that time; zeros when none, and always on a windowed read.
+     */
+    private static void outsideSpan(final Writer w, final OutsideSpan o) {
+        w.name("outsideSpan").object();
+        w.name("beforeStart").value(o.beforeStart());
+        w.name("beforeStartNanos").value(o.beforeStartNanos());
+        w.name("pastEnd").value(o.pastEnd());
+        w.name("pastEndNanos").value(o.pastEndNanos());
+        w.end();
+    }
+
     // --------------------------------------------------------------------------- stalls
 
     public static String stalls(final StallReport r, final int top, final String version) {
@@ -494,6 +508,7 @@ public final class Json {
         w.name("gapNanos").value(r.gapNanos());
         // How far short of its timeout a sleep or park may read and still be a timer waiting it out.
         w.name("timerMargin").value(1.0 / StallCollector.TIMER_MARGIN_PARTS);
+        outsideSpan(w, r.outside());
         w.name("samplingPeriodNanos").object();
         w.name("java").value(info.periodNanos("jdk.ExecutionSample"));
         w.name("native").value(info.periodNanos("jdk.NativeMethodSample"));
@@ -613,6 +628,7 @@ public final class Json {
         w.name("blockedNanos").value(r.totalNanos());
         w.name("waits").value(r.waits().size());
         w.name("clippedWaits").value(r.clippedCount());
+        outsideSpan(w, r.outside());
         w.name("movedNanos").value(r.movedNanos());
         w.name("movedByCollector").array();
         for (final ContentionReport.MovedLock m : top(r.moved(), top)) {
@@ -891,6 +907,7 @@ public final class Json {
         w.name("totalNanos").value(r.totalNanos());
         w.name("waits").value(r.waits());
         w.name("clippedWaits").value(r.clipped());
+        outsideSpan(w, r.outside());
         w.name("classesFound").value(r.classes().size());
         w.name("classes").array();
         for (final WaitReport.Monitor m : top(r.classes(), top)) {
@@ -960,6 +977,7 @@ public final class Json {
         w.name("eventsRead").value(r.eventsRead());
         w.name("operations").value(r.operations());
         w.name("clippedOperations").value(r.clipped());
+        outsideSpan(w, r.outside());
         w.name("kinds").array();
         for (final IoReport.Total t : r.totals()) {
             final List<IoReport.Target> targets = r.targets(t.kind());
