@@ -200,12 +200,7 @@ public final class IoCollector implements JfrReader.Sink {
         }
         final Map<String, List<ThreadRef>> members = new HashMap<>();
         final Map<String, String> selectors = new HashMap<>();
-        for (final Map.Entry<String, Set<ThreadRef>> e : familyThreads.entrySet()) {
-            final List<ThreadRef> sorted = new ArrayList<>(e.getValue());
-            sorted.sort(ThreadRef.ORDER);
-            members.put(e.getKey(), sorted);
-            selectors.put(e.getKey(), RecordingSummary.selector(sorted.getFirst().name(), sorted.size()));
-        }
+        RecordingSummary.selectors(familyThreads, members, selectors);
 
         final Map<Stack, String> siteOf = new IdentityHashMap<>();
         final Map<String, Acc> allSites = new HashMap<>();

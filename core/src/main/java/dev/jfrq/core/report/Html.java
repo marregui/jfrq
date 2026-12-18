@@ -387,22 +387,8 @@ public final class Html {
 
     /** The contended wait of the first ranked locks, or of the first sites under {@code --by-site}, per bucket. */
     private static void lockBuckets(final Page p, final ContentionReport report, final int top, final boolean bySite) {
-        final List<String> names = new ArrayList<>();
-        final List<Series> series = new ArrayList<>();
-        final int shown = Math.min(top, TIMELINE_ROWS);
-        if (bySite) {
-            int n = 1;
-            for (final ContentionReport.SiteStats s : report.lockSites(shown)) {
-                names.add("Site " + n++);
-                series.add(report.timeline(s.locks()));
-            }
-        } else {
-            for (final ContentionReport.LockStats l : report.locks(shown)) {
-                names.add(l.lock().pretty());
-                series.add(report.timeline(List.of(l.lock())));
-            }
-        }
-        timelineTable(p, report.info(), "contended wait", names, series, Html::duration);
+        final ContentionReport.Lanes lanes = report.lanes(Math.min(top, TIMELINE_ROWS), bySite);
+        timelineTable(p, report.info(), "contended wait", lanes.names(), lanes.series(), Html::duration);
     }
 
     private static String lockTimeline(final ContentionReport report, final int top) {
@@ -578,14 +564,8 @@ public final class Html {
         final List<String> headers = new ArrayList<>(List.of("From"));
         headers.addAll(names);
         p.tableStart(headers.toArray(String[]::new));
-        for (int b = 0; b < cut.size(); b++) {
-            final List<Object> cells = new ArrayList<>(headers.size());
-            final String from = Durations.at(cut.bucketStartNanos(b), info.originNanos());
-            cells.add(b == cut.size() - 1 && cut.isLastPartial() ? from + " (partial)" : from);
-            for (final Series s : series) {
-                cells.add(cell.apply(s.value(b)));
-            }
-            p.row(cells.toArray());
+        for (final Object[] cells : Series.rows(series, info.originNanos(), cell)) {
+            p.row(cells);
         }
         p.tableEnd();
     }
@@ -1240,7 +1220,7 @@ public final class Html {
     }
 
     /** {@code +25%}, {@code -96%}, {@code ×2349} beyond tenfold, {@code new} from nothing. */
-    static String ratio(final double r) {
+    public static String ratio(final double r) {
         if (Double.isInfinite(r)) {
             return "new";
         }
@@ -1250,7 +1230,7 @@ public final class Html {
         return String.format(Locale.ROOT, "%+.0f%%", r * 100);
     }
 
-    static String pct(final double share) {
+    public static String pct(final double share) {
         return String.format(Locale.ROOT, "%.1f%%", share * 100);
     }
 

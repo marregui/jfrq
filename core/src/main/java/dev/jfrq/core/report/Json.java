@@ -9,6 +9,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import dev.jfrq.core.alloc.AllocationDiff;
@@ -31,7 +32,6 @@ import dev.jfrq.core.stalls.Meanwhile;
 import dev.jfrq.core.stalls.Stall;
 import dev.jfrq.core.stalls.StallCollector;
 import dev.jfrq.core.stalls.StallReport;
-import dev.jfrq.core.stalls.Timeline.Pause;
 import dev.jfrq.core.timeline.TimelineReport;
 import dev.jfrq.core.util.Count;
 import dev.jfrq.core.waits.WaitReport;
@@ -226,17 +226,12 @@ public final class Json {
         w.name("events").value(h.events());
         w.name("enableWith").value(r.isOutsideTlabOff() ? HealthReport.ENABLE_HUMONGOUS : null);
         w.name("note").value(r.humongousNote());
-        w.name("sitesFound").value(h.sites().size());
-        w.name("sites").array();
-        for (final HealthReport.AllocationSite s : top(h.sites(), sites)) {
-            w.object();
+        found(w, "sites", h.sites(), sites, s -> {
             w.name("site").value(s.site());
             w.name("bytes").value(s.bytes());
             w.name("count").value(s.count());
             stack(w, s.stack());
-            w.end();
-        }
-        w.end();
+        });
         w.end();
     }
 
@@ -273,10 +268,7 @@ public final class Json {
         }
         w.object();
         w.name("glob").value(p.glob());
-        w.name("classesFound").value(p.classes().size());
-        w.name("classes").array();
-        for (final HealthReport.ClassPaths c : top(p.classes(), top)) {
-            w.object();
+        found(w, "classes", p.classes(), top, c -> {
             w.name("class").value(c.className());
             w.name("events").value(c.count());
             w.name("pathsFound").value(c.paths().size());
@@ -289,9 +281,7 @@ public final class Json {
                 w.end();
             }
             w.end();
-            w.end();
-        }
-        w.end();
+        });
         w.end();
     }
 
@@ -355,10 +345,7 @@ public final class Json {
         }
         w.end();
         final List<RecordingSummary.Family> families = RecordingSummary.threadFamilies(info, census);
-        w.name("threadFamiliesFound").value(families.size());
-        w.name("threadFamilies").array();
-        for (final RecordingSummary.Family f : top(families, top)) {
-            w.object();
+        found(w, "threadFamilies", families, top, f -> {
             w.name("family").value(f.name());
             w.name("glob").value(f.count() > 1 ? RecordingSummary.glob(f.example())
                     : RecordingSummary.literal(f.example()));
@@ -373,9 +360,7 @@ public final class Json {
             w.name("cpuShare").value(f.cpu());
             w.name("example").value(f.example());
             w.name("alsoMatches").strings(f.alsoMatches());
-            w.end();
-        }
-        w.end();
+        });
         final ThreadCpu.Result cpu = census.cpu();
         w.name("threadCpu").object();
         w.name("share").value(cpu.share());
@@ -574,17 +559,12 @@ public final class Json {
             stall(w, s, info);
         }
         w.end();
-        w.name("pausesFound").value(r.pauses().size());
-        w.name("pauses").array();
-        for (final Pause p : top(r.pauses(), top)) {
-            w.object();
+        found(w, "pauses", r.pauses(), top, p -> {
             instant(w, p.interval().start(), info);
             w.name("durationNanos").value(p.duration());
             w.name("kind").value(p.kind().name());
             w.name("detail").value(p.detail());
-            w.end();
-        }
-        w.end();
+        });
         return w.finish();
     }
 
@@ -619,11 +599,7 @@ public final class Json {
     public static String locks(final ContentionReport r, final int top, final boolean bySite, final String version) {
         final Writer w = envelope("locks", version, r.info());
         final RecordingInfo info = r.info();
-        w.name("thresholdNanos").object();
-        w.name("jdk.JavaMonitorEnter").value(info.thresholdNanos("jdk.JavaMonitorEnter"));
-        w.name("jdk.ThreadPark").value(info.thresholdNanos("jdk.ThreadPark"));
-        w.end();
-        settingChanges(w, info, "thresholdChanges", "threshold", "jdk.JavaMonitorEnter", "jdk.ThreadPark");
+        thresholds(w, info, "jdk.JavaMonitorEnter", "jdk.ThreadPark");
         w.name("siteKey").value(r.siteKey());
         w.name("noContention").value(r.noContention());
         w.name("blockedNanos").value(r.totalNanos());
@@ -651,10 +627,7 @@ public final class Json {
         w.end();
         if (bySite) {
             final List<ContentionReport.SiteStats> sites = r.lockSites(Integer.MAX_VALUE);
-            w.name("sitesFound").value(sites.size());
-            w.name("sites").array();
-            for (final ContentionReport.SiteStats s : top(sites, top)) {
-                w.object();
+            found(w, "sites", sites, top, s -> {
                 w.name("kind").value(s.kind().name());
                 w.name("totalNanos").value(s.totalNanos());
                 w.name("waits").value(s.count());
@@ -669,15 +642,10 @@ public final class Json {
                 series(w, r.timeline(s.locks()), info);
                 w.name("stack");
                 stackValue(w, s.longest().stack(), ContentionReport.SITE_FRAMES);
-                w.end();
-            }
-            w.end();
+            });
         } else {
             final List<ContentionReport.LockStats> locks = r.locks(Integer.MAX_VALUE);
-            w.name("locksFound").value(locks.size());
-            w.name("locks").array();
-            for (final ContentionReport.LockStats l : top(locks, top)) {
-                w.object();
+            found(w, "locks", locks, top, l -> {
                 lockStats(w, l);
                 series(w, r.timeline(List.of(l.lock())), info);
                 final List<ContentionReport.WaitSite> sites = r.waitSites(l.lock());
@@ -691,9 +659,7 @@ public final class Json {
                     w.end();
                 }
                 w.end();
-                w.end();
-            }
-            w.end();
+            });
         }
         final List<ContentionReport.ThreadStats> waiters = r.waiters(Integer.MAX_VALUE);
         w.name("threadsFound").value(waiters.size());
@@ -724,14 +690,9 @@ public final class Json {
         w.name("totalNanos").value(r.workWaitNanos());
         w.name("byShape").value(r.perchCount());
         final List<ContentionReport.LockStats> queues = r.workWaitLocks(Integer.MAX_VALUE);
-        w.name("queuesFound").value(queues.size());
-        w.name("queues").array();
-        for (final ContentionReport.LockStats l : top(queues, top)) {
-            w.object();
+        found(w, "queues", queues, top, l -> {
             lockStats(w, l);
-            w.end();
-        }
-        w.end();
+        });
         w.end();
         w.name("longest").array();
         for (final Wait wait : r.longest(top)) {
@@ -791,10 +752,7 @@ public final class Json {
             w.value(r.bucketTotal(b));
         }
         w.end();
-        w.name("familiesFound").value(r.groups().size());
-        w.name("families").array();
-        for (final HotReport.Group g : top(r.groups(), top)) {
-            w.object();
+        found(w, "families", r.groups(), top, g -> {
             w.name("family").value(g.name());
             w.name("threads").value(g.threads());
             w.name("samples").value(g.samples());
@@ -819,9 +777,7 @@ public final class Json {
             w.end();
             series(w, g.timeline(), r.info());
             w.name("alsoMatches").strings(g.alsoMatches());
-            w.end();
-        }
-        w.end();
+        });
         w.name("leavesFound").value(r.leaves().size());
         w.name("leaves").array();
         counts(w, top(r.leaves(), top));
@@ -842,10 +798,7 @@ public final class Json {
         w.name("processStarts").value(r.starts());
         w.name("perMinute").value(r.perMinute(r.starts()));
         w.name("siteKey").value(r.siteKey());
-        w.name("commandsFound").value(r.commands().size());
-        w.name("commands").array();
-        for (final ProcessReport.Command c : top(r.commands(), top)) {
-            w.object();
+        found(w, "commands", r.commands(), top, c -> {
             w.name("command").value(c.command());
             w.name("starts").value(c.starts());
             w.name("perMinute").value(r.perMinute(c.starts()));
@@ -858,13 +811,8 @@ public final class Json {
             w.name("sites").array();
             counts(w, top(c.sites(), top), "frame", "starts");
             w.end();
-            w.end();
-        }
-        w.end();
-        w.name("familiesFound").value(r.families().size());
-        w.name("families").array();
-        for (final ProcessReport.Family f : top(r.families(), top)) {
-            w.object();
+        });
+        found(w, "families", r.families(), top, f -> {
             w.name("family").value(f.name());
             w.name("threads").value(f.threads());
             w.name("starts").value(f.starts());
@@ -874,9 +822,7 @@ public final class Json {
             counts(w, top(f.commands(), top), "command", "starts");
             w.end();
             w.name("alsoMatches").strings(f.alsoMatches());
-            w.end();
-        }
-        w.end();
+        });
         return w.finish();
     }
 
@@ -898,21 +844,14 @@ public final class Json {
     public static String waits(final WaitReport r, final int top, final String version) {
         final Writer w = envelope("waits", version, r.info());
         final RecordingInfo info = r.info();
-        w.name("thresholdNanos").object();
-        w.name("jdk.JavaMonitorWait").value(info.thresholdNanos("jdk.JavaMonitorWait"));
-        w.name("jdk.ThreadPark").value(info.thresholdNanos("jdk.ThreadPark"));
-        w.end();
-        settingChanges(w, info, "thresholdChanges", "threshold", "jdk.JavaMonitorWait", "jdk.ThreadPark");
+        thresholds(w, info, "jdk.JavaMonitorWait", "jdk.ThreadPark");
         w.name("siteKey").value(r.siteKey());
         w.name("minNanos").value(r.minNanos());
         w.name("totalNanos").value(r.totalNanos());
         w.name("waits").value(r.waits());
         w.name("clippedWaits").value(r.clipped());
         outsideSpan(w, r.outside());
-        w.name("classesFound").value(r.classes().size());
-        w.name("classes").array();
-        for (final WaitReport.Monitor m : top(r.classes(), top)) {
-            w.object();
+        found(w, "classes", r.classes(), top, m -> {
             w.name("kind").value(m.kind().name());
             w.name("class").value(m.className());
             w.name("totalNanos").value(m.totalNanos());
@@ -940,9 +879,7 @@ public final class Json {
                 w.end();
             }
             w.end();
-            w.end();
-        }
-        w.end();
+        });
         return w.finish();
     }
 
@@ -955,12 +892,7 @@ public final class Json {
         final Writer w = envelope("io", version, r.info());
         final RecordingInfo info = r.info();
         final String[] types = IoReport.TYPES.toArray(String[]::new);
-        w.name("thresholdNanos").object();
-        for (final String type : types) {
-            w.name(type).value(info.thresholdNanos(type));
-        }
-        w.end();
-        settingChanges(w, info, "thresholdChanges", "threshold", types);
+        thresholds(w, info, types);
         w.name("throttles").object();
         for (final String type : types) {
             w.name(type);
@@ -990,10 +922,7 @@ public final class Json {
             w.name("totalNanos").value(t.totalNanos());
             w.name("operations").value(t.operations());
             w.name("bytes").value(t.bytes());
-            w.name("targetsFound").value(targets.size());
-            w.name("targets").array();
-            for (final IoReport.Target target : top(targets, top)) {
-                w.object();
+            found(w, "targets", targets, top, target -> {
                 w.name("target").value(target.target());
                 w.name("totalNanos").value(target.totalNanos());
                 w.name("operations").value(target.operations());
@@ -1008,25 +937,18 @@ public final class Json {
                 w.name("sites").array();
                 ioSites(w, top(target.sites(), top));
                 w.end();
-                w.end();
-            }
-            w.end();
+            });
             w.end();
         }
         w.end();
-        w.name("familiesFound").value(r.families().size());
-        w.name("families").array();
-        for (final IoReport.Family f : top(r.families(), top)) {
-            w.object();
+        found(w, "families", r.families(), top, f -> {
             w.name("family").value(f.name());
             w.name("threads").value(f.threads());
             w.name("totalNanos").value(f.totalNanos());
             w.name("operations").value(f.operations());
             w.name("bytes").value(f.bytes());
             w.name("alsoMatches").strings(f.alsoMatches());
-            w.end();
-        }
-        w.end();
+        });
         w.name("sitesFound").value(r.sites().size());
         w.name("sites").array();
         ioSites(w, top(r.sites(), top));
@@ -1049,10 +971,7 @@ public final class Json {
         final Writer w = envelope("alloc", version, r.info());
         estimate(w, r);
         final List<AllocationReport.Row<String>> threads = r.threads(Integer.MAX_VALUE);
-        w.name("threadsFound").value(threads.size());
-        w.name("threads").array();
-        for (final AllocationReport.Row<String> row : top(threads, top)) {
-            w.object();
+        found(w, "threads", threads, top, row -> {
             w.name("thread").value(row.key());
             w.name("bytes").value(row.bytes());
             w.name("countedBytes").value(r.counted(row.key()).orElse(null));
@@ -1068,39 +987,24 @@ public final class Json {
                 w.end();
             }
             w.end();
-            w.end();
-        }
-        w.end();
+        });
         final List<AllocationReport.Row<String>> classes = r.classes(Integer.MAX_VALUE);
-        w.name("classesFound").value(classes.size());
-        w.name("classes").array();
-        for (final AllocationReport.Row<String> row : top(classes, top)) {
-            w.object();
+        found(w, "classes", classes, top, row -> {
             w.name("class").value(row.key());
             w.name("bytes").value(row.bytes());
             w.name("bytesPerSecond").value(Math.round(r.rate(row.bytes())));
             w.name("share").value(row.share());
             w.name("samples").value(r.support().samplesOfClass(row.key()));
             w.name("virtualBytes").value(r.support().virtualBytesOfClass(row.key()));
-            w.end();
-        }
-        w.end();
+        });
         w.name("siteKey").value(key.description());
         final List<AllocationReport.Row<String>> roots = r.packageRoots(Integer.MAX_VALUE);
-        w.name("packagesFound").value(roots.size());
-        w.name("packages").array();
-        for (final AllocationReport.Row<String> root : top(roots, top)) {
-            w.object();
+        found(w, "packages", roots, top, root -> {
             w.name("package").value(root.key());
             w.name("share").value(root.share());
-            w.end();
-        }
-        w.end();
+        });
         final List<AllocationReport.SiteRow> rows = r.sites(key, Integer.MAX_VALUE);
-        w.name("sitesFound").value(rows.size());
-        w.name("sites").array();
-        for (final AllocationReport.SiteRow row : top(rows, top)) {
-            w.object();
+        found(w, "sites", rows, top, row -> {
             w.name("site").value(row.label());
             w.name("bytes").value(row.bytes());
             w.name("bytesPerSecond").value(Math.round(r.rate(row.bytes())));
@@ -1109,9 +1013,7 @@ public final class Json {
             w.name("virtualBytes").value(row.virtualBytes());
             w.name("stacks").value(row.stacks());
             stack(w, row.stack());
-            w.end();
-        }
-        w.end();
+        });
         return w.finish();
     }
 
@@ -1146,43 +1048,28 @@ public final class Json {
         delta(w, d.total());
         w.end();
         final List<AllocationDiff.Delta<String>> threads = d.threads(Integer.MAX_VALUE);
-        w.name("threadsFound").value(threads.size());
-        w.name("threads").array();
-        for (final AllocationDiff.Delta<String> x : top(threads, top)) {
-            w.object();
+        found(w, "threads", threads, top, x -> {
             w.name("thread").value(x.key());
             delta(w, x);
             w.name("samplesBefore").value(d.baseline().support().samplesOfThread(x.key()));
             w.name("samplesAfter").value(d.current().support().samplesOfThread(x.key()));
-            w.end();
-        }
-        w.end();
+        });
         final List<AllocationDiff.Delta<String>> classes = d.classes(Integer.MAX_VALUE);
-        w.name("classesFound").value(classes.size());
-        w.name("classes").array();
-        for (final AllocationDiff.Delta<String> x : top(classes, top)) {
-            w.object();
+        found(w, "classes", classes, top, x -> {
             w.name("class").value(x.key());
             delta(w, x);
             w.name("samplesBefore").value(d.baseline().support().samplesOfClass(x.key()));
             w.name("samplesAfter").value(d.current().support().samplesOfClass(x.key()));
-            w.end();
-        }
-        w.end();
+        });
         w.name("siteKey").value(key.description());
         final List<AllocationDiff.Delta<AllocationDiff.Site>> deltas = d.sites(key, Integer.MAX_VALUE);
-        w.name("sitesFound").value(deltas.size());
-        w.name("sites").array();
-        for (final AllocationDiff.Delta<AllocationDiff.Site> x : top(deltas, top)) {
-            w.object();
+        found(w, "sites", deltas, top, x -> {
             w.name("site").value(x.key().label());
             delta(w, x);
             w.name("samplesBefore").value(x.key().beforeSamples());
             w.name("samplesAfter").value(x.key().afterSamples());
             stack(w, x.key().stack());
-            w.end();
-        }
-        w.end();
+        });
         return w.finish();
     }
 
@@ -1373,6 +1260,32 @@ public final class Json {
     /** The first {@code n} of {@code list}; {@link Html} cuts its tables with it too. */
     static <T> List<T> top(final List<T> list, final long n) {
         return list.size() > n ? list.subList(0, (int) n) : list;
+    }
+
+    /**
+     * {@code <name>Found}, the size of {@code all}, then {@code <name>}: its first {@code top} rows, one object
+     * each, with the fields {@code fields} writes.
+     */
+    private static <T> void found(final Writer w, final String name, final List<T> all, final long top,
+            final Consumer<T> fields) {
+        w.name(name + "Found").value(all.size());
+        w.name(name).array();
+        for (final T row : top(all, top)) {
+            w.object();
+            fields.accept(row);
+            w.end();
+        }
+        w.end();
+    }
+
+    /** {@code thresholdNanos} of the event types named, then where each changed inside the span. */
+    private static void thresholds(final Writer w, final RecordingInfo info, final String... types) {
+        w.name("thresholdNanos").object();
+        for (final String type : types) {
+            w.name(type).value(info.thresholdNanos(type));
+        }
+        w.end();
+        settingChanges(w, info, "thresholdChanges", "threshold", types);
     }
 
     private static Integer size(final Collection<?> c) {

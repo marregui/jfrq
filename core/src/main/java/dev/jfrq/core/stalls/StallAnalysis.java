@@ -759,10 +759,8 @@ public final class StallAnalysis {
         return runs;
     }
 
-    private static void warnAlwaysBusy(final List<String> threads, final List<String> warnings) {
-        if (threads.isEmpty()) {
-            return;
-        }
+    /** The first {@link #SILENT_THREADS_SHOWN} of {@code threads}, then how many more there are. */
+    private static String shownNames(final List<String> threads) {
         final StringBuilder names = new StringBuilder();
         final int shown = Math.min(threads.size(), SILENT_THREADS_SHOWN);
         for (int i = 0; i < shown; i++) {
@@ -771,6 +769,14 @@ public final class StallAnalysis {
         if (threads.size() > shown) {
             names.append(" and ").append(threads.size() - shown).append(" more");
         }
+        return names.toString();
+    }
+
+    private static void warnAlwaysBusy(final List<String> threads, final List<String> warnings) {
+        if (threads.isEmpty()) {
+            return;
+        }
+        final String names = shownNames(threads);
         warnings.add((threads.size() == 1 ? "1 matching thread was" : threads.size() + " matching threads were")
                 + " never sampled at an idle point, so busy for the whole window (" + names + "): their BUSY and "
                 + "SATURATED stalls are one stretch of work, split wherever the samples paused; a batch thread's "
@@ -788,14 +794,7 @@ public final class StallAnalysis {
         if (silent.isEmpty()) {
             return;
         }
-        final StringBuilder names = new StringBuilder();
-        final int shown = Math.min(silent.size(), SILENT_THREADS_SHOWN);
-        for (int i = 0; i < shown; i++) {
-            names.append(i > 0 ? ", " : "").append(silent.get(i));
-        }
-        if (silent.size() > shown) {
-            names.append(" and ").append(silent.size() - shown).append(" more");
-        }
+        final String names = shownNames(silent);
         warnings.add(silent.size() + (silent.size() == 1 ? " matching thread has" : " matching threads have")
                 + " no samples and no blocking events, so nothing to judge by (" + names + "): the sampler "
                 + "visits only threads running Java or native code, and a thread blocked through the whole "

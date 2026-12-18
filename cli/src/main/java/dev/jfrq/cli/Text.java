@@ -25,6 +25,7 @@ import dev.jfrq.core.locks.Wait;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.procs.ProcessReport;
+import dev.jfrq.core.report.Html;
 import dev.jfrq.core.report.RecordingSummary;
 import dev.jfrq.core.report.Series;
 import dev.jfrq.core.report.ThreadCensus;
@@ -138,7 +139,7 @@ final class Text {
                         : ""));
         int n = 1;
         for (final RecordingSummary.Creator c : s.creators()) {
-            sb.append(String.format(Locale.ROOT, "  %2d  %6d  %6s  %s\n", n++, c.starts(), pct(c.share()), c.site()));
+            sb.append(String.format(Locale.ROOT, "  %2d  %6d  %6s  %s\n", n++, c.starts(), Html.pct(c.share()), c.site()));
             if (!c.parents().isEmpty()) {
                 sb.append("        started from ").append(names(c.parents())).append('\n');
             }
@@ -433,7 +434,7 @@ final class Text {
         final TextTable classes = new TextTable("Class", "Events", "Share", "Per second", HealthReport.WHEN,
                 "Example message").numeric(1, 2, 3);
         for (final HealthReport.ClassRow c : t.byClass().subList(0, Math.min(top, t.byClass().size()))) {
-            classes.row(ClassNames.pretty(c.className()), c.samples(), pct(c.share()),
+            classes.row(ClassNames.pretty(c.className()), c.samples(), Html.pct(c.share()),
                     Double.isNaN(rate) ? "" : String.format(Locale.ROOT, "~%.1f", c.share() * rate),
                     HealthReport.when(c, r.info().originNanos()),
                     c.message() == null ? "" : c.message().replace('\n', ' '));
@@ -442,7 +443,7 @@ final class Text {
         sb.append("\n  BY SITE (").append(t.siteRule()).append(")\n");
         int n = 1;
         for (final HealthReport.SiteRow s : t.bySite().subList(0, Math.min(top, t.bySite().size()))) {
-            sb.append(String.format(Locale.ROOT, "  %2d  %6d  %6s  %s  %s\n", n++, s.samples(), pct(s.share()),
+            sb.append(String.format(Locale.ROOT, "  %2d  %6d  %6s  %s  %s\n", n++, s.samples(), Html.pct(s.share()),
                     s.site(), ClassNames.pretty(s.className())));
             sb.append(s.stack().pretty("        ", STACK_FRAMES));
         }
@@ -507,7 +508,7 @@ final class Text {
                         .append(String.format(Locale.ROOT, "%.0f%%", 100.0 * c.bytes() / Math.max(1, row.bytes())));
             }
             threads.row(row.key(), Bytes.format(row.bytes()), r.counted(row.key()).map(Bytes::format).orElse(""),
-                    Bytes.rate(r.rate(row.bytes())), pct(row.share()), AllocationReport.Support.withVirtual(
+                    Bytes.rate(r.rate(row.bytes())), Html.pct(row.share()), AllocationReport.Support.withVirtual(
                     r.support().samplesOfThread(row.key()), row.bytes(),
                     r.support().virtualBytesOfThread(row.key())), classes);
         }
@@ -517,7 +518,7 @@ final class Text {
         final TextTable classes = new TextTable("Class", "Bytes", "Rate", "Share", "Samples").numeric(1, 2, 3, 4);
         for (final AllocationReport.Row<String> row : r.classes(top)) {
             classes.row(ClassNames.pretty(row.key()), Bytes.format(row.bytes()), Bytes.rate(r.rate(row.bytes())),
-                    pct(row.share()), AllocationReport.Support.withVirtual(r.support().samplesOfClass(row.key()),
+                    Html.pct(row.share()), AllocationReport.Support.withVirtual(r.support().samplesOfClass(row.key()),
                     row.bytes(), r.support().virtualBytesOfClass(row.key())));
         }
         sb.append(classes.render("  "));
@@ -528,7 +529,7 @@ final class Text {
         final List<AllocationReport.SiteRow> rows = r.sites(key, Integer.MAX_VALUE);
         for (final AllocationReport.SiteRow row : rows.subList(0, Math.min(sites, rows.size()))) {
             sb.append(String.format(Locale.ROOT, "  %2d  %10s  %10s  %6s  %d sample%s%s  %s%s\n", n++,
-                    Bytes.format(row.bytes()), Bytes.rate(r.rate(row.bytes())), pct(row.share()),
+                    Bytes.format(row.bytes()), Bytes.rate(r.rate(row.bytes())), Html.pct(row.share()),
                     row.samples(), row.samples() == 1 ? "" : "s",
                     AllocationReport.Support.virtualNote(row.bytes(), row.virtualBytes()), row.label(),
                     row.stacks() > 1 ? "  (" + row.stacks() + " stacks, the biggest below)" : ""));
@@ -555,7 +556,7 @@ final class Text {
             if (!sb.isEmpty()) {
                 sb.append(", ");
             }
-            sb.append(root.key()).append(' ').append(pct(root.share()));
+            sb.append(root.key()).append(' ').append(Html.pct(root.share()));
         }
         final String hint = !key.fromApp()
                 ? "  (--app PREFIX ranks by the innermost frame in one of them instead)" : "";
@@ -592,7 +593,7 @@ final class Text {
             sb.append("WARNING    ").append(w).append('\n');
         }
         sb.append(String.format(Locale.ROOT, "%-10s %s (%s)\n", "Change", Bytes.signedRate(d.total().delta()),
-                ratio(d.total().ratio())));
+                Html.ratio(d.total().ratio())));
         sb.append("Rates are bytes/second so recordings of different length compare. The sample counts are the "
                 + "evidence behind each\nchange: a few hundred percent on a handful of samples is noise, not a "
                 + "finding.\n");
@@ -601,7 +602,7 @@ final class Text {
         final TextTable threads = new TextTable("Thread", "Before", "After", "Change", "", "Samples").numeric(1, 2, 3);
         for (final AllocationDiff.Delta<String> x : d.threads(top)) {
             threads.row(x.key(), Bytes.rate(x.beforeRate()), Bytes.rate(x.afterRate()), Bytes.signedRate(x.delta()),
-                    ratio(x.ratio()), d.baseline().support().samplesOfThread(x.key()) + " -> "
+                    Html.ratio(x.ratio()), d.baseline().support().samplesOfThread(x.key()) + " -> "
                             + d.current().support().samplesOfThread(x.key()));
         }
         sb.append(threads.render("  "));
@@ -610,7 +611,7 @@ final class Text {
         final TextTable classes = new TextTable("Class", "Before", "After", "Change", "", "Samples").numeric(1, 2, 3);
         for (final AllocationDiff.Delta<String> x : d.classes(top)) {
             classes.row(ClassNames.pretty(x.key()), Bytes.rate(x.beforeRate()), Bytes.rate(x.afterRate()),
-                    Bytes.signedRate(x.delta()), ratio(x.ratio()),
+                    Bytes.signedRate(x.delta()), Html.ratio(x.ratio()),
                     d.baseline().support().samplesOfClass(x.key()) + " -> "
                             + d.current().support().samplesOfClass(x.key()));
         }
@@ -622,7 +623,7 @@ final class Text {
         for (final AllocationDiff.Delta<AllocationDiff.Site> x : deltas.subList(0, Math.min(sites, deltas.size()))) {
             sb.append(String.format(Locale.ROOT, "  %2d  %10s -> %-10s %10s (%s)  %d -> %d samples  %s\n", n++,
                     Bytes.rate(x.beforeRate()), Bytes.rate(x.afterRate()), Bytes.signedRate(x.delta()),
-                    ratio(x.ratio()), x.key().beforeSamples(), x.key().afterSamples(), x.key().label()));
+                    Html.ratio(x.ratio()), x.key().beforeSamples(), x.key().afterSamples(), x.key().label()));
             sb.append(x.key().stack().pretty("        ", STACK_FRAMES));
         }
         if (deltas.size() > sites) {
@@ -711,7 +712,7 @@ final class Text {
         final double span = Math.max(1, r.info().span().duration());
         for (final ContentionReport.ThreadStats t : r.waiters(top)) {
             threads.row(t.thread().name(), Durations.format(t.totalNanos()), t.count(), Durations.format(t.maxNanos()),
-                    pct(t.totalNanos() / span));
+                    Html.pct(t.totalNanos() / span));
         }
         sb.append(threads.render("  "));
 
@@ -779,22 +780,8 @@ final class Text {
 
     /** The contended wait of the first ranked locks, or of the first sites under {@code --by-site}, per bucket. */
     private static String lockTimeline(final ContentionReport r, final int top, final boolean bySite) {
-        final List<String> names = new ArrayList<>();
-        final List<Series> series = new ArrayList<>();
-        final int shown = Math.min(top, TIMELINE_ROWS);
-        if (bySite) {
-            int n = 1;
-            for (final ContentionReport.SiteStats s : r.lockSites(shown)) {
-                names.add("Site " + n++);
-                series.add(r.timeline(s.locks()));
-            }
-        } else {
-            for (final ContentionReport.LockStats l : r.locks(shown)) {
-                names.add(l.lock().pretty());
-                series.add(r.timeline(List.of(l.lock())));
-            }
-        }
-        return timeline(r.info(), "contended wait", names, series, Text::duration);
+        final ContentionReport.Lanes lanes = r.lanes(Math.min(top, TIMELINE_ROWS), bySite);
+        return timeline(r.info(), "contended wait", lanes.names(), lanes.series(), Text::duration);
     }
 
     /**
@@ -862,7 +849,7 @@ final class Text {
 
         sb.append("\nBY THREAD FAMILY\n");
         for (final HotReport.Group g : shown(r.groups(), top)) {
-            sb.append(String.format(Locale.ROOT, "%8d %6s  %s%s\n", g.samples(), pct(r.share(g.samples())), g.name(),
+            sb.append(String.format(Locale.ROOT, "%8d %6s  %s%s\n", g.samples(), Html.pct(r.share(g.samples())), g.name(),
                     g.threads() == 1 ? "" : " (" + g.threads() + " threads)"));
             for (final HotReport.Site site : shown(g.sites(), sites)) {
                 sb.append(String.format(Locale.ROOT, "%17d  %s\n", site.samples(), site.frame()));
@@ -896,7 +883,7 @@ final class Text {
         sb.append("\nLEAF METHODS\n");
         final TextTable leaves = new TextTable("Samples", "Share", "Method").numeric(0, 1);
         for (final Count c : shown(r.leaves(), top)) {
-            leaves.row(c.count(), pct(r.share(c.count())), c.name());
+            leaves.row(c.count(), Html.pct(r.share(c.count())), c.name());
         }
         sb.append(leaves.render("  "));
 
@@ -932,14 +919,8 @@ final class Text {
             numeric[i] = i + 1;
         }
         final TextTable table = new TextTable(headers.toArray(String[]::new)).numeric(numeric);
-        for (int b = 0; b < cut.size(); b++) {
-            final List<Object> cells = new ArrayList<>(headers.size());
-            final String from = Durations.at(cut.bucketStartNanos(b), info.originNanos());
-            cells.add(b == cut.size() - 1 && cut.isLastPartial() ? from + " (partial)" : from);
-            for (final Series s : series) {
-                cells.add(cell.apply(s.value(b)));
-            }
-            table.row(cells.toArray());
+        for (final Object[] cells : Series.rows(series, info.originNanos(), cell)) {
+            table.row(cells);
         }
         sb.append(table.render("  "));
         return sb.toString();
@@ -1338,7 +1319,7 @@ final class Text {
                 summary.row(t.thread().name(), t.samples(), Durations.formatOrDash(t.javaCadenceNanos()),
                         Durations.formatOrDash(t.nativeCadenceNanos()), t.unseenBelow(r.info().span().duration()),
                         t.stalls(),
-                        Durations.format(t.stalledNanos()), pct(t.stalledNanos() / span),
+                        Durations.format(t.stalledNanos()), Html.pct(t.stalledNanos() / span),
                         Durations.format(t.worstNanos()));
             }
             sb.append(summary.render("  "));
@@ -1422,27 +1403,12 @@ final class Text {
 
     /** How much of the estimate the counters cover, so the error above is read against the right total. */
     static String coverageNote(final AllocationReport r) {
-        return r.totalBytes() > 0 ? ", " + pct(r.countedCoverage()) + " of the estimate above" : "";
+        return r.totalBytes() > 0 ? ", " + Html.pct(r.countedCoverage()) + " of the estimate above" : "";
     }
 
     /** How a stall was found, for anything less exact than an event: {@code  [samples]}, {@code  [silence]}. */
     static String evidence(final Stall s) {
         return s.evidence() == Stall.Evidence.EVENT ? "" : " [" + s.evidence().name().toLowerCase(Locale.ROOT) + "]";
-    }
-
-    static String pct(final double share) {
-        return String.format(Locale.ROOT, "%.1f%%", share * 100);
-    }
-
-    /** {@code +25%}, {@code -96%}, {@code ×2349} beyond tenfold, {@code new} from nothing. */
-    static String ratio(final double r) {
-        if (Double.isInfinite(r)) {
-            return "new";
-        }
-        if (r >= 10) {
-            return String.format(Locale.ROOT, "×%.0f", r + 1);
-        }
-        return String.format(Locale.ROOT, "%+.0f%%", r * 100);
     }
 
     /**

@@ -154,12 +154,7 @@ public final class Live {
             final Args args = parse(c, Arrays.copyOfRange(argv, 2, separator), asks);
             final String[] question = separator == argv.length ? new String[0]
                     : Arrays.copyOfRange(argv, separator + 1, argv.length);
-            if (args.flag("help")) {
-                out.print(LiveOptions.usage(c, Main.VERSION));
-                return 0;
-            }
-            if (args.flag("version")) {
-                line(out, "jfrq-live " + Main.VERSION);
+            if (helpOrVersion(c, args)) {
                 return 0;
             }
             if (!args.positional().isEmpty()) {
@@ -328,18 +323,26 @@ public final class Live {
         return argv.length;
     }
 
+    /** Prints the command's help or the version when {@code args} ask for one, and says whether it did. */
+    private boolean helpOrVersion(final LiveOptions.Command c, final Args args) {
+        if (args.flag("help")) {
+            out.print(LiveOptions.usage(c, Main.VERSION));
+            return true;
+        }
+        if (args.flag("version")) {
+            line(out, "jfrq-live " + Main.VERSION);
+            return true;
+        }
+        return false;
+    }
+
     /**
      * {@code jfrq-live <command> ...} without the pid: the command's help or the version when
      * asked for, else the usage error that names the missing pid.
      */
     private int withoutPid(final LiveOptions.Command c, final String[] argv) {
         final Args args = parse(c, Arrays.copyOfRange(argv, 1, separator(argv, 1)), new ArrayList<>());
-        if (args.flag("help")) {
-            out.print(LiveOptions.usage(c, Main.VERSION));
-            return 0;
-        }
-        if (args.flag("version")) {
-            line(out, "jfrq-live " + Main.VERSION);
+        if (helpOrVersion(c, args)) {
             return 0;
         }
         throw new Args.UsageException(c.name() + " needs the JVM's pid first: jfrq-live <pid> " + c.name());
