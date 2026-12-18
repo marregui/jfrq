@@ -12,6 +12,13 @@ Use this when JVM CPU is high and you want to decide which family and call path 
 
 ## 2. Run it and read the answer
 
+Use the thread selector from `info` to narrow Java samples. The second command reads native samples instead.
+
+```sh
+jfrq hot my.jfr --thread 'event-loop-*-*' --lines --top 4
+jfrq hot my.jfr --native --top 4
+```
+
 <!-- Final-build capture: hot and hot-native. -->
 
 Start with the family with the most samples. A site is the method chosen to name a group of stacks. By default it is the innermost method outside the JDK. The code below that method can show which component a framework called. The leaf is the innermost observed method. The timeline counts observations in equal-width time intervals called buckets.

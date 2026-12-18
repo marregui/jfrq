@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="860" height="456" viewBox="0 0 860 456"
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="482" viewBox="0 0 860 482"
      role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
   <title id="title">One question, with its evidence</title>
-  <desc id="description">Nine questions map to their jfrq commands and the JFR evidence that answers them.</desc>
+  <desc id="description">Ten questions map to their jfrq commands and the JFR evidence that answers them.</desc>
   <defs>
     <radialGradient id="ground" cx=".28" cy="0" r="1">
       <stop stop-color="#1B1B1B"/>
       <stop offset="1" stop-color="#121212"/>
     </radialGradient>
   </defs>
-  <rect width="860" height="456" rx="10" fill="url(#ground)"/>
+  <rect width="860" height="482" rx="10" fill="url(#ground)"/>
   <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · THE WHOLE PICTURE</text>
   <text x="36" y="76" fill="#E8E8E8" font-size="31" font-weight="300">One question, with its evidence</text>
   <path d="M36 96H824" stroke="#424850"/>
@@ -17,7 +17,7 @@
   <text x="350" y="122" fill="#E7C55A">COMMAND</text>
   <text x="486" y="122">JFR EVIDENCE</text>
 </g>
-<rect x="334" y="134" width="132" height="233" rx="4" fill="#2A2519"/>
+<rect x="334" y="134" width="132" height="259" rx="4" fill="#2A2519"/>
 <text x="42" y="151" fill="#E8E8E8" font-size="15">What did this file capture?</text>
 <text x="350" y="151" fill="#E7C55A" font-size="15" font-family="Menlo, Consolas, monospace">info</text>
 <text x="486" y="151" fill="#CBD0D6" font-size="15">Event counts, threads and active settings</text>
@@ -54,12 +54,16 @@
 <text x="350" y="359" fill="#E7C55A" font-size="15" font-family="Menlo, Consolas, monospace">io</text>
 <text x="486" y="359" fill="#CBD0D6" font-size="15">File and socket reads and writes</text>
 <path d="M36 367H824" stroke="#3B3D40"/>
-<text x="42" y="394" fill="#E8E8E8" font-size="15">Start with a finished recording, or take a dump with <tspan fill="#E7C55A" font-family="Menlo, Consolas, monospace">jfrq-live</tspan>.</text>
-<rect x="36" y="427" width="12" height="12" rx="2" fill="#E7C55A"/>
-<text x="56" y="438" fill="#CBD0D6" font-size="13">Command</text>
-<rect x="152" y="427" width="12" height="12" rx="2" fill="#AEB6C1"/>
-<text x="172" y="438" fill="#CBD0D6" font-size="13">Recorded evidence</text>
+<text x="42" y="385" fill="#E8E8E8" font-size="15">When did the recorded activity occur?</text>
+<text x="350" y="385" fill="#E7C55A" font-size="15" font-family="Menlo, Consolas, monospace">timeline</text>
+<text x="486" y="385" fill="#CBD0D6" font-size="15">CPU samples, GC, allocation and lock waits</text>
+<path d="M36 393H824" stroke="#3B3D40"/>
+<text x="42" y="420" fill="#E8E8E8" font-size="15">Start with a finished recording, or take a dump with <tspan fill="#E7C55A" font-family="Menlo, Consolas, monospace">jfrq-live</tspan>.</text>
+<rect x="36" y="453" width="12" height="12" rx="2" fill="#E7C55A"/>
+<text x="56" y="464" fill="#CBD0D6" font-size="13">Command</text>
+<rect x="152" y="453" width="12" height="12" rx="2" fill="#AEB6C1"/>
+<text x="172" y="464" fill="#CBD0D6" font-size="13">Recorded evidence</text>
 
-  <path d="M36 413H824" stroke="#424850"/>
-  <text x="824" y="439" text-anchor="end" fill="#AEB6C1" font-size="13">jfrq · README</text>
+  <path d="M36 439H824" stroke="#424850"/>
+  <text x="824" y="465" text-anchor="end" fill="#AEB6C1" font-size="13">jfrq · README</text>
 </svg>

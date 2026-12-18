@@ -1,5 +1,11 @@
 # Design: `stalls`
 
+![Blocking events, stack samples and GC pauses help explain time between a thread’s idle points.](../images/jfrq-design-stalls.svg)
+
+## In one paragraph
+
+`stalls` finds gaps between a selected thread’s idle points and looks for blocking events, stack samples and JVM pauses within them. It reports the time it can explain and leaves the rest unexplained.
+
 Part of the [design](README.md). How `stalls` decides when a thread did not return to its idle point, from which evidence, and how far the sampling can be trusted.
 
 - [1. Idle detection](#1-idle-detection)
@@ -414,3 +420,8 @@ row's analysis there: 296 park and monitor stalls, each read across 435 threads.
 On the 24 reports of `stalls --thread 'AWT-EventQueue-*'` and `--thread '*'` over twelve
 recordings (four 30-minute windows and two more files of that application, six of a server), the output is unchanged but for these lines.
 
+## Where next
+
+- [Run `stalls`](../commands/stalls.md)
+- [See how contention is attributed to locks](locks.md)
+- [Design index](README.md)

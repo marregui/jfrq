@@ -1275,10 +1275,27 @@ class MainTest {
 
     /// The allocation column splits the window's own estimate across the buckets, a thread's first sample
     /// left out by what the whole window knows of its start: its buckets add up to `alloc` on that window.
+    /// The window starts after the recording's first millisecond bucket that allocated, so it cuts into the
+    /// burst wherever it landed: a fixed `+0.05s` found the burst over on a loaded machine.
     @Test
     void timelineAllocationAddsUpToAllocOnTheWindow() {
         final String file = recording.toString();
-        final List<String> options = List.of("--from", "+0.05s", "--bucket", "100ms");
+        final Map<String, Object> whole = JsonParser.object(json("timeline", file, "--bucket", "1ms"));
+        final List<Object> wholeBytes = list(map(whole, "allocationBytes"), "values");
+        int first = -1;
+        int allocating = 0;
+        for (int i = 0; i < wholeBytes.size(); i++) {
+            if (((Number) wholeBytes.get(i)).longValue() > 0) {
+                allocating++;
+                if (first < 0) {
+                    first = i;
+                }
+            }
+        }
+        // Two allocating buckets stay in the window, so one left-out first sample cannot empty it.
+        assertTrue(allocating > 2, whole.toString());
+        final String from = (String) object(list(whole, "buckets").get(first + 1)).get("start");
+        final List<String> options = List.of("--from", from, "--bucket", "100ms");
         final Map<String, Object> timeline = JsonParser.object(json(argv("timeline", file, options)));
         final List<Object> values = list(map(timeline, "allocationBytes"), "values");
         assertTrue(values.size() > 1, timeline.toString());
@@ -1286,7 +1303,7 @@ class MainTest {
         for (final Object v : values) {
             sum += ((Number) v).longValue();
         }
-        final long alloc = count(JsonParser.object(json("alloc", file, "--from", "+0.05s")), "estimatedBytes");
+        final long alloc = count(JsonParser.object(json("alloc", file, "--from", from)), "estimatedBytes");
         assertTrue(alloc > 0, timeline.toString());
         assertEquals(alloc, sum, timeline.toString());
     }

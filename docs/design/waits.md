@@ -1,5 +1,11 @@
 # Design: `waits`
 
+![Monitor waits and thread parks give counts and durations by waited-on class, thread and stack site.](../images/jfrq-design-waits.svg)
+
+## In one paragraph
+
+`waits` counts recorded monitor waits and parks and groups their durations by class, waiting thread and site. Threads can wait at the same time, so the sum of their waits can exceed the window length.
+
 Part of the [design](README.md). How `waits` turns monitor waits and parks into what
 threads waited on, from the waiting thread's side, split by the code that waited.
 
@@ -63,3 +69,9 @@ with `--timing`, no filter, median of three runs, against `info` on the same fil
 18.4 s in 1,660, `MovableTabs.paint` 6.84 s in 681, `LockVeil$1.paint` 3.03 s in 313; `jfrq
 waits --thread AWT-EventQueue-0 --class '*ReentrantLock$NonfairSync' --app dev.example`
 gives the same rows.
+
+## Where next
+
+- [Run `waits`](../commands/waits.md)
+- [See how lock contention is separated from other waits](locks.md)
+- [Design index](README.md)

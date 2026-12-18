@@ -72,7 +72,7 @@ import dev.jfrq.core.waits.WaitReport;
  */
 public final class Main {
 
-    public static final String VERSION = "0.2.1";
+    public static final String VERSION = "0.3.0";
 
     /** Words people reach for that name no command, each with the command that answers it. */
     private static final Map<String, String> MEANT = Map.of(

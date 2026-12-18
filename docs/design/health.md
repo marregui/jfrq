@@ -1,5 +1,11 @@
 # Design: `health`
 
+![GC, heap, throwable and VM operation events feed a report that shows the evidence behind each finding.](../images/jfrq-design-health.svg)
+
+## In one paragraph
+
+`health` uses JFR events and JVM statistics to report GC pauses, heap readings, VM operations and throwables. Each finding names the evidence that triggered it.
+
 Part of the [design](README.md). What `health` reads from the JVM's own reporting, what it calls a finding, and what the recording cannot show.
 
 The other commands answer a question about a problem already seen. A four-minute window
@@ -212,3 +218,9 @@ The newest chunk is the one the JVM was writing: unfinished, and unreadable by t
 assembled file for it and names the size to cut it to, which keeps the finished chunks: on a
 broker node killed at 14 minutes, three chunks assembled and cut read as 9m51s. A repository
 of one chunk holds nothing readable, and the hint says so.
+
+## Where next
+
+- [Run `health`](../commands/health.md)
+- [Check what the recording captured](info.md)
+- [Design index](README.md)

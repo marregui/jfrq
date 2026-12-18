@@ -12,6 +12,14 @@ Use this for a first JVM-wide assessment or to see whether a symptom is concentr
 
 ## 2. Run it and read the answer
 
+Start with the JVM-wide answer. The next command focuses on I/O exceptions. The last emits JSON.
+
+```sh
+jfrq health my.jfr --lines --top 4
+jfrq health my.jfr --throwable java.io.IOException --lines --sites 1 --top 4
+jfrq health my.jfr --json
+```
+
 <!-- Final-build capture: health, health-throwable and health-json. -->
 
 Read the time span and findings first. In the GC section, compare pause time and heap readings. A throwable is a Java exception or error. For a single recording, `--throwable GLOB` lists the call paths that created matching classes, below the constructors. Use `--sites N` to set the length of those lists and the humongous allocation site list. Both options require one recording. With several recordings, read each comparison row with its own window.

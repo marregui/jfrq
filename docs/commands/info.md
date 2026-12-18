@@ -12,6 +12,13 @@ Use the event counts to check whether the evidence required by another command i
 
 ## 2. Run it and read the answer
 
+Open your recording as `my.jfr`, then use the selector printed for the threads you want to inspect.
+
+```sh
+jfrq info my.jfr
+jfrq info my.jfr --thread 'event-loop-*-*'
+```
+
 <!-- Final-build capture: info and info-thread. -->
 
 Read the recording span before comparing counts. In the thread table, `Seen` counts threads named by events. The census gives the number of platform threads alive at each edge, as well as starts and ends between them. Copy the printed family selector for `--thread` and check for a note naming other families it also matches. With that option, the starts section gives the busiest 100 ms and 1 s stretches and the code that started the matching threads.

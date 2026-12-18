@@ -1,5 +1,11 @@
 # Design: `procs`
 
+![Process-start events supply the command line, thread and stack for launch counts and caller sites.](../images/jfrq-design-procs.svg)
+
+## In one paragraph
+
+`procs` counts process starts from the recorded command lines and uses the launching threads and stacks to show where they came from. Each event represents a successful start.
+
 Part of the [design](README.md). How `procs` turns process-start events into which
 processes a JVM started, how often, from which threads and from which code.
 
@@ -46,3 +52,9 @@ thread and stack in `finish()`. Measured with `--timing`, median of three runs, 
 **Checked against.** An independent count with `jfr print --events jdk.ProcessStart`
 matched all 464 launches in the first example. The basename counts were 421, 30, 7, 5 and 1.
 The event thread and stack agreed with the caller shown by `procs`.
+
+## Where next
+
+- [Run `procs`](../commands/procs.md)
+- [Check which events the recording contains](info.md)
+- [Design index](README.md)

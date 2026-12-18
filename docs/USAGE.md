@@ -137,6 +137,10 @@ the header span in text, HTML and JSON.
 For a live dump, the recording's boundaries come from the file written by `jfrq-live`.
 Put `--from` and `--to` on the question after `--` to narrow the answer within that file.
 
+```sh
+jfrq info my.jfr --from +1s --to +3s --top 5
+```
+
 <!-- Final-build capture: usage-window. -->
 
 ### Time buckets
@@ -169,6 +173,10 @@ for the machine-readable form.
 ## 9. `waits`
 
 [Read notification waits and parks from the waiting thread's side](commands/waits.md).
+
+```sh
+jfrq waits my.jfr --thread 'event-loop-*-*' --app java.util.concurrent --top 3
+```
 
 <!-- Final-build capture: usage-waits. -->
 
