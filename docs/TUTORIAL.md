@@ -40,10 +40,6 @@ the `java` on the `PATH` when it is not.
   no throttling of socket and file events, 10 ms sampling, 1000 allocation samples per
   second).
 
-```
-netty-demo --scenario lock --duration 15s --out demo-lock.jfr
-```
-
 The scenarios:
 
 | Scenario | The bug | What the loop does |
@@ -285,7 +281,7 @@ STALLS >= 50.0 ms: 45 found, showing 1, longest first
         ... 1 more
         at dev.jfrq.demo.RequestHandler.lookup(RequestHandler.java:77)
         ... 25 more
-...
+... [output elided]
 ```
 
 45 lookups, 45 stalls: each lookup is found, and no stall is reported without one. The
@@ -439,6 +435,7 @@ $ jfrq stalls demo-alloc.jfr --thread 'event-loop-*' --gap 10ms
 JVM-WIDE PAUSES >= gap (stop every thread)
   +0.249s 15:24:28.267Z   13.3 ms  GC pause: GC Pause (gcId 10)
   +0.448s 15:24:28.466Z   17.0 ms  GC pause: GC Pause (gcId 11)
+... [output elided]
 ```
 
 On this machine G1 keeps young pauses under 50 ms, so at the default gap there is
@@ -482,18 +479,21 @@ attached to a ticket as is.
 1. Record with the thresholds shown in [RECORDING.md](RECORDING.md), or at least with
    the `profile` settings. With the `default` settings the monitor threshold is 20 ms and the sampler
    runs at 20 ms; `jfrq` still answers, and reports what such a recording cannot show.
-2. Find the loop's thread names with `jfrq info`. Netty names them after the
-   `DefaultThreadFactory` you gave it, or `nioEventLoopGroup-N-M` if you gave none.
-3. `jfrq stalls app.jfr --thread '<glob>'`. Read the warnings, then `BY VERDICT`, then
-   the top stalls.
+2. Run `jfrq info app.jfr` with your recording's path. In the thread table, find a
+   selector for your event loops. Netty uses the `DefaultThreadFactory` you gave it,
+   or names such as `nioEventLoopGroup-3-1` by default.
+3. Run `jfrq stalls app.jfr --thread '<glob>'` with that path and selector. Keep the
+   quotes around the selector. Read the warnings, then `BY VERDICT`, then the top stalls.
 4. If your loop idles somewhere other than a JDK selector, a Netty native transport, a
    park or `Object.wait`, tell `jfrq` what idle looks like:
    `--idle 'com\.acme\.Loop\.poll,com\.acme\.Queue\.take'`. The patterns are regular
    expressions that must match a whole `package.Class.method` (so `poll` alone matches
    nothing; `.*\.poll` does), tried against the innermost three frames; the list is
-   comma-separated, so a pattern cannot contain a comma; and they replace the defaults.
-   A sleep, `Object.wait` or park whose stack shows one of your frames is idle too, so a
-   loop that sleeps between polls is not reported as stalled in its own sleep.
+   comma-separated, so a pattern cannot contain a comma. These patterns replace the
+   defaults for selectors, Netty transports, park and `Object.wait`. A sleep, wait
+   or park beneath a matching frame counts as idle. Worker queue waits, AWT event
+   waits and completed timer waits still stay separate. Use `--idle none` to turn
+   off all these rules.
 5. For locks and allocation the thread filter is optional; both commands look at the
    whole recording by default.
 6. `jfrq health app.jfr` before you have a question: what the JVM reported about itself

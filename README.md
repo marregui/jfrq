@@ -43,9 +43,24 @@ export PATH="$PWD/jfrq-0.3.0/bin:$PATH"
 <!-- At publication, update all three zip references together. -->
 
 Put a recording named `my.jfr` in the current directory, or use its path in each command.
+If you need a sample, follow the [tutorial's Netty demo](docs/TUTORIAL.md#2-what-the-client-sees)
+to produce `demo-lock.jfr`, then use that path in the commands below.
 
 ```sh
 jfrq info my.jfr
+```
+
+This excerpt shows the thread family for a demo recording.
+
+```text
+... [output elided]
+Recording  my.jfr  15.1 s  starting 2026-12-18T09:41:08.270072Z
+... [output elided]
+THREADS (the names --thread matches)
+  Family                    Threads  Seen  At start  Started  Ended  At end   CPU  Example
+... [output elided]
+  event-loop-*-*                  2     2         0        2      0       2  0.3%  event-loop-3-1
+... [output elided]
 ```
 
 Check the time span and event settings. The thread table groups names such as `event-loop-1-2` and `event-loop-2-3` into a family and prints a selector such as `event-loop-*-*`. Each `*` matches any number of characters. Replace the selector below with the one printed for your threads and keep the quotes.
@@ -54,17 +69,38 @@ Check the time span and event settings. The thread table groups names such as `e
 jfrq stalls my.jfr --thread 'event-loop-*-*'
 ```
 
+The monitor accounts for the most stalled time in this run.
+
+```text
+... [output elided]
+BY VERDICT
+  Verdict          Stalls  Stalled   Worst
+  BLOCKED_MONITOR      46   7.08 s  170 ms
+... [output elided]
+   1  event-loop-3-2         +0.493s 09:41:08.763Z    170 ms  BLOCKED_MONITOR blocked on monitor dev.jfrq.demo.SessionRegistry@7755404460 held by housekeeper
+        at dev.jfrq.demo.SessionRegistry.touch(SessionRegistry.java:29)
+... [output elided]
+```
+
 If the stall names a contended monitor, a lock used by Java's `synchronized` code, follow up with `locks`. It shows the holder when JFR names one, where the waiter tried to acquire it, and any chain of threads waiting on one another.
 
 ```sh
 jfrq locks my.jfr --thread 'event-loop-*-*'
 ```
 
-<!-- Final build: add short verbatim excerpts for info, stalls and locks from the same generated recording. Read their evidence in printed order. -->
+The lock report names the same holder and shows the next lock it waited for.
+
+```text
+... [output elided]
+CONVOYS (the holder was itself blocked)
+  +0.493s 09:41:08.763Z  event-loop-3-2 waited 170 ms for dev.jfrq.demo.SessionRegistry@7755404460 held by housekeeper
+              -> housekeeper waited 19.0 ms for dev.jfrq.demo.Persistence@775545c8c0 held by persistence-flusher
+... [output elided]
+```
 
 If you need to make a recording of a running service, set `pid` to its JVM process ID and run `jcmd "$pid" JFR.start name=jfrq settings=profile duration=30s "filename=$PWD/my.jfr"`. The file is ready in your current directory when the recording finishes. See the [recording guide](docs/RECORDING.md) for settings, or the [live guide](docs/LIVE.md) to ask questions while the service runs.
 
-For a reproducible walkthrough, the [Netty demo](docs/TUTORIAL.md) lets you follow a known problem from its first symptom to the events behind it. To build jfrq from source, see [Build and install](docs/USAGE.md#2-build-and-install).
+To build jfrq from source, see [Build and install](docs/USAGE.md#2-build-and-install).
 
 ## Documentation
 
