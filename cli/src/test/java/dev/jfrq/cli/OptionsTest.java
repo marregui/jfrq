@@ -12,15 +12,21 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
+import org.commonmark.ext.gfm.tables.TableBlock;
+import org.commonmark.ext.gfm.tables.TableRow;
+import org.commonmark.ext.gfm.tables.TablesExtension;
+import org.commonmark.node.Code;
+import org.commonmark.node.Heading;
+import org.commonmark.node.Node;
+import org.commonmark.node.Text;
+import org.commonmark.parser.Parser;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// The command × option matrix, read from the registry the parser and help are built from:
@@ -179,8 +185,9 @@ class OptionsTest {
         assertTrue(unknown.err().contains("did you mean 'locks'?"), unknown.err());
     }
 
-    /// Each command's page in `docs/commands` carries the registry's options table, row for row: a
-    /// missing page, a missing row and an extra row all fail.
+    /// Each command's page in `docs/commands` shows the registry's options table, row for row, in its
+    /// Options section, as a reader sees the page: a missing page, a missing row, an extra row and a
+    /// table nothing renders all fail.
     @Test
     void eachCommandsPageHasTheRegistrysOptionsTable() throws IOException {
         // The module directory is the working directory of a Gradle test run.
@@ -188,11 +195,17 @@ class OptionsTest {
         for (final Options.Command c : Options.COMMANDS) {
             final Path page = pages.resolve(c.name() + ".md");
             assertTrue(Files.isRegularFile(page), "no page for " + c.name() + ": " + page);
-            final String text = Files.readString(page, StandardCharsets.UTF_8).replace("\r\n", "\n");
-            assertEquals(table(c), optionsTable(optionsSection(text)),
-                    page + " needs this options table, visible in its Options section, as it is, and no other row");
+            final String text = Files.readString(page, StandardCharsets.UTF_8);
+            assertEquals(optionsTables(OPTIONS + table(c)), optionsTables(text),
+                    page + " needs this options table, shown in its Options section, and no other row:\n" + table(c));
         }
     }
+
+    /// The heading the command pages give their Options section; the number is the section's.
+    private static final String OPTIONS = "## 3. Options\n\n";
+
+    /// A CommonMark parser with GFM tables, the Markdown GitHub renders.
+    private static final Parser MARKDOWN = Parser.builder().extensions(List.of(TablesExtension.create())).build();
 
     /// The options table a command's page carries, as this test expects it: a pipe inside a cell is
     /// escaped, as GFM needs it to stay in the cell.
@@ -208,65 +221,85 @@ class OptionsTest {
         return text.replace("|", "\\|");
     }
 
-    /// The options table of a page: from its header row to the first line that is not a table row.
-    /// A line GFM renders in the table, indented, without its outer pipes or without any pipe, is
-    /// kept, so the comparison sees it: the table ends where GFM ends it, at a blank line or a line
-    /// that starts another block (a heading, a quote, a fence, a list item).
-    static String optionsTable(final String page) {
-        final int start = page.indexOf("| Option | What it does |\n");
-        if (start < 0) {
-            return "";
+    /// The tables a reader sees in a page's Options section (the level-2 heading `Options`, numbered
+    /// or not, up to the next level-2 heading), each as its rows of cell texts. The page is parsed,
+    /// not scanned, so whatever keeps a table from rendering (a comment, a fence, closed or not)
+    /// keeps it from this list too.
+    static List<List<List<String>>> optionsTables(final String page) {
+        final List<List<List<String>>> tables = new ArrayList<>();
+        boolean inOptions = false;
+        for (Node n = MARKDOWN.parse(page).getFirstChild(); n != null; n = n.getNext()) {
+            if (n instanceof final Heading h && h.getLevel() == 2) {
+                inOptions = text(h).matches("(\\d+\\. )?Options");
+            } else if (inOptions && n instanceof TableBlock) {
+                final List<List<String>> rows = new ArrayList<>();
+                rows(n, rows);
+                tables.add(rows);
+            }
+        }
+        return tables;
+    }
+
+    private static void rows(final Node n, final List<List<String>> rows) {
+        for (Node c = n.getFirstChild(); c != null; c = c.getNext()) {
+            if (c instanceof TableRow) {
+                final List<String> cells = new ArrayList<>();
+                for (Node cell = c.getFirstChild(); cell != null; cell = cell.getNext()) {
+                    cells.add(text(cell));
+                }
+                rows.add(cells);
+            } else {
+                rows(c, rows);
+            }
+        }
+    }
+
+    /// The text a node renders: its literal text and code spans, with the markup left out.
+    private static String text(final Node n) {
+        if (n instanceof final Text t) {
+            return t.getLiteral();
+        }
+        if (n instanceof final Code c) {
+            return c.getLiteral();
         }
         final StringBuilder sb = new StringBuilder();
-        for (final String line : page.substring(start).split("\n", -1)) {
-            if (line.isBlank() || line.strip().matches("(#|>|```|~~~|[-*+] |\\d+[.)] ).*")) {
-                break;
-            }
-            sb.append(line).append('\n');
+        for (Node c = n.getFirstChild(); c != null; c = c.getNext()) {
+            sb.append(text(c));
         }
         return sb.toString();
     }
 
-    /// What a reader sees of a page's Options section (`## Options` or `## 3. Options`, up to the next
-    /// `## ` heading): HTML comments (one never closed runs to the end) and fenced code blocks are
-    /// left out, as GFM does not render them as a table. A page without that section gives an empty
-    /// text.
-    static String optionsSection(final String page) {
-        final String visible = page.replaceAll("(?s)<!--.*?(-->|\\z)", "")
-                .replaceAll("(?ms)^ {0,3}(```|~~~).*?^ {0,3}\\1[^\n]*$", "");
-        final Matcher heading = Pattern.compile("(?m)^## (\\d+\\. )?Options$")
-                .matcher(visible);
-        if (!heading.find()) {
-            return "";
-        }
-        final int next = visible.indexOf("\n## ", heading.end());
-        return visible.substring(heading.end(), next < 0 ? visible.length() : next + 1);
-    }
-
-    /// A table a reader cannot see, or one outside the Options section, is no table: the page fails.
+    /// A table nothing renders, or one outside the Options section, is no table; a fence that only
+    /// shows comment markup hides nothing after it.
     @Test
     void aHiddenOrMisplacedTableIsNoTable() {
         final String full = table(Options.IO);
-        final String shown = "# io\n\n## 3. Options\n\n" + full + "\n## 4. More\n";
-        assertEquals(full, optionsTable(optionsSection(shown)));
-        assertEquals("", optionsTable(optionsSection("# io\n\n## 3. Options\n\n<!--\n" + full + "\n-->\n")));
-        assertEquals("", optionsTable(optionsSection("# io\n\n## 3. Options\n\n<!--\n" + full)));
-        assertEquals("", optionsTable(optionsSection("# io\n\n## 3. Options\n\n```\n" + full + "```\n")));
-        assertEquals("", optionsTable(optionsSection("# io\n\n## 3. Options\n\nnone\n\n## 4. More\n\n" + full)));
-        assertEquals("", optionsTable(optionsSection("# io\n\n" + full)));
+        final List<List<List<String>>> shown = optionsTables(OPTIONS + full);
+        assertEquals(1, shown.size());
+        assertEquals(Options.IO.all().size() + 1, shown.getFirst().size());
+        assertEquals(shown, optionsTables("# io\n\n" + OPTIONS + full + "\n## 4. More\n"));
+        assertEquals(shown, optionsTables("# io\n\n## Options\n\n" + full));
+        assertEquals(shown, optionsTables(OPTIONS + "```\n<!--\n```\n\n" + full));
+        assertEquals(List.of(), optionsTables(OPTIONS + "<!--\n" + full + "\n-->\n"));
+        assertEquals(List.of(), optionsTables(OPTIONS + "<!--\n" + full));
+        assertEquals(List.of(), optionsTables(OPTIONS + "```\n" + full + "```\n"));
+        assertEquals(List.of(), optionsTables(OPTIONS + "```\n" + full));
+        assertEquals(List.of(), optionsTables(OPTIONS + "none\n\n## 4. More\n\n" + full));
+        assertEquals(List.of(), optionsTables("# io\n\n" + full));
     }
 
-    /// The table a page carries is the bounded block, so a missing row and an extra row both differ.
+    /// The table a page carries is the whole rendered table, so a missing row and an extra row both
+    /// differ, whatever form the extra row takes.
     @Test
     void aPageWithARowMissingOrAddedDoesNotPass() {
         final String full = table(Options.LOCKS);
+        final List<List<List<String>>> expected = optionsTables(OPTIONS + full);
         final String min = full.lines().filter(l -> l.startsWith("| `--min")).findFirst().orElseThrow() + "\n";
-        assertEquals(full, optionsTable("# locks\n\n" + full + "\nmore text\n"));
-        assertFalse(full.equals(optionsTable(full.replace(min, ""))));
-        assertFalse(full.equals(optionsTable(full + "| `--invented` | nothing |\n")));
-        assertFalse(full.equals(optionsTable(full + " | `--invented` | nothing |\n")));
-        assertFalse(full.equals(optionsTable(full + "`--invented` | nothing\n")));
-        assertFalse(full.equals(optionsTable(full + "--invented\n")));
-        assertEquals(full, optionsTable(full + "## Examples | more\n"));
+        assertEquals(expected, optionsTables(OPTIONS + full + "\nmore text\n"));
+        assertNotEquals(expected, optionsTables(OPTIONS + full.replace(min, "")));
+        assertNotEquals(expected, optionsTables(OPTIONS + full + "| `--invented` | nothing |\n"));
+        assertNotEquals(expected, optionsTables(OPTIONS + full + " | `--invented` | nothing |\n"));
+        assertNotEquals(expected, optionsTables(OPTIONS + full + "`--invented` | nothing\n"));
+        assertNotEquals(expected, optionsTables(OPTIONS + full + "\n" + full));
     }
 }

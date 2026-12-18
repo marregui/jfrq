@@ -1,10 +1,14 @@
 [versions]
 # Checkstyle runs one rule, UnusedImports (config/checkstyle/checkstyle.xml).
 checkstyle = "14.3.0"
+# Test scope only (cli): the docs check reads a command page as a reader sees it.
+commonmark = "0.31.0"
 junit = "6.1.3"
 netty = "4.2.22.Final"
 
 [libraries]
+commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }
+commonmark-gfm-tables = { module = "org.commonmark:commonmark-ext-gfm-tables", version.ref = "commonmark" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit" }
 netty-transport = { module = "io.netty:netty-transport", version.ref = "netty" }

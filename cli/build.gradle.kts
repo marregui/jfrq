@@ -17,6 +17,8 @@ dependencies {
     implementation(project(":core"))
     testImplementation(libs.junit.jupiter)
     testImplementation(testFixtures(project(":core")))
+    testImplementation(libs.commonmark)
+    testImplementation(libs.commonmark.gfm.tables)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
