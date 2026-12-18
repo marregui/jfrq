@@ -33,19 +33,19 @@ flowchart TD
 their own empty queue. Ranked by duration they outrank every contended lock: in one 2m39s
 window of a loaded node, twelve idle pools filled both `LOCKS BY TOTAL WAIT` and `LONGEST
 WAITS`, and the one contended monitor (33.8 s across 1 028 waits) appeared in neither.
-So a park whose stack shows the *pool's own* idle frame goes to a `WAITING FOR WORK`
-section with its own total, and the contention sections are what is left.
+So a park whose stack shows the thread's own work-wait frame goes to a
+`WAITING FOR WORK` section with its own total.
 
 The patterns name that frame and nothing else: `ThreadPoolExecutor.getTask`,
 `ForkJoinPool.awaitWork`, `DelayedWorkQueue.take`, the common pool's
 `DelayScheduler.loop` (its thread only hands due tasks to the pool, so it parks nowhere
 else), Netty's `SingleThreadEventExecutor.takeTask`, logback's
-`AsyncAppenderBase$Worker.run`. Not the queue class: a request thread waiting for a reply
-on a `SynchronousQueue` is contention and looks identical one frame up. Not the worker loop either: `runWorker` is on the
-stack while a task is running too. Not `ForkJoinPool.managedBlock`: on JDK 25 every
-`CompletableFuture.get` and `join` and every untimed `Condition.await` blocks through it,
-so it is under a caller waiting for a result as often as under a worker waiting for work;
-listed, it filed 660 stalls of one loaded node's dispatchers as idleness. The frame that
+`AsyncAppenderBase$Worker.run`, and `java.awt.EventQueue.getNextEvent` when the AWT event
+thread is waiting for its next event. A request thread waiting for a reply on a
+`SynchronousQueue` is contention and looks identical one frame up. The stack also contains
+`runWorker` while a task is running. On JDK 25, `ForkJoinPool.managedBlock` appears beneath
+`CompletableFuture.get`, `join` and untimed `Condition.await`. Using it as an idle frame
+once classified 660 real dispatcher stalls as idle on a loaded node. The frame that
 decides sits below the park, the queue and that managed-blocker machinery —
 `ThreadPoolExecutor.getTask` is the eighth frame of an idle fixed pool on JDK 25 — so the
 innermost ten frames are examined rather than the three a sampled stack needs.
@@ -96,7 +96,7 @@ sequenceDiagram
     Note over L1: jfrq: held by housekeeper,<br/>handed on through event-loop-3-2
 ```
 
-`--thread`, `--min` and `--lock` apply *after* resolution, to what is listed, never to
+`--thread`, `--min` and `--class` apply *after* resolution, to what is listed, never to
 what is walked: the wait that names the real holder is usually a short one by a thread
 the question was not about, and a convoy is followed into whichever thread holds the
 lock and whichever lock that thread was waiting for. Convoys are listed for the waits
@@ -110,7 +110,7 @@ waiting. Co-waiters for the same lock are not links; they are already folded int
 **Every row carries a stack.** `LOCKS BY TOTAL WAIT` ranks by total, `LONGEST WAITS`
 by duration, so a lock made of thousands of short waits tops the first and never appears
 in the second, which is where stacks were printed; its row named the lock but not where
-it was waited on. Each row takes the stack of its own longest wait, listed under `WHERE THEY WAITED`, and `--lock`
+it was waited on. Each row takes the stack of its own longest wait, listed under `WHERE THEY WAITED`, and `--class`
 filters the whole report down to one lock by class or by `class@address`.
 
 **`--by-site` ranks the stack, not the instance.** One queue per in-flight request is as
@@ -120,7 +120,7 @@ With `--by-site` the ranking table is grouped the same way the stacks are — on
 stack, with the instance count, the summed wait and the longest of them — and the grouping
 runs over *every* lock rather than the top N, so a site spread across seventy-four
 instances outranks one big lock instead of being lost below it. It is an option rather
-than the default because the addresses are what `--lock` takes, and a report that never
+than the default because the addresses are what `--class` accepts for a single instance, and a report that never
 prints them cannot be narrowed to one. A site is the stack as it prints to six frames,
 whichever report asks, and both print it to that depth: when the text grouped at the six
 frames it prints and the HTML at its twelve, the same file gave the two reports different

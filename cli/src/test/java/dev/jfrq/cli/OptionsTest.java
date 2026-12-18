@@ -4,6 +4,7 @@
 package dev.jfrq.cli;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -176,13 +177,32 @@ class OptionsTest {
         assertTrue(unknown.err().contains("did you mean 'locks'?"), unknown.err());
     }
 
-    /// The options table a command's page carries, as this test expects it.
+    /// Each command's page in `docs/commands` carries the registry's options table, row for row: a
+    /// missing page, a missing row and an extra row all fail.
+    @Test
+    void eachCommandsPageHasTheRegistrysOptionsTable() throws IOException {
+        // The module directory is the working directory of a Gradle test run.
+        final Path pages = Path.of("").toAbsolutePath().getParent().resolve("docs").resolve("commands");
+        for (final Options.Command c : Options.COMMANDS) {
+            final Path page = pages.resolve(c.name() + ".md");
+            assertTrue(Files.isRegularFile(page), "no page for " + c.name() + ": " + page);
+            final String text = Files.readString(page, StandardCharsets.UTF_8).replace("\r\n", "\n");
+            assertEquals(table(c), optionsTable(text), page + " needs this options table, as it is, and no other row");
+        }
+    }
+
+    /// The options table a command's page carries, as this test expects it: a pipe inside a cell is
+    /// escaped, as GFM needs it to stay in the cell.
     static String table(final Options.Command c) {
         final StringBuilder sb = new StringBuilder("| Option | What it does |\n|---|---|\n");
         for (final Options.Use u : c.all()) {
-            sb.append("| `").append(u.option().spelled()).append("` | ").append(u.text()).append(" |\n");
+            sb.append("| `").append(cell(u.option().spelled())).append("` | ").append(cell(u.text())).append(" |\n");
         }
         return sb.toString();
+    }
+
+    private static String cell(final String text) {
+        return text.replace("|", "\\|");
     }
 
     /// The options table of a page: from its header row to the first line that is not a table row.

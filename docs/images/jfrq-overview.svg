@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="661" viewBox="0 0 1100 661"
+     role="img" aria-labelledby="title description" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <title id="title">jfrq commands and the JFR evidence behind them</title>
+  <desc id="description">Ten questions lead to the relevant jfrq command and its evidence. For example, locks uses monitor enters and parks to identify holders. A finished recording or a dump from a running JVM supplies the events.</desc>
+  <defs>
+    <radialGradient id="background" cx="50%" cy="45%" r="75%">
+      <stop offset="0" stop-color="#1B1B1B"/>
+      <stop offset="1" stop-color="#121212"/>
+    </radialGradient>
+  </defs>
+  <style>
+    .command { fill:#E7C55A; font: 16px Menlo, Consolas, monospace; }
+    .trace { fill:#C9CDD2; }
+    .rule { fill:none; stroke:#34373B; stroke-width:1; }
+  </style>
+  <rect width="1100" height="661" fill="url(#background)"/>
+  <text x="40" y="46" font-size="13" font-weight="500" fill="#E7C55A" letter-spacing="3">JFRQ · THE WHOLE PICTURE</text>
+  <text x="40" y="78" font-size="25" font-weight="300" fill="#E8E8E8">Ten questions you can ask a JFR recording</text>
+
+  <g fill="#AEB6C1" font-size="13" font-weight="500" letter-spacing="2">
+    <text x="54" y="121">QUESTION</text>
+    <text x="440" y="121" fill="#E7C55A">COMMAND</text>
+    <text x="624" y="121">JFR EVIDENCE</text>
+  </g>
+  <path d="M40 134H1060" class="rule"/>
+  <rect x="423" y="135" width="167" height="361" fill="#232016"/>
+  <g fill="#E8E8E8" font-size="17">
+<text x="54" y="160">What did this file capture?</text>
+<text x="440" y="160" class="command">info</text>
+<text x="624" y="160" class="trace">Event counts, threads and active settings</text>
+<path d="M40 172H1060" class="rule"/>
+<text x="54" y="196">Where did Java run?</text>
+<text x="440" y="196" class="command">hot</text>
+<text x="624" y="196" class="trace">Execution samples and sampled stacks</text>
+<path d="M40 208H1060" class="rule"/>
+<text x="54" y="232">Which processes did the JVM launch?</text>
+<text x="440" y="232" class="command">procs</text>
+<text x="624" y="232" class="trace">Process-start events and caller stacks</text>
+<path d="M40 244H1060" class="rule"/>
+<text x="54" y="268">Where did threads wait or park?</text>
+<text x="440" y="268" class="command">waits</text>
+<text x="624" y="268" class="trace">Monitor waits and thread parks</text>
+<path d="M40 280H1060" class="rule"/>
+<text x="54" y="304">Which code allocated?</text>
+<text x="440" y="304" class="command">alloc</text>
+<text x="624" y="304" class="trace">Allocation samples and JVM counters</text>
+<path d="M40 316H1060" class="rule"/>
+<text x="54" y="340">Who held the lock?</text>
+<text x="440" y="340" class="command">locks</text>
+<text x="624" y="340" class="trace">Monitor enters, parks and holder evidence</text>
+<path d="M40 352H1060" class="rule"/>
+<text x="54" y="376">Why did the event loop stop?</text>
+<text x="440" y="376" class="command">stalls</text>
+<text x="624" y="376" class="trace">Blocking events, samples and GC pauses</text>
+<path d="M40 388H1060" class="rule"/>
+<text x="54" y="412">What concerns did the JVM report?</text>
+<text x="440" y="412" class="command">health</text>
+<text x="624" y="412" class="trace">GC, heap readings, CPU and throwables</text>
+<path d="M40 424H1060" class="rule"/>
+<text x="54" y="448">Which I/O calls took time?</text>
+<text x="440" y="448" class="command">io</text>
+<text x="624" y="448" class="trace">File and socket reads and writes</text>
+<path d="M40 460H1060" class="rule"/>
+<text x="54" y="484">When did the activity occur?</text>
+<text x="440" y="484" class="command">timeline</text>
+<text x="624" y="484" class="trace">CPU samples, pauses, allocation and lock waits</text>
+<path d="M40 496H1060" class="rule"/>
+  </g>
+
+  <rect x="40" y="522" width="1020" height="54" rx="8" fill="#1E1E1E" stroke="#747B84"/>
+  <text x="55" y="555" class="trace" font-size="17">Read a finished JFR file, or dump one from a running JVM with <tspan class="command">jfrq-live</tspan>.</text>
+
+  <path d="M40 602H1060" class="rule"/>
+  <rect x="40" y="622" width="14" height="14" rx="3" fill="#E7C55A"/>
+  <text x="62" y="634" class="trace" font-size="14">jfrq command</text>
+  <rect x="204" y="622" width="14" height="14" rx="3" fill="#AEB6C1"/>
+  <text x="226" y="634" class="trace" font-size="14">Evidence recorded by JFR</text>
+  <text x="1060" y="634" text-anchor="end" fill="#9AA0A6" font-size="13" letter-spacing="1">jfrq · README</text>
+</svg>

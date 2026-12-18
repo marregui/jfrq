@@ -98,7 +98,7 @@ reading is left out too, and the line under the table counts both kinds.
 **Starts of `--thread`.** `info --thread GLOB` counts the starts of the matching threads, the
 most in any 100 ms and in any second (a window is half open, so two starts one window apart
 are in different windows) and when, and groups them by creator: the innermost frame outside
-the JDK in the starting thread's stack, the rule `alloc --sites` uses, since `Thread.start`
+the JDK in the starting thread's stack, the default naming rule `alloc` uses, since `Thread.start`
 and a pool's `addWorker` are the same for every pool. The stack shown starts at that frame.
 The threads that ran a creator are listed in name order (ties by thread id), so two runs over
 one file print the same list and fold the same pools when it is over the cap.
