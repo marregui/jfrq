@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import dev.jfrq.core.jfr.Absent;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.report.Series;
@@ -17,7 +18,7 @@ import dev.jfrq.core.util.Durations;
 /**
  * What threads waited on, from their own side: {@code jdk.JavaMonitorWait} and
  * {@code jdk.ThreadPark} by the class waited on, by site and by the frame below the site. Every
- * time counts only the part inside the recording's span, and every list is ranked by that time,
+ * time counts what {@link RecordingInfo#clip} keeps of it, and every list is ranked by that time,
  * most first, then by name ({@code docs/design/waits.md}).
  *
  * @param info       the recording
@@ -26,10 +27,11 @@ import dev.jfrq.core.util.Durations;
  * @param totalNanos the time of every wait reported
  * @param waits      how many waits are reported
  * @param clipped    how many of them {@link RecordingInfo#clip} cut, counted for the part it keeps
+ * @param outside    the waits a whole read counted with time outside the span the file states
  * @param classes    the waits by event type and class waited on
  */
 public record WaitReport(RecordingInfo info, String siteKey, long minNanos, long totalNanos, long waits, long clipped,
-        List<Monitor> classes) {
+        OutsideSpan outside, List<Monitor> classes) {
 
     /** How many classes were waited on: a class waited on and parked on is one, though it is two rows. */
     public int distinctClasses() {
@@ -53,8 +55,7 @@ public record WaitReport(RecordingInfo info, String siteKey, long minNanos, long
 
     /** What text and HTML say of the {@link #clipped} waits; only printed when there are any. */
     public String clippedNote() {
-        return clipped + (clipped == 1 ? " wait " : " waits ") + info.clippedWhat() + "; only the part inside "
-                + info.spanName() + " is counted";
+        return clipped + (clipped == 1 ? " wait " : " waits ") + info.clippedWhat() + "; " + info.clippedRule();
     }
 
     /** The event a wait came from; JSON names it by the constant's name. */

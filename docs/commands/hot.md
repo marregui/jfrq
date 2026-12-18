@@ -27,8 +27,8 @@ Start with the family with the most samples. A site is the method chosen to name
 | `--lines` | name each frame a site is named by with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name; the code below a site and the leaf methods too |
 | `--native` | count native samples instead of Java samples: where threads were in native code, from jdk.NativeMethodSample; not CPU use. The rows are the same; a native sample's leaf is its native method |
 | `--top N` | rows per table (default 15); a table cut short says how many rows it has |
-| `--from TIME` | answer for the recording from TIME on: +D after its start, -D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses the edge counts for its part inside |
-| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from |
+| `--from TIME` | answer for the recording from TIME on: +D after its start, -D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses the edge counts for its part inside. Either --from or --to makes the read a window cut at both edges, even one as long as the recording |
+| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from, and a window as it says |
 | `--html FILE` | also write a self-contained HTML report (never over a recording read) |
 | `--json` | print the answer as one JSON document instead of text: stable field names, units in the names, UTC instants (docs/JSON.md) |
 | `--timing` | print how long reading and analysing took, to stderr |

@@ -20,7 +20,7 @@ Start with the locks ranked by total wait time. A lock's sites show where waiter
 
 | Option | What it does |
 |---|---|
-| `--min D` | ignore waits shorter than D (default 0; e.g. 10ms); a wait that crosses an end of the recording counts only the part inside it |
+| `--min D` | ignore waits shorter than D (default 0; e.g. 10ms); a wait that began before the recording counts from its start, and one that runs past its end counts whole |
 | `--thread GLOB` | only waits by threads matching GLOB (e.g. 'event-loop-*,worker-?') |
 | `--idle REGEX` | comma-separated regexes naming the frame of a pool waiting for work; those parks are reported apart from contention, as is any lock one thread sits on for most of the recording with nobody holding it. 'none' reports every park as contention (default: the JDK pools, Netty, logback) |
 | `--class GLOB` | only these locks, by class or by one instance as 'CLASS@ADDRESS' (e.g. 'java.lang.Object@714697020', '*Registry') |
@@ -30,8 +30,8 @@ Start with the locks ranked by total wait time. A lock's sites show where waiter
 | `--sites N` | sites each lock was waited for from, listed under it (default 4); the rest are summed on one line. --top ranks the locks; --json lists --top sites |
 | `--lines` | name each frame a site is named by with its line number, e.g. 'com.example.Handler.run:123'; a frame with no line number (native, hidden) keeps its plain name, in the sites each lock was waited for from |
 | `--top N` | rows per table (default 15); a table cut short says how many rows it has |
-| `--from TIME` | answer for the recording from TIME on: +D after its start, -D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses the edge counts for its part inside |
-| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from |
+| `--from TIME` | answer for the recording from TIME on: +D after its start, -D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses the edge counts for its part inside. Either --from or --to makes the read a window cut at both edges, even one as long as the recording |
+| `--to TIME` | answer for the recording up to TIME, not included; the same forms as --from, and a window as it says |
 | `--html FILE` | also write a self-contained HTML report (never over a recording read) |
 | `--json` | print the answer as one JSON document instead of text: stable field names, units in the names, UTC instants (docs/JSON.md) |
 | `--timing` | print how long reading and analysing took, to stderr |

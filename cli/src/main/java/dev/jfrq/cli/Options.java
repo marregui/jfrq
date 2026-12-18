@@ -26,9 +26,10 @@ public final class Options {
     public static final Option TOP = new Option("top", "N", "rows per table (default 15)");
     static final Option FROM = new Option("from", "TIME", "answer for the recording from TIME on: +D after its start, "
             + "-D before its end, HH:MM[:SS] (UTC) or an instant such as 2026-09-22T15:15:00Z; an event that crosses "
-            + "the edge counts for its part inside");
+            + "the edge counts for its part inside. Either --from or --to makes the read a window cut at both "
+            + "edges, even one as long as the recording");
     static final Option TO = new Option("to", "TIME", "answer for the recording up to TIME, not included; the same "
-            + "forms as --from");
+            + "forms as --from, and a window as it says");
     static final Option HTML = new Option("html", "FILE",
             "also write a self-contained HTML report (never over a recording read)");
     static final Option JSON = new Option("json", null, "print the answer as one JSON document instead of text: stable "
@@ -53,9 +54,9 @@ public final class Options {
             + "that does not, and the report says the width it used. An event that spans buckets counts in each for "
             + "its part");
     static final Option MIN = new Option("min", "D", "ignore waits shorter than D (default 0; e.g. 10ms); a wait that "
-            + "crosses an end of the recording counts only the part inside it");
+            + "began before the recording counts from its start, and one that runs past its end counts whole");
     static final Option GAP = new Option("gap", "D", "a stall is at least D without returning to idle (default 50ms); "
-            + "a block that crosses an end of the recording counts only the part inside it");
+            + "a block that began before the recording counts from its start, and one that runs past its end counts whole");
     static final Option IDLE = new Option("idle", "REGEX", "comma-separated regexes for what is idle; 'none' for no "
             + "idle rule");
     static final Option BY_SITE = new Option("by-site", null, "rank one row per stack rather than per lock instance: "
@@ -110,8 +111,8 @@ public final class Options {
             use(THREAD, "only waits by threads matching GLOB (e.g. 'AWT-EventQueue-*')"),
             use(CLASS, "only waits on these classes: the monitor's class for a wait, the blocker's for a park (e.g. "
                     + "'*QueueFlusher,*ReentrantLock*'); a park with no blocker is '(no blocker object)'"),
-            use(APP, APP.meaning() + "; under each site, the code below it as hot splits it. A wait that crosses an "
-                    + "end of the recording counts only the part inside it"),
+            use(APP, APP.meaning() + "; under each site, the code below it as hot splits it. A wait that began "
+                    + "before the recording counts from its start, and one that runs past its end counts whole"),
             use(SITES, "sites listed per class (default 4); the rest are summed on one line. --top ranks the "
                     + "classes; --json lists --top sites"),
             use(MIN),

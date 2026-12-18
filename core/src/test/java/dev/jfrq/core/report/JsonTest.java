@@ -16,6 +16,7 @@ import dev.jfrq.core.alloc.AllocationReport;
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.health.HealthReport;
 import dev.jfrq.core.health.ThreadCpu;
+import dev.jfrq.core.jfr.OutsideSpan;
 import dev.jfrq.core.jfr.RecordingInfo;
 import dev.jfrq.core.locks.ContentionReport;
 import dev.jfrq.core.model.Frame;
@@ -324,7 +325,8 @@ class JsonTest {
                                 new RecordingInfo.Setting(500 * MS, "threshold", "0 ns"))));
 
         final Map<String, Object> waits = JsonParser.object(Json.waits(
-                new WaitReport(info, SiteKey.culpritMethod().description(), 0, 0, 0, 0, List.of()), 5, "9.9.9"));
+                new WaitReport(info, SiteKey.culpritMethod().description(), 0, 0, 0, 0, OutsideSpan.NONE,
+                        List.of()), 5, "9.9.9"));
         assertEquals(List.of(Map.of("atOffsetNanos", 0L, "value", "20 ms"),
                 Map.of("atOffsetNanos", 500 * MS, "value", "0 ns")),
                 map(waits, "thresholdChanges").get("jdk.ThreadPark"));
