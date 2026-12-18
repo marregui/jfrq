@@ -68,11 +68,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Runs every command against one small recording made once for the class: a named loop
- * thread that idles, sleeps, burns CPU and blocks on a monitor, plus an allocating thread,
- * and a thread that waits on a monitor and starts one process.
- */
+/// Runs every command against one small recording made once for the class: a named loop
+/// thread that idles, sleeps, burns CPU and blocks on a monitor, plus an allocating thread,
+/// and a thread that waits on a monitor and starts one process.
 class MainTest {
 
     /** An offset from the recording's start as jfrq prints it, {@code +3.412s}. */
@@ -141,7 +139,7 @@ class MainTest {
             }
         } catch (final IOException e) {
             stuck.add("cannot start java -version: " + e);
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
     }
@@ -223,7 +221,7 @@ class MainTest {
                         stuck.add("holder-cli never finished");
                     }
                     Loop.idle();
-                } catch (final InterruptedException e) {
+                } catch (final InterruptedException _) {
                     Thread.currentThread().interrupt();
                 }
             }, "loop-cli");
@@ -250,7 +248,7 @@ class MainTest {
     static void sleep() {
         try {
             Thread.sleep(150);
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
     }
@@ -280,12 +278,14 @@ class MainTest {
         return new Run(status, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
     }
 
+    /// The CLI configures its standard streams for machine-readable UTF-8 output on every platform.
     @Test
     void theStandardStreamsAreUtf8OnEveryPlatform() {
         // Windows' default is a code page: JSON piped to a file must be UTF-8 all the same.
         assertEquals(StandardCharsets.UTF_8, Main.utf8(FileDescriptor.out).charset());
     }
 
+    /// Help and version can be requested without a recording.
     @Test
     void helpAndVersion() {
         assertEquals(0, run().status());
@@ -361,6 +361,7 @@ class MainTest {
         assertFalse(run("health", recording.toString()).out().contains("CREATING PATHS"));
     }
 
+    /// Invalid commands, arguments and option values report usage errors with exit 2.
     @Test
     void usageErrorsExitWithTwo() {
         final Run unknown = run("frobnicate", "x.jfr");
@@ -413,6 +414,7 @@ class MainTest {
         assertEquals("", emptyHtml.out());
     }
 
+    /// An HTML report cannot replace either input recording, including through a file alias.
     @Test
     void theReportNeverReplacesARecordingBeingRead() throws Exception {
         final Path copy = dir.resolve("copy.jfr");
@@ -433,6 +435,7 @@ class MainTest {
         assertEquals("", baseline.out());
     }
 
+    /// A failed write to stdout makes an otherwise successful answer fail.
     @Test
     void aStandardOutputThatCannotBeWrittenIsAFailure() {
         final ByteArrayOutputStream err = new ByteArrayOutputStream();
@@ -443,6 +446,7 @@ class MainTest {
                 err.toString(StandardCharsets.UTF_8));
     }
 
+    /// Live callers can validate a question before a recording exists.
     @Test
     void aQuestionIsCheckedWithoutItsRecording() throws Exception {
         final Path later = dir.resolve("not-yet.jfr");
@@ -481,6 +485,7 @@ class MainTest {
         Main.check(new String[] {"alloc", "--baseline", t1.toString()}, later);
     }
 
+    /// A failed allocation comparison identifies each unreadable input.
     @Test
     void aFailedDiffNamesTheFileAndKeepsBothFailures() throws Exception {
         final Path a = dir.resolve("junk-a.jfr");
@@ -520,6 +525,7 @@ class MainTest {
         }
     }
 
+    /// An unreadable recording reports the reason with exit 1.
     @Test
     void damagedRecordingsExitWithOneAndSayWhy() throws Exception {
         final byte[] bytes = Files.readAllBytes(recording);
@@ -544,6 +550,7 @@ class MainTest {
         assertTrue(l.err().contains("still being written"), l.err());
     }
 
+    /// A report write failure identifies the target as the source of the error.
     @Test
     void unwritableHtmlTargetIsReportedAsSuch() throws Exception {
         final Run r = run("info", recording.toString());
@@ -570,6 +577,7 @@ class MainTest {
         }
     }
 
+    /// A missing input file is a read error.
     @Test
     void missingRecordingExitsWithOne() {
         final Run r = run("info", dir.resolve("missing.jfr").toString());
@@ -578,6 +586,7 @@ class MainTest {
         assertEquals(1, run("alloc", recording.toString(), "--baseline", "nope.jfr").status());
     }
 
+    /// Timing stays on stderr, leaving stdout available for the answer.
     @Test
     void timingGoesToStderr() {
         final Run r = run("stalls", recording.toString(), "--thread", "*", "--timing");
@@ -590,6 +599,7 @@ class MainTest {
         assertFalse(r.out().contains("timing:"));
     }
 
+    /// The recording summary describes the file and its recorded thread and event evidence.
     @Test
     void info() throws Exception {
         final Path html = dir.resolve("info.html");
@@ -606,6 +616,7 @@ class MainTest {
         assertTrue(r.out().contains("Event type"));
     }
 
+    /// The JSON and text renderers report the same evidence for each command.
     @Test
     void everyCommandAnswersInJsonWithTheNumbersTheTextHas() throws Exception {
         final Map<String, Object> info = JsonParser.object(json("info", recording.toString()));
@@ -642,6 +653,7 @@ class MainTest {
                 healthText + health);
     }
 
+    /// The health report includes the JVM evidence recorded by the fixture.
     @Test
     void health() throws Exception {
         final Path html = dir.resolve("health.html");
@@ -685,6 +697,7 @@ class MainTest {
         return (Map<String, Object>) o;
     }
 
+    /// Allocation reports attribute the fixture’s allocation evidence to the allocating code.
     @Test
     void alloc() throws Exception {
         final Path html = dir.resolve("alloc.html");
@@ -1131,6 +1144,7 @@ class MainTest {
         assertFalse(one.out().contains("--top to list them)"), one.out());
     }
 
+    /// The lock report can group contention by acquisition site.
     @Test
     void locksBySite() {
         final Run r = run("locks", recording.toString(), "--by-site");
@@ -1141,6 +1155,7 @@ class MainTest {
         assertFalse(r.out().contains("\nLOCKS BY TOTAL WAIT\n"), r.out());
     }
 
+    /// The allocation comparison uses the named baseline and reports changes by site.
     @Test
     void allocDiff() throws Exception {
         final Path html = dir.resolve("diff.html");
@@ -1172,6 +1187,7 @@ class MainTest {
         assertTrue(Files.readString(html).contains("<title>jfrq alloc diff"));
     }
 
+    /// The contention report includes the recorded wait and its acquiring thread.
     @Test
     void locks() throws Exception {
         final Path html = dir.resolve("locks.html");
@@ -1316,6 +1332,7 @@ class MainTest {
         return new long[] {fromMillis, toMillis};
     }
 
+    /// The stall report explains delays on the selected fixture thread.
     @Test
     void stalls() throws Exception {
         final Path html = dir.resolve("stalls.html");
@@ -1423,7 +1440,7 @@ class MainTest {
                     t.start();
                     try {
                         t.join(Duration.ofSeconds(30));
-                    } catch (final InterruptedException e) {
+                    } catch (final InterruptedException _) {
                         Thread.currentThread().interrupt();
                     }
                 }
@@ -1436,6 +1453,7 @@ class MainTest {
         return file;
     }
 
+    /// A thread selection includes recorded start evidence and the starting thread.
     @Test
     void infoThreadSaysHowTheMatchingThreadsWereStartedAndByWhom() throws Exception {
         final Path file = spawnRecording();
@@ -1477,6 +1495,7 @@ class MainTest {
         assertTrue(topAlone.out().contains(" more event type"), topAlone.out());
     }
 
+    /// A multi-recording health report compares files in argument order.
     @Test
     void healthOfSeveralRecordingsIsOneTableInTheOrderGiven() throws Exception {
         final Path other = spawnRecording();
@@ -1530,6 +1549,7 @@ class MainTest {
         Main.check(new String[] {"health", recording.toString()}, t2);
     }
 
+    /// A directory of chunks gets an actionable assembly hint.
     @Test
     void aDirectoryOfChunksIsPointedAtJfrAssemble() throws Exception {
         final Path repository = Files.createDirectories(dir.resolve("2026_10_01_12_00_00_4242"));
@@ -1573,6 +1593,7 @@ class MainTest {
         assertFalse(run("health", named.toString()).err().contains("jfr assemble"));
     }
 
+    /// The error names an unreadable directory without assuming it contains chunks.
     @Test
     void anUnreadableDirectoryGetsThePlainMessage() throws Exception {
         final Path locked = Files.createDirectories(dir.resolve("locked").resolve("2026_10_01_13_00_00_4243"));
@@ -1593,6 +1614,7 @@ class MainTest {
         }
     }
 
+    /// A failed multi-file read identifies all inputs that failed.
     @Test
     void readingSeveralRecordingsNamesEveryFileThatFailed() throws Exception {
         final Path a = dir.resolve("junk-c.jfr");

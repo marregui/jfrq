@@ -99,7 +99,7 @@ class ProcessWindowRowsTest {
             return true;
         } catch (final IOException problem) {
             throw new UncheckedIOException(problem);
-        } catch (final InterruptedException problem) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
             return false;
         }

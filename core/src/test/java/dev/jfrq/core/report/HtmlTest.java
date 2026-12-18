@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/// Checks the evidence, limits and escaping in self-contained HTML reports.
 class HtmlTest {
 
     static final long MS = 1_000_000L;
@@ -43,6 +44,7 @@ class HtmlTest {
                 Map.of("jdk.JavaMonitorEnter", Map.of("threshold", "10 ms")), Set.of(), List.of());
     }
 
+    /// The stall page renders each evidence section and escapes names and warnings.
     @Test
     void stallsPageHasEverySectionAndEscapesText() {
         final Stall s = new Stall(LOOP, new Interval(100 * MS, 400 * MS), Stall.Verdict.BLOCKED_MONITOR,
@@ -69,6 +71,7 @@ class HtmlTest {
         assertTrue(html.endsWith("</html>\n"));
     }
 
+    /// The stall visibility bound precedes the findings and links its explanation to the last section.
     @Test
     void theUnseenBoundLeadsThePageAndItsReasonsCloseIt() {
         final StallReport r = new StallReport(info(), 50 * MS,
@@ -84,6 +87,7 @@ class HtmlTest {
         assertTrue(html.indexOf("on 1 of 1 threads, a stall no event explains is seen only from 750 ms") > reasons, html);
     }
 
+    /// The HTML thread table honours the same row limit as the text report.
     @Test
     void theThreadTableTakesTheSameTopAsTheText() {
         final List<StallReport.ThreadSummary> threads = new ArrayList<>();
@@ -98,6 +102,7 @@ class HtmlTest {
         assertTrue(table.contains("2 more that stalled, 1 thread with no stall"), table);
     }
 
+    /// The table is capped and the timeline retains the longest stall intervals.
     @Test
     void stallsTableIsCappedAndTheTimelineKeepsTheLongestBoxes() {
         final List<Stall> many = new ArrayList<>();
@@ -141,6 +146,7 @@ class HtmlTest {
         assertTrue(html.contains("jdk.JavaMonitorEnter 20.0 ms from +0.000s, 0 ns from +0.500s; "), html);
     }
 
+    /// The recording page includes every event type in the summary.
     @Test
     void infoPageListsEveryEventType() {
         final RecordingInfo info = new RecordingInfo(Path.of("rec.jfr"), new Interval(0, MS), 2,
@@ -155,6 +161,7 @@ class HtmlTest {
         assertTrue(html.indexOf("jdk.SocketRead") < html.indexOf("jdk.ThreadSleep"), "sorted by count");
     }
 
+    /// HTML and text explain the same recording evidence.
     @Test
     void infoPageSaysWhatTheTextSays() {
         // The settings lines and the thread families, which the text report prints and the page left out.
@@ -187,6 +194,7 @@ class HtmlTest {
         assertFalse(page.contains("Threads (the names"), page);
     }
 
+    /// Each report carries the warnings about the recording it read.
     @Test
     void fileWarningsAppearOnEveryPage() {
         final RecordingInfo damaged = new RecordingInfo(Path.of("cut.jfr"), new Interval(0, MS), 1, Map.of(), Map.of(), Set.of(),
@@ -200,6 +208,7 @@ class HtmlTest {
         assertTrue(Html.stalls(r, 5).contains("the file is truncated"));
     }
 
+    /// Unexplained gaps list the evidence the recording could not supply.
     @Test
     void unexplainedGapsHaveTheirOwnSectionAndSayWhatIsMissing() {
         final Stall gap = new Stall(LOOP, new Interval(0, 474 * MS), Stall.Verdict.UNEXPLAINED, "no evidence",
@@ -214,6 +223,7 @@ class HtmlTest {
         assertTrue(html.contains("0 jdk.SocketWrite events in the recording (2.00 s)"), html);
     }
 
+    /// Stalls sharing a stack refer to one rendered stack.
     @Test
     void aStackIsOnThePageOnceHoweverManyStallsShareIt() {
         final Stall first = new Stall(LOOP, new Interval(0, 176 * MS), Stall.Verdict.BLOCKED_MONITOR, "a", STACK,
@@ -226,6 +236,7 @@ class HtmlTest {
         assertTrue(html.contains("same stack as #1"), html);
     }
 
+    /// An empty thread selection still reports JVM-wide pauses.
     @Test
     void aStallsPageWithNoThreadSaysSoAndStillListsThePauses() {
         final Pause gc = new Pause(new Interval(100 * MS, 400 * MS), PauseKind.GC, "Full (gcId 9)");
@@ -239,6 +250,7 @@ class HtmlTest {
         assertFalse(html.contains("<h2>Threads</h2>"), html);
     }
 
+    /// A report with no pauses or warnings renders the empty case.
     @Test
     void stallsPageWithoutPausesOrWarnings() {
         final StallReport r = new StallReport(info(), 50 * MS, List.of(), List.of(), List.of(), List.of());
@@ -275,6 +287,7 @@ class HtmlTest {
         assertTrue(html.contains("class=\"legend\""));
     }
 
+    /// An empty contention report explains why it has no rows.
     @Test
     void locksPageSaysWhyNothingIsListed() {
         final Wait.LockKey key = new Wait.LockKey("dev.app.Registry", 0xabc, Wait.Kind.MONITOR_ENTER);
@@ -298,6 +311,7 @@ class HtmlTest {
         assertFalse(idle.contains("Locks by total wait"), idle);
     }
 
+    /// A lock-site stack stops at the depth used for grouping.
     @Test
     void lockSitesPrintTheStackToTheDepthTheyAreGroupedAt() {
         final List<Frame> frames = new ArrayList<>();
@@ -315,6 +329,7 @@ class HtmlTest {
         assertTrue(html.contains("Total blocked time</dt><dd>200 ms across 1 wait</dd>"), html);
     }
 
+    /// The allocation and comparison pages render their corresponding estimates and site evidence.
     @Test
     void allocAndDiffPages() {
         final AllocationReport a = new AllocationReport(info(), "jdk.ObjectAllocationSample", 1000, 10, 10, Map.of("worker", 950L),
@@ -359,6 +374,7 @@ class HtmlTest {
         assertTrue(Html.allocDiff(new AllocationDiff(a, b), 10, 4, SiteKey.culpritMethod()).contains("By site"));
     }
 
+    /// Both allocation pages explain when virtual threads are undercounted.
     @Test
     void allocPagesWarnThatVirtualThreadsAreUnderCounted() {
         final AllocationReport vt = new AllocationReport(info(), "jdk.ObjectAllocationSample", 1000, 10, 13, Map.of(),
@@ -373,6 +389,7 @@ class HtmlTest {
         assertEquals(diff.indexOf("allocation on virtual threads"), diff.lastIndexOf("allocation on virtual threads"));
     }
 
+    /// Without allocation samples, the page explains the gap and still displays available counters.
     @Test
     void allocPageWithoutSamplesSaysWhyAndShowsTheCounters() {
         // Every thread sampled once: nothing is left in the estimate, and the counters are the answer.
@@ -393,6 +410,7 @@ class HtmlTest {
         assertFalse(empty.contains("JVM counters"), empty);
     }
 
+    /// The HTML helpers escape text and format report values.
     @Test
     void helpers() {
         assertEquals("new", Html.ratio(Double.POSITIVE_INFINITY));

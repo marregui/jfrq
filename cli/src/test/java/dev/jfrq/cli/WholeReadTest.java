@@ -5,6 +5,7 @@ package dev.jfrq.cli;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -308,6 +309,43 @@ class WholeReadTest {
         assertTrue(nanos(acrossEnd.getEndTime()) > endNanos,
                 "the hold park ends after the span; " + workerParksListed(events));
         assertEquals(acrossEnd.getDuration().toNanos(), countedNanos(acrossEnd), workerParksListed(events));
+    }
+
+    /// A park crossing the complete chunk's stated end still counts when the next chunk ends early.
+    @Test
+    void waitsKeepsAReadableStraddleBeforeAnIncompleteChunk() throws IOException {
+        final Path damaged = dir.resolve("edges-with-cut-tail.jfr");
+        Files.copy(recording, damaged);
+        final long cutOffset = Files.size(damaged);
+        // A JFR 2.x chunk header is 68 bytes. Keep the second header and cut its entire body.
+        final int headerBytes = 68;
+        try (final InputStream in = Files.newInputStream(recording);
+             final OutputStream out = Files.newOutputStream(damaged, StandardOpenOption.APPEND)) {
+            final byte[] header = in.readNBytes(headerBytes);
+            assertEquals(headerBytes, header.length);
+            out.write(header);
+        }
+
+        final RecordedEvent park = holdPark(events);
+        assertTrue(nanos(park.getStartTime()) < endNanos && nanos(park.getEndTime()) > endNanos,
+                workerParksListed(events));
+
+        final Map<String, Object> doc = json("waits", damaged.toString(), "--thread", "edge-worker", "--json");
+        final List<RecordedEvent> parks = workerParks(events);
+        assertEquals((long) parks.size(), doc.get("waits"), doc.toString());
+        assertEquals(countedNanos(parks), doc.get("totalNanos"), doc.toString());
+        final Map<?, ?> outside = (Map<?, ?>) doc.get("outsideSpan");
+        assertEquals(parks.stream().mapToLong(p -> Math.max(0,
+                nanos(p.getEndTime()) - Math.max(endNanos, nanos(p.getStartTime())))).sum(),
+                outside.get("pastEndNanos"), outside.toString());
+
+        final Map<?, ?> span = (Map<?, ?>) doc.get("recording");
+        assertEquals(Instant.ofEpochSecond(0, startNanos).toString(), span.get("start"), span.toString());
+        assertEquals(Instant.ofEpochSecond(0, endNanos).toString(), span.get("end"), span.toString());
+        final List<?> warnings = (List<?>) span.get("warnings");
+        assertTrue(warnings.stream().anyMatch(w -> w.toString().startsWith(
+                "the file is truncated: it ends inside the chunk at byte " + cutOffset + ",")),
+                warnings.toString());
     }
 
     /// The timeline of every row of `io`, `waits` and `locks` adds up to the row's total, the time outside the span
