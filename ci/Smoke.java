@@ -24,12 +24,15 @@ import dev.jfrq.core.report.JsonParser;
  * <pre>
  *   java -cp core/build/libs/core-VERSION-test-fixtures.jar ci/Smoke.java live
  *   java -cp ... ci/Smoke.java offline recording.jfr
+ *   java -cp ... ci/Smoke.java chunks recording.jfr...
  * </pre>
  *
  * {@code live} starts the workload under this JVM's {@code java} with NMT on, starts a
  * recording in it with {@code jfrq-live}, dumps it twice with a question each time, and asks
  * every command of the two dumps. {@code offline} asks every command of a recording made
- * elsewhere, such as by an older JDK. Exits 1 with every failed check listed.
+ * elsewhere, such as by an older JDK. {@code chunks} checks that {@code jfrq info} finds every
+ * chunk of recordings made elsewhere, as {@code jfr summary} counts them. Exits 1 with every
+ * failed check listed.
  */
 public final class Smoke {
 
@@ -45,7 +48,9 @@ public final class Smoke {
         switch (args.length > 0 ? args[0] : "") {
             case "live" -> live();
             case "offline" -> offline(Path.of(args[1]).toAbsolutePath(), args.length > 2 && args[2].equals("--jdk21"));
-            default -> throw new IllegalArgumentException("usage: Smoke live | offline FILE [--jdk21]");
+            case "chunks" -> chunks(List.of(args).subList(1, args.length));
+            default -> throw new IllegalArgumentException(
+                    "usage: Smoke live | offline FILE [--jdk21] | chunks FILE...");
         }
         if (!FAILED.isEmpty()) {
             System.out.println("\n" + FAILED.size() + " check(s) failed:");
@@ -165,6 +170,35 @@ public final class Smoke {
         }
         final Map<String, Object> info = json(run(JFRQ, "info", recording.toString(), "--json"), "info --json");
         check(number(map(info.get("threadCpu")), "readings") > 0, "the recording has thread CPU readings");
+    }
+
+    /**
+     * Each recording's chunk count as {@code jfrq info} prints it, against the count the JDK's own
+     * {@code jfr summary} prints, and no warning: a whole chunk the scan took for damage shows here.
+     */
+    private static void chunks(final List<String> recordings) throws Exception {
+        final Path jfr = Path.of(System.getProperty("java.home"), "bin", WINDOWS ? "jfr.exe" : "jfr");
+        for (final String recording : recordings) {
+            final Run summary = run(jfr, "summary", recording);
+            final Run info = run(JFRQ, "info", recording);
+            expect(summary, 0);
+            expect(info, 0);
+            final String expected = field(summary.out(), "Chunks:");
+            final String actual = field(info.out(), "Chunks ");
+            check(expected.equals(actual), recording + ": jfrq info counts " + actual + " chunk(s), jfr summary "
+                    + expected);
+            check(!(info.out() + info.err()).contains("WARNING"), recording + ": jfrq info warns\n" + tail(info.out()));
+        }
+    }
+
+    /** The rest of the first line that starts with {@code name} once stripped, or "none". */
+    private static String field(final String out, final String name) {
+        for (final String line : out.split("\n")) {
+            if (line.strip().startsWith(name)) {
+                return line.strip().substring(name.length()).strip();
+            }
+        }
+        return "none";
     }
 
     /** Every command on one recording, and each filter once, text and JSON, each answering with exit status 0. */
