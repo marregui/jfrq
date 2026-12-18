@@ -1,7 +1,5 @@
 # Usage
 
-![Ten recording questions with the jfrq command and JFR evidence that answer each one.](images/jfrq-overview.svg)
-
 ## In one paragraph
 
 Choose a command for your question, then give it a JFR recording and any options that

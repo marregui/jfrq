@@ -12,6 +12,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -187,7 +189,8 @@ class OptionsTest {
             final Path page = pages.resolve(c.name() + ".md");
             assertTrue(Files.isRegularFile(page), "no page for " + c.name() + ": " + page);
             final String text = Files.readString(page, StandardCharsets.UTF_8).replace("\r\n", "\n");
-            assertEquals(table(c), optionsTable(text), page + " needs this options table, as it is, and no other row");
+            assertEquals(table(c), optionsTable(optionsSection(text)),
+                    page + " needs this options table, visible in its Options section, as it is, and no other row");
         }
     }
 
@@ -222,6 +225,35 @@ class OptionsTest {
             sb.append(line).append('\n');
         }
         return sb.toString();
+    }
+
+    /// What a reader sees of a page's Options section (`## Options` or `## 3. Options`, up to the next
+    /// `## ` heading): HTML comments (one never closed runs to the end) and fenced code blocks are
+    /// left out, as GFM does not render them as a table. A page without that section gives an empty
+    /// text.
+    static String optionsSection(final String page) {
+        final String visible = page.replaceAll("(?s)<!--.*?(-->|\\z)", "")
+                .replaceAll("(?ms)^ {0,3}(```|~~~).*?^ {0,3}\\1[^\n]*$", "");
+        final Matcher heading = Pattern.compile("(?m)^## (\\d+\\. )?Options$")
+                .matcher(visible);
+        if (!heading.find()) {
+            return "";
+        }
+        final int next = visible.indexOf("\n## ", heading.end());
+        return visible.substring(heading.end(), next < 0 ? visible.length() : next + 1);
+    }
+
+    /// A table a reader cannot see, or one outside the Options section, is no table: the page fails.
+    @Test
+    void aHiddenOrMisplacedTableIsNoTable() {
+        final String full = table(Options.IO);
+        final String shown = "# io\n\n## 3. Options\n\n" + full + "\n## 4. More\n";
+        assertEquals(full, optionsTable(optionsSection(shown)));
+        assertEquals("", optionsTable(optionsSection("# io\n\n## 3. Options\n\n<!--\n" + full + "\n-->\n")));
+        assertEquals("", optionsTable(optionsSection("# io\n\n## 3. Options\n\n<!--\n" + full)));
+        assertEquals("", optionsTable(optionsSection("# io\n\n## 3. Options\n\n```\n" + full + "```\n")));
+        assertEquals("", optionsTable(optionsSection("# io\n\n## 3. Options\n\nnone\n\n## 4. More\n\n" + full)));
+        assertEquals("", optionsTable(optionsSection("# io\n\n" + full)));
     }
 
     /// The table a page carries is the bounded block, so a missing row and an extra row both differ.
