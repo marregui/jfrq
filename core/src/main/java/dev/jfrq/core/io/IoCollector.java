@@ -45,7 +45,7 @@ import dev.jfrq.core.util.Count;
  * bytes, interned stack and thread appended to its target's lists; a socket's target is found by its
  * host, then its port, so no {@code host:port} string is built per event. The span the time is
  * clipped to is known only in {@link #finish}, which clips each operation the way {@code waits} does
- * ({@link Interval#clampTo}), drops those under {@code --min} by their time inside, sums each
+ * ({@link RecordingInfo#clip}), drops those under {@code --min} by their time inside, sums each
  * target's time per {@code --bucket} and resolves the site once per distinct stack.
  */
 public final class IoCollector implements JfrReader.Sink {
@@ -182,12 +182,11 @@ public final class IoCollector implements JfrReader.Sink {
 
     @Override
     public void finish(final RecordingInfo info) {
-        final Interval window = info.span();
         final List<Pending> pending = new ArrayList<>();
-        files(IoReport.Kind.FILE_READ, fileReads, window, pending);
-        files(IoReport.Kind.FILE_WRITE, fileWrites, window, pending);
-        sockets(IoReport.Kind.SOCKET_READ, socketReads, window, pending);
-        sockets(IoReport.Kind.SOCKET_WRITE, socketWrites, window, pending);
+        files(IoReport.Kind.FILE_READ, fileReads, info, pending);
+        files(IoReport.Kind.FILE_WRITE, fileWrites, info, pending);
+        sockets(IoReport.Kind.SOCKET_READ, socketReads, info, pending);
+        sockets(IoReport.Kind.SOCKET_WRITE, socketWrites, info, pending);
 
         // Families are keyed by glob, then named by what --thread takes to select them, which needs every
         // family's threads: a family of one is its thread's name, a larger one its glob.
@@ -258,24 +257,24 @@ public final class IoCollector implements JfrReader.Sink {
                 List.copyOf(targets), List.copyOf(families), siteRows(allSites));
     }
 
-    private void files(final IoReport.Kind kind, final ObjObjHashMap<String, Ops> byPath, final Interval window,
+    private void files(final IoReport.Kind kind, final ObjObjHashMap<String, Ops> byPath, final RecordingInfo info,
             final List<Pending> pending) {
         for (int s = 0, n = byPath.slots(); s < n; s++) {
             if (byPath.hasKeyAtSlot(s)) {
-                add(kind, byPath.keyAtSlot(s), byPath.valueAtSlot(s), window, pending);
+                add(kind, byPath.keyAtSlot(s), byPath.valueAtSlot(s), info, pending);
             }
         }
     }
 
     private void sockets(final IoReport.Kind kind, final ObjObjHashMap<String, LongObjHashMap<Ops>> byHost,
-            final Interval window, final List<Pending> pending) {
+            final RecordingInfo info, final List<Pending> pending) {
         for (int s = 0, n = byHost.slots(); s < n; s++) {
             if (byHost.hasKeyAtSlot(s)) {
                 final String host = byHost.keyAtSlot(s);
                 final LongObjHashMap<Ops> byPort = byHost.valueAtSlot(s);
                 for (int t = 0, m = byPort.slots(); t < m; t++) {
                     if (byPort.hasKeyAtSlot(t)) {
-                        add(kind, target(host, byPort.keyAtSlot(t)), byPort.valueAtSlot(t), window, pending);
+                        add(kind, target(host, byPort.keyAtSlot(t)), byPort.valueAtSlot(t), info, pending);
                     }
                 }
             }
@@ -291,17 +290,20 @@ public final class IoCollector implements JfrReader.Sink {
     }
 
     /**
-     * {@code ops} clipped to {@code window}, cut by {@code --min}, by stack, thread and bucket; none left, no
-     * row.
+     * {@code ops} clipped ({@link RecordingInfo#clip}), cut by {@code --min}, by stack, thread and bucket; none
+     * left, no row.
      */
-    private void add(final IoReport.Kind kind, final String target, final Ops ops, final Interval window,
+    private void add(final IoReport.Kind kind, final String target, final Ops ops, final RecordingInfo info,
             final List<Pending> pending) {
-        final Pending p = new Pending(kind, target, Series.over(window, bucketNanos));
+        final Pending p = new Pending(kind, target, Series.over(info.span(), bucketNanos));
         for (int i = 0, n = ops.stacks.size(); i < n; i++) {
             final Interval whole = new Interval(ops.startsNanos.getQuick(i), ops.endsNanos.getQuick(i));
-            final long insideNanos = whole.clampTo(window).duration();
-            // An operation the clock saw take no time still moved its bytes: it counts when it began inside.
-            final boolean inside = insideNanos > 0 || whole.duration() == 0 && window.contains(whole.start());
+            final Interval counted = info.clip(whole);
+            final long insideNanos = counted.duration();
+            // An operation the clock saw take no time still moved its bytes: it counts when it began
+            // inside, and on a whole read wherever it lies.
+            final boolean inside = insideNanos > 0
+                    || whole.duration() == 0 && (!info.isWindowed() || info.span().contains(whole.start()));
             if (!inside || insideNanos < minNanos) {
                 continue;
             }
@@ -312,7 +314,7 @@ public final class IoCollector implements JfrReader.Sink {
             p.all.add(insideNanos, bytes);
             p.byStack.computeIfAbsent(ops.stacks.getQuick(i), _ -> new Acc()).add(insideNanos, bytes);
             p.byThread.computeIfAbsent(ops.threads.getQuick(i), _ -> new Acc()).add(insideNanos, bytes);
-            p.timeline.span(whole.start(), whole.end());
+            p.timeline.counted(counted.start(), counted.end());
         }
         if (p.all.operations > 0) {
             pending.add(p);

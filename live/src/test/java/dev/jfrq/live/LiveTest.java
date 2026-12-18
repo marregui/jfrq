@@ -408,6 +408,58 @@ class LiveTest {
         assertEquals(Set.copyOf(opened), Set.copyOf(closed));
     }
 
+    /// A window that ends at a stop `T` on a whole millisecond holds the chunk that stop sealed and not the one it
+    /// began: the JVM's `openStream` keeps every chunk that starts at or before `endTime`, and the chunk begun by
+    /// the stop starts at `T` exactly. The stub recorder hands over two chunks, `A` ending at `T` and `B` starting
+    /// at it, by that rule, so no clock decides the outcome.
+    @Test
+    void aWindowEndingOnAChunkBoundaryLeavesOutTheChunkThatStartsThere() throws Exception {
+        final Instant boundary = Instant.parse("2026-12-18T10:00:00.123Z");
+        final Instant aStart = boundary.minusMillis(100);
+        final Instant bEnd = boundary.plusMillis(100);
+        final FlightRecorderMXBean real = ManagementFactory.getPlatformMXBean(FlightRecorderMXBean.class);
+        final boolean[] read = new boolean[1];
+        final StringBuilder kept = new StringBuilder();
+        try (final Recording r = new Recording()) {
+            // A stopped recording, so the dump can read a stop time; the chunks are the stub's.
+            r.setName("boundary-" + System.nanoTime());
+            r.start();
+            r.stop();
+            final FlightRecorderMXBean fr = (FlightRecorderMXBean) Proxy.newProxyInstance(
+                    FlightRecorderMXBean.class.getClassLoader(), new Class<?>[] {FlightRecorderMXBean.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "cloneRecording" -> r.getId();
+                        case "getRecordings" -> real.getRecordings();
+                        case "openStream" -> {
+                            @SuppressWarnings("unchecked")
+                            final Map<String, String> options = (Map<String, String>) args[1];
+                            final Instant begin = Instant.parse(options.get("startTime"));
+                            final Instant end = Instant.parse(options.get("endTime"));
+                            // PlatformRecording.open: a chunk is kept when it overlaps [begin, end], ends included.
+                            if (!aStart.isAfter(end) && !boundary.isBefore(begin)) {
+                                kept.append('A');
+                            }
+                            if (!boundary.isAfter(end) && !bEnd.isBefore(begin)) {
+                                kept.append('B');
+                            }
+                            yield 5L;
+                        }
+                        case "readStream" -> {
+                            if (read[0]) {
+                                yield null;
+                            }
+                            read[0] = true;
+                            yield kept.toString().getBytes(StandardCharsets.US_ASCII);
+                        }
+                        case "closeStream", "closeRecording" -> null;
+                        default -> throw new AssertionError(method.getName());
+                    });
+            final Path file = dir.resolve("again.jfr");
+            Snapshot.take(fr, PID, r.getId(), new Window(boundary.minusMillis(50), boundary), file, true);
+            assertEquals("A", Files.readString(file, StandardCharsets.US_ASCII));
+        }
+    }
+
     @Test
     void aStartTheJvmRefusesKeepsTheRefusalWhenTheRollbackFails() {
         // The profile is refused, and closing the half-made recording fails too: the refusal is the answer.

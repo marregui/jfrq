@@ -99,6 +99,13 @@ class IoCollectorTest {
         return c.report();
     }
 
+    /// The same span, as a window of a file that runs a minute further on each side.
+    private static IoReport finishWindowed(final IoCollector c) {
+        c.finish(new RecordingInfo(Path.of("t.jfr"), new Interval(T0, T0 + SPAN_NANOS), 1, Map.of(), Map.of(),
+                Set.of(), List.of(), new Interval(T0 - SPAN_NANOS, T0 + 2 * SPAN_NANOS), Map.of()));
+        return c.report();
+    }
+
     /// Targets are ranked per kind by time; each carries its operations, bytes, longest, families and sites,
     /// and the totals, families and sites sum over every target.
     @Test
@@ -169,18 +176,18 @@ class IoCollectorTest {
         assertTrue(r.recordedNote().endsWith("each operation here took at least 10.0 ms"), r.recordedNote());
     }
 
-    /// An operation that crosses an end of the span counts the time inside it and its bytes whole, and `--min`
+    /// An operation that crosses an end of the window counts the time inside it and its bytes whole, and `--min`
     /// tests that time: a long read clipped short is dropped. One wholly outside is not reported; one that took
     /// no time counts when it began inside.
     @Test
-    void operationsAreClippedToTheSpan() {
+    void operationsAreClippedToTheWindow() {
         final IoCollector c = new IoCollector(Glob.any(), SiteKey.culpritMethod(), 5 * MS, Series.AUTO);
         final ThreadRef t = new ThreadRef(1, "worker");
         final Stack s = stack("com.app.Net.read");
         socket(c, IoReport.Kind.SOCKET_READ, t, "peer", 1, T0 - 100 * MS, T0 + 20 * MS, 5, s);
         socket(c, IoReport.Kind.SOCKET_READ, t, "peer", 1, T0 + SPAN_NANOS - 2 * MS, T0 + SPAN_NANOS + 90 * MS, 3, s);
         socket(c, IoReport.Kind.SOCKET_READ, t, "peer", 1, T0 - 90 * MS, T0 - 10 * MS, 4, s);
-        final IoReport r = finish(c);
+        final IoReport r = finishWindowed(c);
         assertEquals(1, r.operations());
         assertEquals(1, r.clipped());
         final IoReport.Target peer = r.targets().getFirst();
@@ -188,12 +195,14 @@ class IoCollectorTest {
         assertEquals(20 * MS, peer.maxNanos());
         assertEquals(5, peer.bytes());
         assertTrue(r.clippedNote().startsWith("1 operation began before"), r.clippedNote());
+        // The timeline holds the same clipped part, so its buckets add up to the target's total.
+        assertEquals(20 * MS, peer.timeline().sum());
 
         final IoCollector none = new IoCollector(Glob.any(), SiteKey.culpritMethod(), 0, Series.AUTO);
         file(none, IoReport.Kind.FILE_WRITE, t, "/z", T0 + MS, T0 + MS, 8, s);
         file(none, IoReport.Kind.FILE_WRITE, t, "/z", T0 + SPAN_NANOS, T0 + SPAN_NANOS, 8, s);
         file(none, IoReport.Kind.FILE_WRITE, t, "/z", T0 + 3 * MS, T0 + 2 * MS, 8, s);
-        final IoReport z = finish(none);
+        final IoReport z = finishWindowed(none);
         assertEquals(List.of(new IoReport.Total(IoReport.Kind.FILE_READ, 0, 0, 0),
                 new IoReport.Total(IoReport.Kind.FILE_WRITE, 0, 2, 16),
                 new IoReport.Total(IoReport.Kind.SOCKET_READ, 0, 0, 0),
@@ -201,8 +210,52 @@ class IoCollectorTest {
         assertEquals(0, z.clipped());
     }
 
-    /// A target's timeline holds the time of the operations `--min` keeps, each clipped to the span and split
-    /// across the buckets it overlaps, so its buckets add up to the target's total.
+    /// On a whole read the span is the chunk headers', and an operation wholly outside it is still one the file
+    /// holds (its time and the headers' come from different clocks): it counts whole, as one that took no time
+    /// does wherever it lies. One that crosses the start is clipped at it: it may have begun before the recording.
+    @Test
+    void aWholeReadCountsAnOperationWhollyOutsideTheSpan() {
+        final IoCollector c = new IoCollector(Glob.any(), SiteKey.culpritMethod(), 5 * MS, Series.AUTO);
+        final ThreadRef t = new ThreadRef(1, "worker");
+        final Stack s = stack("com.app.Net.read");
+        socket(c, IoReport.Kind.SOCKET_READ, t, "peer", 1, T0 - 100 * MS, T0 + 20 * MS, 5, s);
+        socket(c, IoReport.Kind.SOCKET_READ, t, "peer", 1, T0 - 90 * MS, T0 - 10 * MS, 4, s);
+        socket(c, IoReport.Kind.SOCKET_READ, t, "peer", 1, T0 + SPAN_NANOS + 10 * MS, T0 + SPAN_NANOS + 16 * MS, 2,
+                s);
+        final IoReport r = finish(c);
+        assertEquals(3, r.operations());
+        assertEquals(1, r.clipped());
+        final IoReport.Target peer = r.targets().getFirst();
+        assertEquals((20 + 80 + 6) * MS, peer.totalNanos());
+        assertEquals(80 * MS, peer.maxNanos());
+        assertEquals(11, peer.bytes());
+
+        final IoCollector none = new IoCollector(Glob.any(), SiteKey.culpritMethod(), 0, Series.AUTO);
+        file(none, IoReport.Kind.FILE_WRITE, t, "/z", T0 + MS, T0 + MS, 8, s);
+        file(none, IoReport.Kind.FILE_WRITE, t, "/z", T0 + SPAN_NANOS, T0 + SPAN_NANOS, 8, s);
+        assertEquals(new IoReport.Total(IoReport.Kind.FILE_WRITE, 0, 2, 16), finish(none).totals().get(1));
+    }
+
+    /// On a whole read an operation that crosses the span's end counts whole: the span ends with the last chunk,
+    /// which holds the operation, so its time past the end is the clocks' disagreement. Its timeline holds it all.
+    @Test
+    void aWholeReadCountsAnOperationCrossingTheEndWhole() {
+        final IoCollector c = new IoCollector(Glob.any(), SiteKey.culpritMethod(), 0, Series.AUTO);
+        final ThreadRef t = new ThreadRef(1, "worker");
+        final Stack s = stack("com.app.Log.write");
+        file(c, IoReport.Kind.FILE_WRITE, t, "/log", T0 + SPAN_NANOS - 2 * MS, T0 + SPAN_NANOS + 3 * MS, 32, s);
+        final IoReport r = finish(c);
+        assertEquals(1, r.operations());
+        assertEquals(0, r.clipped());
+        final IoReport.Target log = r.targets().getFirst();
+        assertEquals(5 * MS, log.totalNanos());
+        assertEquals(5 * MS, log.timeline().sum());
+        assertEquals(5 * MS, log.timeline().value(log.timeline().size() - 1));
+    }
+
+    /// A target's timeline holds the time of the operations `--min` keeps, each as counted (cut at the span's
+    /// start, whole past its end on a whole read) and split across the buckets it overlaps, the time outside the
+    /// span in the bucket at that end, so its buckets add up to the target's total.
     @Test
     void aTargetsTimelineAddsUpToItsTotal() {
         final long bucketNanos = 10_000 * MS;
@@ -216,7 +269,7 @@ class IoCollectorTest {
         // Under --min: in no bucket.
         socket(c, IoReport.Kind.SOCKET_READ, t, "peer", 1, T0 + 30_000 * MS, T0 + 30_002 * MS, 5, s);
         final IoReport.Target peer = finish(c).targets().getFirst();
-        assertEquals(38 * MS, peer.totalNanos());
+        assertEquals(128 * MS, peer.totalNanos());
         final Series timeline = peer.timeline();
         assertEquals(bucketNanos, timeline.bucketNanos());
         assertEquals(T0, timeline.startNanos());
@@ -224,7 +277,7 @@ class IoCollectorTest {
         for (int b = 0; b < timeline.size(); b++) {
             values.add(timeline.value(b));
         }
-        assertEquals(List.of(23 * MS, 7 * MS, 0L, 0L, 0L, 8 * MS), values);
+        assertEquals(List.of(23 * MS, 7 * MS, 0L, 0L, 0L, 98 * MS), values);
         assertEquals(peer.totalNanos(), timeline.sum());
     }
 
