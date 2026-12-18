@@ -1,5 +1,9 @@
 # JSON output
 
+![A command prints one JSON document with its schema version, recording bounds, window bounds and fields.](images/jfrq-json.svg)
+
+## In one paragraph
+
 `--json` makes any `jfrq` command print one JSON document on standard output instead of
 the text report.
 
@@ -238,3 +242,8 @@ within sampling error.
 
 `--top` limits the ranked lists. A clipped operation contributes its recorded bytes in full.
 
+## Where next
+
+- [Choose the output format](USAGE.md#4-output)
+- [Resolve time windows](USAGE.md#recording-windows)
+- [Run a JSON question on a live dump](LIVE.md#1-the-loop)

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="278" viewBox="0 0 860 278"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">Read an answer in JSON</title>
+  <desc id="description">One command writes one JSON document. The schema gives its version, the recording and window give its scope, and null marks absent evidence.</desc>
+  <defs>
+    <radialGradient id="ground" cx=".28" cy="0" r="1">
+      <stop stop-color="#1B1B1B"/>
+      <stop offset="1" stop-color="#121212"/>
+    </radialGradient>
+  </defs>
+  <rect width="860" height="278" rx="10" fill="url(#ground)"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · JSON</text>
+  <text x="36" y="76" fill="#E8E8E8" font-size="31" font-weight="300">Read an answer in JSON</text>
+  <path d="M36 96H824" stroke="#424850"/>
+<rect x="36" y="128" width="238" height="95" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+<rect x="311" y="128" width="238" height="95" rx="5" fill="#302919" stroke="#E7C55A"/>
+<rect x="586" y="128" width="238" height="95" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+<path d="M281 174h22m-5-4 5 4-5 4m258-4h22m-5-4 5 4-5 4" fill="none" stroke="#AEB6C1"/>
+<g font-size="18">
+  <text x="52" y="155" fill="#AEB6C1">One command</text>
+  <text x="327" y="155" fill="#E7C55A">One JSON document</text>
+  <text x="602" y="155" fill="#AEB6C1">Read the answer</text>
+</g>
+<g fill="#E8E8E8" font-size="15">
+  <text x="52" y="183" font-family="Menlo, Consolas, monospace">jfrq info my.jfr --json</text>
+  <text x="327" y="183">Check the schema version</text>
+  <text x="602" y="183">Check ranges and units</text>
+</g>
+<g fill="#AEB6C1" font-size="14">
+  <text x="52" y="203">Standard output</text>
+  <text x="327" y="203">Recording and selected window</text>
+  <text x="602" y="203">Unavailable values are null</text>
+</g>
+
+  <path d="M36 235H824" stroke="#424850"/>
+  <text x="824" y="261" text-anchor="end" fill="#AEB6C1" font-size="13">jfrq · docs/JSON</text>
+</svg>

@@ -86,18 +86,7 @@ refuses such a file before the parser sees it and says how to get a readable one
 
 The outcome of the header checks, before any event is parsed:
 
-```mermaid
-flowchart TD
-    A["Read every chunk header"] --> B{"Magic and major<br/>version valid?"}
-    B -->|no| X1["Refuse: not a recording<br/>exit status 1"]
-    B -->|yes| C{"A chunk still<br/>being written?"}
-    C -->|yes| X2["Refuse; name the size to<br/>truncate to, or JFR.dump"]
-    C -->|no| D{"At least one<br/>complete chunk?"}
-    D -->|no| X3["Refuse"]
-    D -->|yes| E{"Truncated, damaged<br/>or joined chunks?"}
-    E -->|yes| W["Read the complete chunks;<br/>a warning on every report"]
-    E -->|no| OK["Read the whole file"]
-```
+![Read the chunk headers and validate the file format. An unfinished chunk is refused. When inspectable chunks remain after damage, read them with a warning.](../images/jfrq-read-chunks.svg)
 
 The settings come from `jdk.ActiveSetting` events, which carry an event-type id, a
 setting name and a value (`"10 ms"`, `"300/s"`, `"true"`). A file assembled from separate

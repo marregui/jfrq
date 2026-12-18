@@ -71,7 +71,7 @@ class WholeReadTest {
         final Path written = dir.resolve("written.bin");
         List<RecordedEvent> before = List.of();
         Path original = null;
-        for (int attempt = 1; attempt <= ATTEMPTS && workerParks(before).isEmpty(); attempt++) {
+        for (int attempt = 1; attempt <= ATTEMPTS && holdParks(before).isEmpty(); attempt++) {
             original = dir.resolve("original-" + attempt + ".jfr");
             recordRun(original, written);
             before = ours(RecordingFile.readAllEvents(original));
@@ -83,7 +83,7 @@ class WholeReadTest {
         assertEquals(1, enters.size(), "jdk.JavaMonitorEnter on edge-worker: " + enters);
         recording = dir.resolve("edges.jfr");
         Files.copy(original, recording);
-        moveEdges(recording, middle(enters.getFirst()), middle(longestPark(before)));
+        moveEdges(recording, middle(enters.getFirst()), middle(holdPark(before)));
         events = ours(RecordingFile.readAllEvents(recording));
         final List<Chunks.Header> headers = Chunks.scan(recording).headers();
         startNanos = headers.getFirst().startNanos();
@@ -180,20 +180,37 @@ class WholeReadTest {
                 && e.getThread().getJavaName().equals("edge-worker")).toList();
     }
 
-    /// `edge-worker`'s longest park, the one the span's end is moved into. It is the long hold, or its longest
-    /// piece: no park is required to last `HOLD`, since a park that returns early leaves the hold in pieces and the
+    /// `edge-worker`'s parks between the end of its monitor wait and the start of its second write: the long hold,
+    /// whole or in pieces. Empty when the recording lacks the wait, the writes or such a park.
+    private static List<RecordedEvent> holdParks(final List<RecordedEvent> all) {
+        final List<RecordedEvent> enters = all.stream().filter(e -> e.getEventType().getName()
+                .equals("jdk.JavaMonitorEnter") && e.getThread().getJavaName().equals("edge-worker")).toList();
+        final List<RecordedEvent> writes = all.stream().filter(e -> e.getEventType().getName().equals("jdk.FileWrite"))
+                .sorted(Comparator.comparing(RecordedEvent::getStartTime)).toList();
+        if (enters.size() != 1 || writes.size() < 2) {
+            return List.of();
+        }
+        final long fromNanos = nanos(enters.getFirst().getEndTime());
+        final long toNanos = nanos(writes.get(1).getStartTime());
+        return workerParks(all).stream()
+                .filter(p -> nanos(p.getStartTime()) >= fromNanos && nanos(p.getEndTime()) <= toNanos).toList();
+    }
+
+    /// The longest of the [#holdParks], the one the span's end is moved into: the long hold, or its longest piece.
+    /// No park is required to last `HOLD`, since a park that returns early leaves the hold in pieces and the
     /// duration JFR writes is its own clock's, which can read less than the time the park waited.
-    private static RecordedEvent longestPark(final List<RecordedEvent> all) {
-        final List<RecordedEvent> parks = workerParks(all);
-        assertFalse(parks.isEmpty(), "no jdk.ThreadPark on edge-worker [attempts=" + ATTEMPTS + "]");
+    private static RecordedEvent holdPark(final List<RecordedEvent> all) {
+        final List<RecordedEvent> parks = holdParks(all);
+        assertFalse(parks.isEmpty(), "no jdk.ThreadPark on edge-worker between its monitor wait and its second write"
+                + " [attempts=" + ATTEMPTS + "]; " + workerParksListed(all));
         return parks.stream().max(Comparator.comparing(RecordedEvent::getDuration)).orElseThrow();
     }
 
     /// Every park of `edge-worker` in the file, start and duration, for the messages of the checks that rest on
     /// which park the end was moved into.
-    private static String workerParksListed() {
+    private static String workerParksListed(final List<RecordedEvent> all) {
         final StringBuilder listed = new StringBuilder("edge-worker parks:");
-        for (final RecordedEvent p : workerParks(events)) {
+        for (final RecordedEvent p : workerParks(all)) {
             listed.append(" [start=").append(p.getStartTime()).append(", duration=").append(p.getDuration())
                     .append(']');
         }
@@ -257,7 +274,7 @@ class WholeReadTest {
         }
         assertTrue(whollyBefore >= 2 && acrossStart >= 2 && acrossEnd >= 1 && whollyAfter >= 2,
                 whollyBefore + " before, " + acrossStart + " across the start, " + acrossEnd + " across the end, "
-                        + whollyAfter + " after; " + workerParksListed());
+                        + whollyAfter + " after; " + workerParksListed(events));
     }
 
     /// `io` counts both writes, the one before the start and the one after the end, with their bytes and time.
@@ -286,10 +303,10 @@ class WholeReadTest {
         assertEquals((long) parks.size(), doc.get("waits"), doc.toString());
         assertEquals(crossing(parks), doc.get("clippedWaits"), doc.toString());
         assertEquals(countedNanos(parks), doc.get("totalNanos"), doc.toString());
-        final RecordedEvent acrossEnd = longestPark(parks);
+        final RecordedEvent acrossEnd = holdPark(events);
         assertTrue(nanos(acrossEnd.getEndTime()) > endNanos,
-                "the longest park ends after the span; " + workerParksListed());
-        assertEquals(acrossEnd.getDuration().toNanos(), countedNanos(acrossEnd), workerParksListed());
+                "the hold park ends after the span; " + workerParksListed(events));
+        assertEquals(acrossEnd.getDuration().toNanos(), countedNanos(acrossEnd), workerParksListed(events));
     }
 
     /// The timeline of every row of `io`, `waits` and `locks` adds up to the row's total, the time outside the span
