@@ -52,6 +52,8 @@ class AgentPortTest {
             } catch (final BindException _) {
                 // No process can take the port here, so the check must not claim one did.
                 assertFalse(LoopbackSockets.heldByAnother(port));
+                System.out.println("AgentPortTest: " + System.getProperty("os.name")
+                        + " refuses a loopback bind over the agent's wildcard listener on port " + port);
                 return;
             }
             // Every connection is accepted and closed at once, so the dialler's handshake fails instead of waiting;
@@ -66,6 +68,8 @@ class AgentPortTest {
                 }
             });
             assertTrue(LoopbackSockets.heldByAnother(port));
+            System.out.println("AgentPortTest: " + System.getProperty("os.name") + " lets the test hold loopback port "
+                    + port + " beside the agent's wildcard listener");
             final LiveTest.Run held = live("held");
             assertEquals(1, held.status(), held.err());
             // A line of its own: a slow attach may print its notice first.
