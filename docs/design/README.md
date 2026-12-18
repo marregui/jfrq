@@ -325,7 +325,7 @@ in-process time of the last twenty of thirty runs (warm, whole command), same JV
 
 | Command | Cold, before | Cold, after | Warm, before | Warm, after |
 |---|---|---|---|---|
-| `stalls --thread 'milo-*'`, 5.7 MB v2 load recording | 157 ms | 134 ms | 39 ms | 35 ms |
+| `stalls --thread 'milo-*'`, 5.7 MB load recording | 157 ms | 134 ms | 39 ms | 35 ms |
 | `stalls --thread '*'`, same file | 157 ms | 132 ms | 47 ms | 41 ms |
 | `stalls --thread '*'`, 33 MB demo recording | 124 ms | 110 ms | 36 ms | 36 ms |
 | `locks`, 33 MB demo recording | 98 ms | 90 ms | 23 ms | 22 ms |

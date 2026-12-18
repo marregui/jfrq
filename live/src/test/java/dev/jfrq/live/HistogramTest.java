@@ -42,7 +42,7 @@ class HistogramTest {
                6:          5400         600000  [I (java.base@25)
                3:         80000        1920000  java.lang.String (java.base@25)
              812:   2000   96000  javax.swing.text.AbstractDocument$DefaultDocumentEventUndoableWrapper
-             900:             3             72  dev.marregui.comando.Undo$Record
+             900:             3             72  dev.example.editor.Undo$Record
             Total        172403       30616072
             """;
 
@@ -54,7 +54,7 @@ class HistogramTest {
                6:          5180         211456  [I (java.base@25)
                3:         88996        2135904  java.lang.String (java.base@25)
              812:   3390  162720  javax.swing.text.AbstractDocument$DefaultDocumentEventUndoableWrapper
-             900:             3             72  dev.marregui.comando.Undo$Record
+             900:             3             72  dev.example.editor.Undo$Record
             Total        188977       34231624
             """;
 
@@ -273,7 +273,7 @@ class HistogramTest {
     void anAbsentClassCountsAsZero() throws IOException {
         final List<Histogram.Grower> growers = Histogram.growers(
                 List.of(Histogram.parse(START, "START"), Histogram.parse(MIDDLE, "MIDDLE")));
-        assertTrue(growers.stream().anyMatch(g -> g.name().equals("dev.marregui.comando.Undo$Record")));
+        assertTrue(growers.stream().anyMatch(g -> g.name().equals("dev.example.editor.Undo$Record")));
         assertThrows(IllegalArgumentException.class, () -> Histogram.growers(List.of(Histogram.parse(START, "START"))));
     }
 

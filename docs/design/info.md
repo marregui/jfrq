@@ -41,7 +41,7 @@ threads only: a family with a thread no census row or start or end event names (
 virtual thread, a GC worker, the VM thread) prints a dash, not a zero, since zero is a
 claim the recording does not make. Those dashes look alike, so when any family has a
 virtual thread the table gains a `Virtual` column with how many are: 202 dashed
-`opcua-metadata-preparation-churn-N` threads on an edge node read like a VM thread's until
+`metadata-preparation-N` threads of one server read like a VM thread's until
 it said they were virtual. All of it is exact; none of it is sampled.
 
 **Attached threads.** A `jdk.ThreadStart` names the new thread, the thread that started it
@@ -66,7 +66,7 @@ before it that two or more readings share. That is the time between evaluations 
 on one loaded broker 22 of 104 periods of 10 s ran over 10.5 s, up to 22.7 s. Weighing every
 reading as a period overstated the threads that end between periods: six threads that each
 ran a second read 5.6 % of a 12-core machine for 0.6 %. With every reading weighed by its own
-stretch, the Java threads of the JDK 25 Edge summed to 0.93 to 1.03 times the JVM's own
+stretch, the Java threads of a server on JDK 25 summed to 0.93 to 1.03 times the JVM's own
 figure in 15 of 22 recordings, and to less in the rest ([health.md](health.md)). One stretch the file cannot
 bound: an evaluation at which a single other thread had a reading is not seen, and a reading after it is weighed from the shared
 instant before, which overstates it.
@@ -108,7 +108,7 @@ the JDK in the starting thread's stack, the default naming rule `alloc` uses, si
 and a pool's `addWorker` are the same for every pool. The stack shown starts at that frame.
 The threads that ran a creator are listed in name order (ties by thread id), so two runs over
 one file print the same list and fold the same pools when it is over the cap.
-On an Edge under overload, its cached pool's threads started 470 times in 100 ms, and 1 890 of
+On a server under overload, its cached pool's threads started 470 times in 100 ms, and 1 890 of
 1 891 starts came from `MoreExecutors$ListeningDecorator.execute`, a future listener
 dispatched to a pool that makes a thread whenever none is idle.
 

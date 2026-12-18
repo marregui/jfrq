@@ -284,7 +284,7 @@ sampling period covers half the stretch from its first to its last, a warning na
 with the count of its `BUSY` and `SATURATED` stalls. The stalls stay, counted: an event
 loop that never returns to idle is lag, the worst stall there is, and the recording cannot
 tell it from a batch thread. The coverage test is what separates busy from unseen: the
-sampler visits only running threads, and a v1 Edge pool thread seen 119 times in a minute
+sampler visits only running threads, and a server's pool thread seen 119 times in a minute
 (in a load-test recording) is never caught resting because it is rarely caught at all. On the 31
 recordings of the parity corpus the warning fires on none.
 
@@ -418,8 +418,7 @@ thread's samples through every stall, and tallied the frames of each, spent 53 m
 row's analysis there: 296 park and monitor stalls, each read across 435 threads.
 
 On the 24 reports of `stalls --thread 'AWT-EventQueue-*'` and `--thread '*'` over twelve
-recordings (four 30-minute windows and two more files of that application, six of an Edge
-node), the output is unchanged but for these lines.
+recordings (four 30-minute windows and two more files of that application, six of a server), the output is unchanged but for these lines.
 
 ## Where next
 

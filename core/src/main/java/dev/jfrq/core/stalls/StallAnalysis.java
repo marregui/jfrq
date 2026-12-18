@@ -726,7 +726,7 @@ public final class StallAnalysis {
      * at least {@link #ALWAYS_BUSY_MIN_SAMPLES} samples, and caught often enough that its
      * samples, one per {@code period}, cover at least half the stretch from its first to its
      * last; or 0. The sampler visits only a thread that is running, so a thread seen 119 times
-     * in a minute (a v1 Edge pool thread, v1load.jfr) is not busy, only never seen resting.
+     * in a minute (a server's pool thread under load) is not busy, only never seen resting.
      * Such a thread computed for the whole window (profiling a batch program, or an event loop that never caught up), and
      * its sample runs are one busy stretch, split wherever its samples paused: a hundred
      * SATURATED rows, on jfrc's own main thread (2026-10-04), said that a hundred times. They

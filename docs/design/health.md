@@ -143,7 +143,7 @@ unless `-XX:ActiveProcessorCount`, a container limit or a CPU affinity mask sets
 the share passes 100 % when the process uses more CPUs than it counts. `jdk.CPULoad`'s JVM
 figure divides by the same count on macOS, and by the host's CPUs on Linux (it reads
 `/proc/stat`); its machine figure is the host's on both (JDK 25 sources). On macOS the two
-compare: an Edge run with `-XX:ActiveProcessorCount=2` on a 12-core machine read 100.9 % for
+compare: a server run with `-XX:ActiveProcessorCount=2` on a 12-core machine read 100.9 % for
 the JVM and 103.6 % for its threads. On Linux a JVM held to 2 of 12 CPUs reads a sixth of
 what its threads read, with both figures correct.
 
@@ -160,7 +160,7 @@ is far outside it. JDK 21.0.3 broker JVMs on macOS, in 67 recordings of one soak
 finished files and the readable chunks of the nodes it killed),
 averaged 0.02 % to 0.45 % in `jdk.CPULoad`, no reading above 1.02 %, while `ps` showed them
 at 150 % to 236 % of a core and their threads' readings summed to 0.8 % to 16.9 %; the
-warning fires on 65 of them. The Edge on JDK 25 in the same runs, 22 recordings, had its
+warning fires on 65 of them. A server on JDK 25 in the same runs, 22 recordings, had its
 threads at 0.28 to 1.03 times the JVM's figure, 0.93 to 1.03 in 15 of them; the one above
 1 is within the margin, and the warning fires on none. The raw events hold the
 zeros, so the fault is in what the JVM wrote, not in reading it. The cause is JDK-8326446:
@@ -187,7 +187,7 @@ rose from 155 MB to 2.23 GB in 19 minutes while NMT's committed total rose from 
 **What holds the heap is not in the file.** When the floor of heap after GC rose from the
 first third to the last, `health` says so under the trends, with the size, and that a class
 histogram or a heap dump is where the answer is: `jdk.OldObjectSample` names where
-surviving objects were allocated, not what keeps them. On an Edge whose heap filled to its
+surviving objects were allocated, not what keeps them. On a server whose heap filled to its
 limit, the samples pointed at the code that creates messages; the class histogram showed
 510 000 of them held by a task queue. A rise the trends round away is not reported: on a
 steady Netty service the floors printed 748 MB and 748 MB, 204 KB apart, and a note under
