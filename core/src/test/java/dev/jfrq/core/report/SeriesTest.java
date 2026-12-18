@@ -75,6 +75,24 @@ class SeriesTest {
         assertEquals(4, s.size());
     }
 
+    /// A counted duration keeps all its time: the part inside is split as a span's, the part before the window goes
+    /// to the first bucket and the part after it to the last, so the buckets add up to every duration counted.
+    @Test
+    void aCountedDurationPutsItsTimeOutsideTheWindowInTheEdgeBuckets() {
+        final Series s = Series.over(new Interval(START, START + 4 * SECOND), SECOND)
+                .counted(START - 300 * MS, START + 1_200 * MS)
+                .counted(START - 9 * SECOND, START - 8 * SECOND)
+                .counted(START + 3_900 * MS, START + 4_050 * MS)
+                .counted(START + 7 * SECOND, START + 7 * SECOND)
+                .counted(START - 2 * SECOND, START + 6 * SECOND)
+                .build();
+        assertEquals(300 * MS + SECOND + SECOND + 2 * SECOND + SECOND, s.value(0));
+        assertEquals(200 * MS + SECOND, s.value(1));
+        assertEquals(SECOND, s.value(2));
+        assertEquals(100 * MS + 50 * MS + SECOND + 2 * SECOND, s.value(3));
+        assertEquals(1_500 * MS + SECOND + 150 * MS + 8 * SECOND, s.sum());
+    }
+
     /// A legal width wider than the window, on an epoch-nanosecond start where start plus width passes
     /// `Long.MAX_VALUE`: one bucket, holding the part of each duration inside the window, and marked partial.
     @Test

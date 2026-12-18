@@ -283,13 +283,15 @@ public final class ContentionReport {
 
         // First pass: resolve the holders and clip, and weigh each lock while every wait is
         // still in hand. Holders are resolved on the true intervals; everything counted is
-        // the part inside the window, so the totals and the shares cannot exceed it. Clipping
-        // keeps the order: both ends move by a monotone function of themselves.
+        // the part RecordingInfo#clip keeps: inside a window, so the totals and the shares
+        // cannot exceed it; on a whole read, cut only at the start, so they can exceed the
+        // span by the clocks' few milliseconds. Clipping keeps the order: both ends move by a
+        // monotone function of themselves.
         final ObjList<Wait> insides = new ObjList<>(sorted.size());
         final Map<Wait.LockKey, Perch.Shape> shapes = new LinkedHashMap<>();
         for (int i = 0, n = sorted.size(); i < n; i++) {
             final Wait w = sorted.getQuick(i);
-            final Wait inside = clip(holders.resolve(w.waiter(), w), window);
+            final Wait inside = clip(holders.resolve(w.waiter(), w), info);
             insides.add(inside);
             if (inside.duration() > 0) {
                 shapes.computeIfAbsent(inside.lock(), _ -> new Perch.Shape())
@@ -471,9 +473,9 @@ public final class ContentionReport {
         return out;
     }
 
-    /** A wait counted only for the part inside the window; the same object when it is wholly inside. */
-    private static Wait clip(final Wait w, final Interval window) {
-        final Interval inside = w.interval().clampTo(window);
+    /** A wait counted only for the part {@link RecordingInfo#clip} keeps; the same object when that is all of it. */
+    private static Wait clip(final Wait w, final RecordingInfo info) {
+        final Interval inside = info.clip(w.interval());
         return inside == w.interval() ? w : new Wait(inside, w.waiter(), w.lock(), w.owner(), w.stack(), w.via());
     }
 
@@ -698,7 +700,8 @@ public final class ContentionReport {
 
     /**
      * The contended wait on {@code locks} per {@code --bucket} over the window: their reported
-     * waits, each split across the buckets it overlaps, so it adds up to the row's total in
+     * waits, each split across the buckets it overlaps and any part outside the window in the
+     * bucket at that end ({@link Series.Builder#counted}), so it adds up to the row's total in
      * {@link #locks(int)} for one lock and in {@link #lockSites(int)} for a site's.
      */
     public Series timeline(final List<Wait.LockKey> locks) {
@@ -711,7 +714,7 @@ public final class ContentionReport {
         final Series.Builder timeline = Series.over(info.span(), bucketNanos);
         for (final Wait.LockKey lock : new LinkedHashSet<>(locks)) {
             for (final Wait w : waitsByLock.getOrDefault(lock, List.of())) {
-                timeline.span(w.start(), w.interval().end());
+                timeline.counted(w.start(), w.interval().end());
             }
         }
         return timeline.build();

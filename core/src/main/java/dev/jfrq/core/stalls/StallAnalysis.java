@@ -531,7 +531,7 @@ public final class StallAnalysis {
             final ThreadTimeline tl = ordered.getQuick(i);
             final Cadence cadence = Cadence.of(tl.samples(), period);
             final int before = stalls.size();
-            analyseThread(tl, cadence, windows, stalls, info.span());
+            analyseThread(tl, cadence, windows, stalls, info);
             final int busyRuns = alwaysBusyRuns(tl, stalls, before, period);
             if (busyRuns > 0) {
                 alwaysBusy.add(tl.thread().name() + " (" + busyRuns + " of its stalls, " + tl.samples().size()
@@ -914,7 +914,8 @@ public final class StallAnalysis {
     }
 
     private void analyseThread(final ThreadTimeline tl, final Cadence cadence, final Windows windows,
-                               final ObjList<Stall> stalls, final Interval span) {
+                               final ObjList<Stall> stalls, final RecordingInfo info) {
+        final Interval span = info.span();
         // 1. Event-based stalls: precise, independent of sampling.
         findTimerLoops(tl, span);
         final List<Block> blocks = tl.blocks();
@@ -922,10 +923,10 @@ public final class StallAnalysis {
         long claimedTo = Long.MIN_VALUE;
         for (int i = 0, n = blocks.size(); i < n; i++) {
             final Block b = blocks.get(i);
-            // A block that began before the recording, or was still running at its end, is in
-            // the file whole; only the part inside the span happened in the window the report
-            // is about, and the gap applies to that part.
-            final Interval inside = b.interval().clampTo(span);
+            // A block that began before the recording, or was still running at a window's end,
+            // is in the file whole; only the part RecordingInfo#clip keeps happened in what the
+            // report is about, and the gap applies to that part.
+            final Interval inside = info.clip(b.interval());
             if (inside.duration() >= gap) {
                 // A worker parked on its own empty queue is not stalled, it is unemployed. The
                 // block stays in the timeline below, because it is still what explains the

@@ -106,7 +106,10 @@ public final class Series {
         return values[index];
     }
 
-    /** Every bucket's value added up: the row's total, for a row whose events all fall in the window. */
+    /**
+     * Every bucket's value added up: the row's total, for a row built by {@link Builder#point} and
+     * {@link Builder#counted} alone.
+     */
     @TestOnly
     public long sum() {
         long sum = 0;
@@ -169,6 +172,25 @@ public final class Series {
                 offset += step;
             }
             return this;
+        }
+
+        /**
+         * Adds all of {@code [fromNanos, toNanos)}: the part inside the window split across buckets
+         * as {@link #span} does, the part before it to the first bucket and the part after it to
+         * the last, so the buckets add up to every interval the caller counted, as {@link #point}'s
+         * do to every point.
+         */
+        public Builder counted(final long fromNanos, final long toNanos) {
+            if (toNanos <= fromNanos) {
+                return this;
+            }
+            if (fromNanos < startNanos) {
+                values[0] += Math.min(toNanos, startNanos) - fromNanos;
+            }
+            if (toNanos > endNanos) {
+                values[values.length - 1] += toNanos - Math.max(fromNanos, endNanos);
+            }
+            return span(fromNanos, toNanos);
         }
 
         private int index(final long timeNanos) {
