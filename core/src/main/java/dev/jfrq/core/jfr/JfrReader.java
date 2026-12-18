@@ -92,6 +92,14 @@ public final class JfrReader {
         default void begin(final Interner interner) {
         }
 
+        /**
+         * Called before the events of each run of the file, numbered from 0 in file order: a file
+         * that joins recordings of different JVMs is read one run at a time, so every event between
+         * two calls is the first call's run. A run the window does not reach is not announced.
+         */
+        default void run(final int run) {
+        }
+
         /** Called once after the last event, with the recording facts now known. */
         default void finish(final RecordingInfo info) {
         }
@@ -174,6 +182,7 @@ public final class JfrReader {
         }
         try {
             if (source == file) {
+                announceRun(sinks, pass.interner, 0);
                 stream(source, pass);
             } else {
                 for (int r = 0, n = runs.size(); r < n; r++) {
@@ -184,6 +193,7 @@ public final class JfrReader {
                     // Type ids are the run's own: the next run's metadata is read afresh.
                     pass.typeNames.clear();
                     pass.run = r;
+                    announceRun(sinks, pass.interner, r);
                     stream(source, pass);
                 }
             }
@@ -227,6 +237,14 @@ public final class JfrReader {
         return tail ? "the file is truncated: it ends inside " + chunk + ", whose events are missing"
                 : chunk + ", is cut off or damaged (bytes " + d.offset() + " to " + d.end()
                         + ", then a complete chunk): its events are missing";
+    }
+
+    /** Starts run {@code run}: its threads are new to the interner, and every sink is told. */
+    private static void announceRun(final Sink[] sinks, final Interner interner, final int run) {
+        interner.run(run);
+        for (final Sink s : sinks) {
+            s.run(run);
+        }
     }
 
     /** The pass itself, over a file the parser can read from end to end. */

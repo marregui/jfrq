@@ -10,6 +10,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import dev.jfrq.core.coll.Nulls;
 import dev.jfrq.core.model.Interval;
+import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.report.RecordingSummary;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -94,6 +96,73 @@ class JoinedRunsTest {
         assertEquals(90_000_000L, info.thresholdNanosAt(SLEEP, inSecondNanos), info.settingHistory().toString());
         assertEquals(5_000_000L, info.thresholdNanosAt(SLEEP, alone.span().start() - 1),
                 info.settingHistory().toString());
+    }
+
+    /// Two JVM runs of one program start the same named threads under the same ids: joined, either
+    /// way round, they are each run's threads, twice as many as one run has, not one thread per id
+    /// and name.
+    @Test
+    void threadsOfDifferentRunsWithOneIdAndNameAreDifferentThreads() throws Exception {
+        final Path child = dir.resolve("Workers.java");
+        Files.writeString(child, """
+                import java.nio.file.Path;
+                import java.time.Duration;
+                import jdk.jfr.Recording;
+                public class Workers {
+                    public static void main(String[] args) throws Exception {
+                        // Unstarted threads take the ids below 200: both runs give the workers the same ids.
+                        while (Thread.ofPlatform().unstarted(() -> { }).threadId() < 199) {
+                            Thread.onSpinWait();
+                        }
+                        try (Recording r = new Recording()) {
+                            r.enable("jdk.ThreadSleep").withThreshold(Duration.ZERO);
+                            r.start();
+                            for (int i = 0; i < 3; i++) {
+                                Thread.ofPlatform().name("joined-worker-" + i).start(() -> {
+                                    try {
+                                        Thread.sleep(2);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                }).join();
+                            }
+                            r.stop();
+                            r.dump(Path.of(args[0]));
+                        }
+                    }
+                }
+                """);
+        final Path first = dir.resolve("workers-1.jfr");
+        final Path second = dir.resolve("workers-2.jfr");
+        for (final Path out : new Path[] {first, second}) {
+            final Process p = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(),
+                    child.toString(), out.toString()).redirectErrorStream(true)
+                    .redirectOutput(dir.resolve("workers.log").toFile()).start();
+            assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the other JVM finished");
+            assertEquals(0, p.exitValue(), () -> read(dir.resolve("workers.log")));
+        }
+        final Set<ThreadRef> firstWorkers = workers(JfrReader.read(first));
+        final Set<ThreadRef> secondWorkers = workers(JfrReader.read(second));
+        assertEquals(3, firstWorkers.size(), firstWorkers.toString());
+        assertEquals(firstWorkers, secondWorkers, "the runs share every worker's id and name");
+
+        for (final boolean secondFirst : new boolean[] {false, true}) {
+            final Path joined = dir.resolve("workers-joined-" + secondFirst + ".jfr");
+            Files.write(joined, Files.readAllBytes(secondFirst ? second : first));
+            Files.write(joined, Files.readAllBytes(secondFirst ? first : second), StandardOpenOption.APPEND);
+            final Set<ThreadRef> joinedWorkers = workers(JfrReader.read(joined));
+            assertEquals(6, joinedWorkers.size(), "secondFirst=" + secondFirst + " " + joinedWorkers);
+        }
+    }
+
+    private static Set<ThreadRef> workers(final RecordingInfo info) {
+        final Set<ThreadRef> out = new HashSet<>();
+        for (final ThreadRef t : info.threads()) {
+            if (t.name().startsWith("joined-worker-")) {
+                out.add(t);
+            }
+        }
+        return out;
     }
 
     /// A run recorded without `jdk.ActiveSetting` joined in front of one recorded with it: the first

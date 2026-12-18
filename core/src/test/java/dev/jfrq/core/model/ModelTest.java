@@ -208,6 +208,6 @@ class ModelTest {
     @Test
     void threadRefUsesNameForDisplayAndPreservesAbsence() {
         assertEquals("event-loop-1", new ThreadRef(7, "event-loop-1").toString());
-        assertNull(ThreadRef.of(null));
+        assertNull(ThreadRef.of(null, 0));
     }
 }

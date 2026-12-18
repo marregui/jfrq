@@ -61,6 +61,8 @@ public final class TimelineCollector implements JfrReader.Sink {
     private final LongList pauses = new LongList(256);
     /** Each GC phase pause's start, end and GC id. */
     private final LongList phases = new LongList(256);
+    /** Where each run read starts in {@link #pauses} and {@link #phases}. */
+    private final LongList runs = new LongList(2);
     private Interner interner = new Interner();
     private TimelineReport report;
 
@@ -87,6 +89,11 @@ public final class TimelineCollector implements JfrReader.Sink {
         hot.begin(interner);
         locks.begin(interner);
         allocation.begin(interner);
+    }
+
+    @Override
+    public void run(final int run) {
+        HealthCollector.addRun(runs, pauses, phases);
     }
 
     @Override
@@ -154,7 +161,7 @@ public final class TimelineCollector implements JfrReader.Sink {
             ends[i] = spanStartNanos + offsetNanos;
         }
         final boolean[] gcEstimated = new boolean[ends.length];
-        final long[] gcPaused = HealthCollector.pausedPerBucket(pauses, phases, info.span(),
+        final long[] gcPaused = HealthCollector.pausedPerBucket(pauses, phases, runs, info.span(),
                 HealthCollector.phaseTimed(info), ends, gcEstimated);
         final List<Bucket> buckets = new ArrayList<>(ends.length);
         final Coverage[] seen = new Coverage[4];
