@@ -36,6 +36,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// `docs/commands/` has the registry's options table.
 class OptionsTest {
 
+    /// The options that write a file are the ones the registry spells `FILE`, and every command that takes one
+    /// reports it through `Main.writes`: a new file-writing option is either declared so, and then covered by every
+    /// caller that keeps files of its own (`jfrq-live`'s cursor), or this test names it.
+    @Test
+    void everyOptionThatWritesAFileIsReportedByMainWrites() {
+        final Set<String> writing = new LinkedHashSet<>();
+        for (final Options.Command c : Options.COMMANDS) {
+            for (final Options.Use u : c.all()) {
+                if (u.option().writes()) {
+                    writing.add(u.option().name());
+                    final List<String> q = List.of(c.name(), "--" + u.option().name(), "out.file");
+                    assertEquals(Map.of(u.option().name(), Path.of("out.file")), Main.writes(q.toArray(String[]::new)),
+                            c.name());
+                }
+            }
+        }
+        assertEquals(Set.of("html"), writing);
+    }
+
     @TempDir
     static Path dir;
     static Path recording;

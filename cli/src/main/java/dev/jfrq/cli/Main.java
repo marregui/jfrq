@@ -19,6 +19,7 @@ import java.nio.file.NotDirectoryException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -188,6 +189,22 @@ public final class Main {
             throw new Args.UsageException("Choose a different dump output file. This path is also an input to the "
                     + "question [file=" + baseline.orElseThrow() + "].");
         }
+    }
+
+    /**
+     * The files a question {@link #check} accepted will write, by the name of the option that
+     * names each, for the options the registry marks as writing one ({@link Options.Option#writes}):
+     * a caller that keeps files of its own can refuse a question that would write over one.
+     */
+    public static Map<String, Path> writes(final String[] question) {
+        final Args args = parse(question[0], Arrays.copyOfRange(question, 1, question.length));
+        final Map<String, Path> files = new LinkedHashMap<>();
+        for (final Options.Use u : Options.command(question[0]).orElseThrow().all()) {
+            if (u.option().writes()) {
+                args.option(u.option().name()).ifPresent(v -> files.put(u.option().name(), Path.of(v)));
+            }
+        }
+        return files;
     }
 
     /**

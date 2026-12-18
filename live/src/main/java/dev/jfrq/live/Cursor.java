@@ -55,9 +55,19 @@ public final class Cursor {
         this.jvmStart = jvmStart;
     }
 
+    /** Where JVM {@code pid}'s cursor is kept in {@code dir}. */
+    static Path fileOf(final Path dir, final String pid) {
+        return dir.resolve(pid + ".properties");
+    }
+
+    /** The lock that serialises the dumps of JVM {@code pid} in {@code dir}. */
+    static Path lockOf(final Path dir, final String pid) {
+        return dir.resolve(pid + ".lock");
+    }
+
     /** The cursor for this JVM incarnation; empty when there is none or it belongs to a previous one. */
     public static Cursor load(final Path dir, final String pid, final long jvmStart) throws IOException {
-        final Cursor c = new Cursor(dir.resolve(pid + ".properties"), jvmStart);
+        final Cursor c = new Cursor(fileOf(dir, pid), jvmStart);
         if (!Files.isRegularFile(c.file)) {
             return c;
         }
@@ -91,7 +101,7 @@ public final class Cursor {
      */
     public static Closeable lock(final Path dir, final String pid, final PrintStream err) throws IOException {
         Files.createDirectories(dir);
-        final Path path = dir.resolve(pid + ".lock");
+        final Path path = lockOf(dir, pid);
         final FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         try {
             if (channel.tryLock() == null) {
