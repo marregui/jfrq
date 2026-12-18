@@ -53,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /// A dump that fails, or delivers less than its window, moves the cursor only past what it delivered, and never
 /// replaces an earlier file with a refused one. The dumps are of this JVM's own recorder, through a stand-in for the
@@ -389,6 +390,7 @@ class DumpCursorFailureTest {
     /// naming the cursor save, and leaves the earlier file and the cursor as they were, with nothing beside them.
     @Test
     void aCursorThatCannotBeSavedLeavesTheEarlierOutFile() throws Exception {
+        assumeTrue(posixPermissions(), "POSIX permissions");
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path file = dir.resolve("previous.jfr");
         try (final Recording recording = new Recording()) {
@@ -415,6 +417,7 @@ class DumpCursorFailureTest {
     /// The same failure with no earlier file at `--out` leaves no file there.
     @Test
     void aCursorThatCannotBeSavedLeavesNoNewFile() throws Exception {
+        assumeTrue(posixPermissions(), "POSIX permissions");
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path first = dir.resolve("first.jfr");
         final Path second = dir.resolve("second.jfr");
@@ -438,6 +441,7 @@ class DumpCursorFailureTest {
     /// entry is the link itself, not what it points to.
     @Test
     void aCursorThatCannotBeSavedLeavesADanglingOutLink() throws Exception {
+        assumeTrue(posixPermissions(), "POSIX permissions");
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path first = dir.resolve("first.jfr");
         final Path absent = dir.resolve("absent.jfr");
@@ -480,6 +484,7 @@ class DumpCursorFailureTest {
     /// both its name and the sibling it is kept under, and it is kept there whole.
     @Test
     void anEarlierFileThatCannotBePutBackIsNamedWhereItIsKept() throws Exception {
+        assumeTrue(posixPermissions(), "POSIX permissions");
         final Path out = Files.createDirectory(dir.resolve("out"));
         final Path file = Files.writeString(out.resolve("previous.jfr"), "an earlier dump");
         final FlightRecorderMXBean fr = ManagementFactory.getPlatformMXBean(FlightRecorderMXBean.class);
@@ -511,6 +516,26 @@ class DumpCursorFailureTest {
         // filesystem's error may name both paths or neither.
         final String said = Live.failure(failed);
         assertTrue(said.contains("could not be put back at " + file + "; it is kept at " + kept), said);
+    }
+
+    /// A directory at the target is refused and kept as it was, whether the dump may replace an earlier file or not:
+    /// it is never renamed away to make room.
+    @Test
+    void aDirectoryAtTheTargetIsRefusedAndKept() throws Exception {
+        final Path target = Files.createDirectory(dir.resolve("existing-output"));
+        Files.writeString(target.resolve("inside.txt"), "kept");
+        for (final boolean replace : new boolean[] {true, false}) {
+            final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(answersNothing(), "4242", new Jvm.Gate());
+            final Path part = Files.writeString(cleanup.temporary(target), "a new dump");
+            final IOException refused = assertThrows(IOException.class, () -> cleanup.place(part, target, replace));
+            // The line the user reads names the directory in plain words, not a rename between two hidden names.
+            final String said = Live.failure(refused);
+            assertTrue(said.contains(target + " is a directory: name a file"), said);
+            assertEquals("kept", Files.readString(target.resolve("inside.txt"), StandardCharsets.UTF_8));
+            Files.delete(part);
+        }
+        assertEquals(List.of("existing-output"), names(dir));
+        assertEquals(List.of("inside.txt"), names(target));
     }
 
     /// Stopped after the dump is in place and before it commits to its count, the shutdown hook puts the earlier file
@@ -576,6 +601,12 @@ class DumpCursorFailureTest {
     private static String[] dump(final String command, final Recording recording, final Path state, final Path file) {
         return new String[] {PID, command, "--recording", recording.getName(), "--state", state.toString(), "--out",
             file.toString()};
+    }
+
+    /// Whether this platform has the POSIX permissions the tests make a directory read-only with; Windows has not, and
+    /// its read-only attribute does not stop a directory taking new files.
+    static boolean posixPermissions() {
+        return !System.getProperty("os.name", "").startsWith("Windows");
     }
 
     /// Makes `directory` readable and not writable, as a state directory on a read-only volume is, until the returned

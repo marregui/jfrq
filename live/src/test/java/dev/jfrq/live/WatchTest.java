@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /// `watch` and `histo` against the JVM the tests run in, and `watch` against a child JVM that exits under it. Sizes are
 /// asserted in counts of windows, files and rows, never in time: a late runner makes a window late, or, when it ends
@@ -120,6 +121,7 @@ class WatchTest {
     /// is left under its name to be taken for its dump.
     @Test
     void aWindowWhoseCursorCannotBeSavedLeavesNoDump() throws Exception {
+        assumeTrue(DumpCursorFailureTest.posixPermissions(), "POSIX permissions");
         final String name = "watch-cursor-" + System.nanoTime();
         final Path state = Files.createDirectory(dir.resolve("state"));
         assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());

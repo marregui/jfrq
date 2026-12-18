@@ -293,14 +293,19 @@ public record Snapshot(Path file, long bytes, Instant stop) {
         }
 
         /**
-         * Moves the finished dump {@code part} to {@code target}. With {@code replace}, an earlier
-         * file at {@code target} is first renamed to a sibling it is kept under until the dump
-         * counts ({@link #counted}) or is undone ({@link #undo}). Each step is one rename within
+         * Moves the finished dump {@code part} to {@code target}, which must not be a directory. With
+         * {@code replace}, an earlier file at {@code target} is first renamed to a sibling it is kept
+         * under until the dump counts ({@link #counted}) or is undone ({@link #undo}). Each step is one rename within
          * the target's directory, so none leaves half a file; under the lock, so the shutdown hook
          * finds the dump either not moved yet or in place.
          */
         synchronized void place(final Path part, final Path target, final boolean replace) throws IOException {
             interrupted();
+            // Never renamed away to make room: Windows lets a directory replace the file kept beside it,
+            // and the kept entry is removed once the dump counts.
+            if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("the dump was not written: " + target + " is a directory: name a file");
+            }
             if (!replace) {
                 // Not atomic with the check, but the name is this process's own millisecond stamp.
                 if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {

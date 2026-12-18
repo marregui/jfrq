@@ -51,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The loop against the JVM the tests run in: the test task sets
@@ -252,7 +253,7 @@ class LiveTest {
                         r.err());
             }
             final Run watch = run(PID, "watch", "--every", "1s", "--for", "1s", "--state", state.toString(), "--out",
-                    dir.resolve("q-watch").toString(), "--ask", "info --html " + target);
+                    dir.resolve("q-watch").toString(), "--ask", "info --html '" + target + "'");
             assertEquals(2, watch.status(), watch.err());
             assertTrue(watch.err().contains("--html " + target + " is where jfrq-live keeps JVM " + PID + "'s cursor"),
                     watch.err());
@@ -290,6 +291,7 @@ class LiveTest {
     /// on a cursor there, so the histogram needs no lock.
     @Test
     void histoNeedsNoWritableStateDirectory() throws IOException {
+        assumeTrue(DumpCursorFailureTest.posixPermissions(), "POSIX permissions");
         final String home = System.getProperty("user.home");
         final Path live = Files.createDirectories(dir.resolve("ro-home/.jfrq/live"));
         final Path out = dir.resolve("histo.txt");
