@@ -47,7 +47,7 @@ import dev.jfrq.core.waits.WaitReport;
 public final class Json {
 
     /** The schema version: bumped when a field is renamed, removed or changes meaning. */
-    public static final int SCHEMA = 1;
+    public static final int SCHEMA = 2;
     /** Frames per stack, as the HTML report prints them; the culprit is named apart when deeper. */
     static final int STACK_FRAMES = 12;
 
@@ -342,7 +342,7 @@ public final class Json {
             w.object();
             w.name("type").value(type);
             w.name("count").value(e.getValue());
-            w.name("enabled").value(info.settings().containsKey(type) ? (Boolean) info.isEnabled(type) : null);
+            w.name("enabled").value(info.setting(type, "enabled").map(Boolean::parseBoolean).orElse(null));
             w.name("thresholdNanos").value(info.thresholdNanos(type));
             w.name("period").value(info.setting(type, "period").orElse(null));
             w.name("periodNanos").value(info.periodNanos(type));
@@ -392,7 +392,8 @@ public final class Json {
      * {@code changes}, only for an event type a setting of which changed in the span: each value of
      * each such setting with where it starts to apply ({@link RecordingInfo#settingOver}), in setting
      * name order. The fields beside it hold the value in force at the span's end, as they did before
-     * a setting could change.
+     * a setting could change. A setting unknown in part of the span is listed too: {@code null} from
+     * where it is unknown.
      */
     private static void changes(final Writer w, final RecordingInfo info, final String type) {
         boolean open = false;
@@ -420,8 +421,8 @@ public final class Json {
 
     /**
      * {@code field}, only when {@code setting} changed in the span for one of {@code types}: per such type,
-     * each value with where it starts to apply ({@link RecordingInfo#settingOver}). The value printed beside it stays
-     * the one in force at the span's end.
+     * each value with where it starts to apply ({@link RecordingInfo#settingOver}), {@code null} where unknown. The
+     * value printed beside it stays the one in force at the span's end.
      */
     private static void settingChanges(final Writer w, final RecordingInfo info, final String field,
             final String setting, final String... types) {

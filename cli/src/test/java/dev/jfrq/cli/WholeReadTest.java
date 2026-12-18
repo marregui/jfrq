@@ -14,6 +14,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -32,6 +33,7 @@ import dev.jfrq.core.jfr.Chunks;
 import dev.jfrq.core.report.JsonParser;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// A whole-file read loses no event the file holds. An event's time counts from its chunk's start in ticks, while
@@ -46,6 +48,9 @@ class WholeReadTest {
 
     private static final Duration HOLD = Duration.ofMillis(400);
     private static final Duration SHORT = Duration.ofMillis(30);
+    /// Recordings tried before the fixture gives up on one holding any park of `edge-worker`: a run takes about a
+    /// second, and a recording with none has not been seen at all, so three bound the cost without hiding a cause.
+    private static final int ATTEMPTS = 3;
 
     @TempDir
     static Path dir;
@@ -59,10 +64,34 @@ class WholeReadTest {
     static final class Marker {
     }
 
+    /// Records the run, again only when the recording holds no park of `edge-worker` at all (at most [#ATTEMPTS]
+    /// times), then moves the start into the monitor wait and the end into the worker's longest park.
     @BeforeAll
     static void record() throws Exception {
-        final Path original = dir.resolve("original.jfr");
         final Path written = dir.resolve("written.bin");
+        List<RecordedEvent> before = List.of();
+        Path original = null;
+        for (int attempt = 1; attempt <= ATTEMPTS && workerParks(before).isEmpty(); attempt++) {
+            original = dir.resolve("original-" + attempt + ".jfr");
+            recordRun(original, written);
+            before = ours(RecordingFile.readAllEvents(original));
+        }
+        final List<RecordedEvent> enters = before.stream()
+                .filter(e -> e.getEventType().getName().equals("jdk.JavaMonitorEnter")
+                        && e.getThread().getJavaName().equals("edge-worker"))
+                .toList();
+        assertEquals(1, enters.size(), "jdk.JavaMonitorEnter on edge-worker: " + enters);
+        recording = dir.resolve("edges.jfr");
+        Files.copy(original, recording);
+        moveEdges(recording, middle(enters.getFirst()), middle(longestPark(before)));
+        events = ours(RecordingFile.readAllEvents(recording));
+        final List<Chunks.Header> headers = Chunks.scan(recording).headers();
+        startNanos = headers.getFirst().startNanos();
+        endNanos = headers.getLast().endNanos();
+    }
+
+    /// Records one run of [#run] into `original`.
+    private static void recordRun(final Path original, final Path written) throws Exception {
         try (final Recording r = new Recording()) {
             r.enable("jdk.ActiveSetting");
             for (final String type : IoReport.TYPES) {
@@ -76,16 +105,6 @@ class WholeReadTest {
             assertTrue(worker.join(Duration.ofSeconds(60)), "the worker never finished");
             r.stop();
         }
-        recording = dir.resolve("edges.jfr");
-        Files.copy(original, recording);
-        final List<RecordedEvent> before = ours(RecordingFile.readAllEvents(original));
-        final RecordedEvent enter = only(before, "jdk.JavaMonitorEnter", "edge-worker", 0);
-        final RecordedEvent lastHold = only(before, "jdk.ThreadPark", "edge-worker", HOLD.toNanos());
-        moveEdges(recording, middle(enter), middle(lastHold));
-        events = ours(RecordingFile.readAllEvents(recording));
-        final List<Chunks.Header> headers = Chunks.scan(recording).headers();
-        startNanos = headers.getFirst().startNanos();
-        endNanos = headers.getLast().endNanos();
     }
 
     /// Writes, parks, waits for a monitor another thread holds, parks long, writes, parks: in that order in time.
@@ -118,7 +137,8 @@ class WholeReadTest {
         }
     }
 
-    /// Parks on `marker` for at least `time`: a park can return early, and each return is its own event.
+    /// Parks on `marker` for at least `time`, by the clock `System.nanoTime` reads: a park can return early, and
+    /// each return is its own event.
     private static void parkFor(final Marker marker, final Duration time) {
         final long deadline = System.nanoTime() + time.toNanos();
         long left = time.toNanos();
@@ -155,13 +175,29 @@ class WholeReadTest {
                 && e.getThread().getJavaName().startsWith("edge-")).toList();
     }
 
-    /// The one event of `type` on `thread` that lasted at least `minNanos`.
-    private static RecordedEvent only(final List<RecordedEvent> all, final String type, final String thread,
-            final long minNanos) {
-        final List<RecordedEvent> found = all.stream().filter(e -> e.getEventType().getName().equals(type)
-                && e.getThread().getJavaName().equals(thread) && e.getDuration().toNanos() >= minNanos).toList();
-        assertEquals(1, found.size(), type + " on " + thread + ": " + found);
-        return found.getFirst();
+    private static List<RecordedEvent> workerParks(final List<RecordedEvent> all) {
+        return all.stream().filter(e -> e.getEventType().getName().equals("jdk.ThreadPark")
+                && e.getThread().getJavaName().equals("edge-worker")).toList();
+    }
+
+    /// `edge-worker`'s longest park, the one the span's end is moved into. It is the long hold, or its longest
+    /// piece: no park is required to last `HOLD`, since a park that returns early leaves the hold in pieces and the
+    /// duration JFR writes is its own clock's, which can read less than the time the park waited.
+    private static RecordedEvent longestPark(final List<RecordedEvent> all) {
+        final List<RecordedEvent> parks = workerParks(all);
+        assertFalse(parks.isEmpty(), "no jdk.ThreadPark on edge-worker [attempts=" + ATTEMPTS + "]");
+        return parks.stream().max(Comparator.comparing(RecordedEvent::getDuration)).orElseThrow();
+    }
+
+    /// Every park of `edge-worker` in the file, start and duration, for the messages of the checks that rest on
+    /// which park the end was moved into.
+    private static String workerParksListed() {
+        final StringBuilder listed = new StringBuilder("edge-worker parks:");
+        for (final RecordedEvent p : workerParks(events)) {
+            listed.append(" [start=").append(p.getStartTime()).append(", duration=").append(p.getDuration())
+                    .append(']');
+        }
+        return listed.toString();
     }
 
     private static long middle(final RecordedEvent e) {
@@ -221,7 +257,7 @@ class WholeReadTest {
         }
         assertTrue(whollyBefore >= 2 && acrossStart >= 2 && acrossEnd >= 1 && whollyAfter >= 2,
                 whollyBefore + " before, " + acrossStart + " across the start, " + acrossEnd + " across the end, "
-                        + whollyAfter + " after");
+                        + whollyAfter + " after; " + workerParksListed());
     }
 
     /// `io` counts both writes, the one before the start and the one after the end, with their bytes and time.
@@ -250,9 +286,10 @@ class WholeReadTest {
         assertEquals((long) parks.size(), doc.get("waits"), doc.toString());
         assertEquals(crossing(parks), doc.get("clippedWaits"), doc.toString());
         assertEquals(countedNanos(parks), doc.get("totalNanos"), doc.toString());
-        final RecordedEvent acrossEnd = only(parks, "jdk.ThreadPark", "edge-worker", HOLD.toNanos());
-        assertTrue(nanos(acrossEnd.getEndTime()) > endNanos, "the long park ends after the span");
-        assertEquals(acrossEnd.getDuration().toNanos(), countedNanos(acrossEnd));
+        final RecordedEvent acrossEnd = longestPark(parks);
+        assertTrue(nanos(acrossEnd.getEndTime()) > endNanos,
+                "the longest park ends after the span; " + workerParksListed());
+        assertEquals(acrossEnd.getDuration().toNanos(), countedNanos(acrossEnd), workerParksListed());
     }
 
     /// The timeline of every row of `io`, `waits` and `locks` adds up to the row's total, the time outside the span

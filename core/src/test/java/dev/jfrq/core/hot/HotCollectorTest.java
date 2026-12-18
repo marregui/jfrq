@@ -262,4 +262,20 @@ class HotCollectorTest {
                 nativeReport.noSamples());
         assertTrue(javaReport.noSamples().startsWith("No execution samples."), javaReport.noSamples());
     }
+
+    /// A sampler unknown for the first half of the span (a run that wrote no settings) and off after: it
+    /// is not known to have been on, so the empty report does not say it was.
+    @Test
+    void aSamplerUnknownThenOffIsNotSaidOn() {
+        final RecordingInfo info = new RecordingInfo(Path.of("ba2.jfr"), new Interval(T0, T0 + 600 * SECOND), 2,
+                Map.of(), Map.of("jdk.ExecutionSample", Map.of("enabled", "false")), Set.of(), List.of(),
+                new Interval(T0, T0 + 600 * SECOND), Map.of("jdk.ExecutionSample", List.of(
+                        new RecordingInfo.Setting(T0, "enabled", null),
+                        new RecordingInfo.Setting(T0 + 300 * SECOND, "enabled", "false"))));
+        final HotCollector c = new HotCollector(Glob.any(), SiteKey.culpritMethod(), JAVA, SECOND);
+        c.finish(info);
+        final String none = c.report().noSamples();
+        assertTrue(none.startsWith("No execution samples. Record with"), none);
+        assertFalse(none.contains("was on"), none);
+    }
 }

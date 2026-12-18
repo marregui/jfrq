@@ -68,29 +68,37 @@ stall wait for it, and eight requests in 18,600 is 0.04 %. Of the client's numbe
 
 ```
 $ jfrq info demo-lock.jfr
-Recording  demo-lock.jfr  15.2 s  starting 2026-10-01T15:26:28.495555Z
-Threads    31 seen in events; platform threads: 17 alive at start, 14 started, 14 ended, 17 alive at end
+Recording  demo-lock.jfr  15.3 s  starting 2026-12-18T02:26:26.652586Z
+Threads    21 seen in events; platform threads: 17 alive at start, 17 started, 17 ended, 17 alive at end
 Chunks     1
 Sampling   ExecutionSample 10.0 ms, NativeMethodSample 10.0 ms
 Thresholds Compilation 100 ms, CompilerPhase 10.0 s, FileForce 10.0 ms, FileRead 1.00 ms, FileWrite 1.00 ms, JavaMonitorEnter 1.00 ms, JavaMonitorWait 1.00 ms, SocketRead 1.00 ms, SocketWrite 1.00 ms, ThreadPark 1.00 ms, ThreadSleep 1.00 ms, VirtualThreadPinned 20.0 ms, ZPageAllocation 1.00 ms
 Throttled  JavaExceptionThrow 300/s, ObjectAllocationSample 1000/s
 Allocation ObjectAllocationSample 1000/s
 
-Event type                         Count  Enabled  Threshold  Period
-jdk.ThreadPark                     18355  yes      1.00 ms    
-jdk.NativeMethodSample              1271  yes                 10.0 ms
-jdk.NativeLibrary                    952  yes                 everyChunk
-...
+Event type                      Count  Enabled  Threshold  Period
+jdk.ThreadPark                  16675  yes      1.00 ms    
+jdk.SocketRead                   2676  yes      1.00 ms    
+jdk.NativeMethodSample           1145  yes                 10.0 ms
+jdk.NativeLibrary                 962  yes                 everyChunk
+jdk.JavaExceptionThrow            619  yes                 
+... [output elided]
+(56 more event types, --top to list them)
+
 THREADS (the names --thread matches)
   Family                    Threads  Seen  At start  Started  Ended  At end   CPU  Example
-  ...
-  GC Thread#N*                   10    10         —        —      —       —     —  GC Thread#0
-  ...
-  event-loop-N-N*                 2     2         0        2      0       2  0.4%  event-loop-3-1
+  load-client-*                   8     8         0        8      8       0  0.4%  load-client-1
+  C* CompilerThread*              4     4         4        7      9       2  0.1%  C1 CompilerThread0
+  event-loop-*-*                  2     2         0        2      0       2  0.4%  event-loop-3-1
+  Common-Cleaner                  1     0         1        0      0       1  0.0%  
+... [output elided]
+  Signal Dispatcher               1     0         1        0      0       1  0.0%  
+  VM Thread                       1     1         —        —      —       —     —  
+  acceptor-1-1                    1     1         1        0      0       1  0.0%  
   housekeeper                     1     1         1        0      0       1  0.0%  
-  load-client-N*                  8     8         0        8      8       0  0.7%  load-client-1
-  ...
+  (2 more thread families, --top to list them)
   CPU: the share of the JVM's CPUs (the machine's, unless -XX:ActiveProcessorCount, a container limit or a CPU affinity mask sets fewer) across the window, from jdk.ThreadCPULoad; 10 readings left out: of threads whose start is not in the file, read before any evaluation the file shows (alive before the recording) or in a recording without jdk.ThreadStart, which cover a stretch not in the file; and of threads native code attached, up to the first below one core, which hold CPU the native thread used before the attach. A dash is a family the JVM does not measure (the collector's threads, virtual threads).
+... [output elided]
 ```
 
 `Threads` has two counts, for two questions. *Seen in events* is how
@@ -99,16 +107,15 @@ pool that starts a worker per task reads 39 in one window and 64 in the next wit
 leaking anything. The census after it counts platform threads *alive* when the recording
 began and when it ended, and the starts and ends in between; alive at start, plus started,
 minus ended, is alive at end. A leak is a family whose `At end` grows window after window.
-The eight load clients started and ended inside this one; the event loops started and are
-still alive. A dash is a count the recording cannot give: the census and the start and end
-events cover Java platform threads only, not the JVM's own GC workers or virtual threads.
-`CPU` is each family's share of the JVM's CPUs across the recording, from the threads' own
-`jdk.ThreadCPULoad` readings, each weighed by the stretch it covers. The two event loops used
-0.4 % between them and the eight load clients 0.7 %: per thread, a loop used about twice what
-a client did, while blocked on the registry for a quarter of the window. The threads alive
-before the recording began, such as `housekeeper` and `main`, have their first reading left
-out, as the line under the table says, because the stretch it covers is not in the file; in
-a recording this short, that is all they have.
+The load clients started and ended inside this recording. The event loops started
+and were still alive at its end. Copy a printed selector such as `event-loop-*-*`
+into `--thread`. A dash means the census cannot supply a count, as for GC workers
+and virtual threads.
+
+`CPU` is the family's share of the JVM's CPUs across the recording. It weights
+each `jdk.ThreadCPULoad` reading by the interval it covers. The note below the
+table explains which readings were omitted because they cover time outside
+the recording.
 
 Read the `Thresholds` line before anything else. It comes from the `jdk.ActiveSetting`
 events in the file and bounds what any analysis can find: with a 20 ms monitor threshold,
@@ -129,40 +136,46 @@ still writing it is refused, with the command that produces a readable one.
 
 ```
 $ jfrq stalls demo-lock.jfr --thread 'event-loop-*' --gap 50ms --top 2
-Recording  demo-lock.jfr  15.2 s  starting 2026-10-01T15:26:28.495555Z
+Recording  demo-lock.jfr  15.3 s  starting 2026-12-18T02:26:26.652586Z
 Sampling   ExecutionSample 10.0 ms, NativeMethodSample 10.0 ms
 Thresholds JavaMonitorEnter 1.00 ms, ThreadPark 1.00 ms, ThreadSleep 1.00 ms, SocketRead 1.00 ms, FileRead 1.00 ms
 Gap        50.0 ms
 Threads    2 matched
-Unseen     unexplained stalls under 169 ms (177 ms on the worst thread) cannot be seen on 2 of 2 threads (UNSEEN below)
+Unseen     unexplained stalls under 327 ms (439 ms on the worst thread) cannot be seen on 2 of 2 threads (UNSEEN below)
 
 BY VERDICT
   Verdict          Stalls  Stalled   Worst
-  BLOCKED_MONITOR      46   7.12 s  179 ms
+  BLOCKED_MONITOR      46   7.38 s  191 ms
 
 PER THREAD (most stalled first; cadence: median interval between samples, which bounds what can be seen)
   Thread          Samples  Java cadence  Native cadence  Unseen below  Stalls  Stalled  Share   Worst
-  event-loop-3-1      319       25.1 ms         36.6 ms        169 ms      23   3.56 s  23.5%  179 ms
-  event-loop-3-2      294       24.9 ms         36.6 ms        177 ms      23   3.56 s  23.5%  178 ms
+  event-loop-3-1      249       30.2 ms         42.2 ms        327 ms      23   3.69 s  24.1%  191 ms
+  event-loop-3-2      244       16.6 ms         42.1 ms        439 ms      23   3.68 s  24.0%  191 ms
 
 STALLS >= 50.0 ms: 46 found, showing 2, longest first
-   1  event-loop-3-1         +0.498s 15:26:28.993Z    179 ms  BLOCKED_MONITOR blocked on monitor dev.jfrq.demo.SessionRegistry@764b6e2f40 held by housekeeper (handed on through event-loop-3-2)
+   1  event-loop-3-2         +8.473s 02:26:35.126Z    191 ms  BLOCKED_MONITOR blocked on monitor dev.jfrq.demo.SessionRegistry@767ed51b20 held by housekeeper (handed on through event-loop-3-1)
         at dev.jfrq.demo.SessionRegistry.touch(SessionRegistry.java:29)
         at dev.jfrq.demo.RequestHandler.channelRead0(RequestHandler.java:49)
         at dev.jfrq.demo.RequestHandler.channelRead0(RequestHandler.java:25)
         at io.netty.channel.SimpleChannelInboundHandler.channelRead(SimpleChannelInboundHandler.java:99)
         at io.netty.channel.AbstractChannelHandlerContext.fireChannelRead(AbstractChannelHandlerContext.java:357)
-        at io.netty.handler.codec.MessageToMessageDecoder.channelRead(MessageToMessageDecoder.java:107)
-        ... 20 more
-   2  event-loop-3-2         +0.498s 15:26:28.993Z    178 ms  BLOCKED_MONITOR blocked on monitor dev.jfrq.demo.SessionRegistry@764b6e2f40 held by housekeeper
-        same stack as #1
-
+... [output elided]
+TIMELINE (stalled time per 1.00 s from the window's start, UTC)
+  From                              event-loop-3-1  event-loop-3-2
+  +0.000s 02:26:26.652Z                     183 ms          184 ms
+  +1.000s 02:26:27.652Z                     306 ms          308 ms
+... [output elided]
 UNSEEN (why, and the setting that helps)
   Stalls a blocking event or pause explains are exact; these limits are on the rest.
-  - on 2 of 2 threads, a stall no event explains is seen only from 169 ms to 177 ms: each is sampled
-    in native code every ~36.6 ms, about 4 threads in native code sharing the sampler's one native
-    slot per 10.0 ms period. Record with jdk.NativeMethodSample#period=1ms, the shortest the sampler
-    takes, to see them from ~51.5 ms; shorter ones only blocking events can show
+  - on 1 of 2 threads, a stall no event explains is seen only from 327 ms: each is sampled in native
+    code every ~42.2 ms, about 4 threads in native code sharing the sampler's one native slot per
+    10.0 ms period. Record with jdk.NativeMethodSample#period=1ms, the shortest the sampler takes,
+    to see them from ~177 ms; shorter ones only blocking events can show
+  - on 1 of 2 threads, a stall no event or pause explains is seen only from 439 ms: their silences
+    are mostly the thread itself, parked or blocked where the sampler cannot see it, not the
+    sampler's pace, so no sampling period changes that much; blocking events are what show their
+    stalls
+... [output elided]
 ```
 
 Three things to read off this:
@@ -171,76 +184,61 @@ Three things to read off this:
    thread that held it was `housekeeper`. The stack says where the loop was:
    `SessionRegistry.touch` called from `channelRead0`, i.e. the hot path takes a lock
    that a background job holds for long stretches.
-2. **"handed on through event-loop-3-2".** JFR only records the thread that *released*
-   the monitor to the waiter, and under contention that is often another waiter that held
-   it for microseconds. `jfrq` rebuilds who held the lock during the wait from the
-   co-waiters' own waits (each got it when its own wait ended and kept it until it handed
-   it on) and names the thread that held it longest; the others it passed through are
-   listed after it, in the order they held it.
-3. **The `Unseen` line.** The idle event loop sits in `kqueue`/`epoll`, which is native
-   code, and the JFR sampler visits only one native thread per period, round-robin. With
-   the client threads also in native socket reads, each loop is sampled about every 37 ms,
-   and routinely unseen for longer, so a stall no event explains would have to last
-   169–177 ms to be seen at all; on a busier machine far longer. The line says so before
-   any stall; the `UNSEEN` section that closes the report says what would help: a 1 ms
-   native period would bring it to about 52 ms.
-   That does not weaken this result: every `BLOCKED_MONITOR` above comes from a
-   `jdk.JavaMonitorEnter` event, which is exact whatever the sampling.
+2. **The handoff.** JFR records the thread that released the monitor to the waiter.
+   Under contention that can be another waiter that held it briefly. jfrq follows
+   those waits to identify the holder that accounted for the longest part and
+   lists any intervening holders after it.
+3. **The `Unseen` line.** The idle event loop can sit in a native selector, where
+   the sampler observes one thread per period. The `UNSEEN` section names the
+   resulting limit on stalls inferred from samples and suggests settings that
+   can help. A `BLOCKED_MONITOR` reported from a `jdk.JavaMonitorEnter` event
+   has a recorded duration.
 
 The same recording, from the lock side:
 
 ```
 $ jfrq locks demo-lock.jfr --top 3
-Recording  demo-lock.jfr  15.2 s  starting 2026-10-01T15:26:28.495555Z
+Recording  demo-lock.jfr  15.3 s  starting 2026-12-18T02:26:26.652586Z
 Thresholds JavaMonitorEnter 1.00 ms, ThreadPark 1.00 ms
-Blocked    7.17 s across 51 waits
+Blocked    7.63 s across 75 waits
 
 LOCKS BY TOTAL WAIT
   Lock                                      Kind       Total  Waits      Max  Waiters                         Held by
-  dev.jfrq.demo.SessionRegistry@764b6e2f40  monitor   7.12 s     46   179 ms  event-loop-3-1, event-loop-3-2  housekeeper
-  dev.jfrq.demo.Persistence@764b177aa0      monitor  49.7 ms      4  22.3 ms  housekeeper                     persistence-flusher
-  int[]@764b6e0d20                          monitor  1.12 ms      1  1.12 ms  event-loop-3-2                  event-loop-3-1
+  dev.jfrq.demo.SessionRegistry@767ed51b20  monitor   7.38 s     47   191 ms  event-loop-3-2, event-loop-3-1  housekeeper, event-loop-3-1
+  dev.jfrq.demo.Persistence@767ed52a00      monitor   122 ms      6  33.1 ms  housekeeper                     persistence-flusher
+  java.lang.Object@767ecff8e0               monitor  87.8 ms      7  12.7 ms  load-client-* (7 threads)       load-client-2
 
 WHERE THEY WAITED (the longest wait for each lock above)
-  dev.jfrq.demo.SessionRegistry@764b6e2f40  179 ms
+  dev.jfrq.demo.SessionRegistry@767ed51b20  191 ms
+    sites: dev.jfrq.demo.SessionRegistry.touch 7.38 s (47 waits)
         at dev.jfrq.demo.SessionRegistry.touch(SessionRegistry.java:29)
         at dev.jfrq.demo.RequestHandler.channelRead0(RequestHandler.java:49)
         at dev.jfrq.demo.RequestHandler.channelRead0(RequestHandler.java:25)
-        at io.netty.channel.SimpleChannelInboundHandler.channelRead(SimpleChannelInboundHandler.java:99)
-        at io.netty.channel.AbstractChannelHandlerContext.fireChannelRead(AbstractChannelHandlerContext.java:357)
-        at io.netty.handler.codec.MessageToMessageDecoder.channelRead(MessageToMessageDecoder.java:107)
-        ... 20 more
-  dev.jfrq.demo.Persistence@764b177aa0  22.3 ms
-        at dev.jfrq.demo.Persistence.flush(Persistence.java:15)
-        at dev.jfrq.demo.SessionRegistry.compact(SessionRegistry.java:38)
-        at dev.jfrq.demo.Background.lambda$housekeeper$0(Background.java:35)
-        at dev.jfrq.demo.Background$$Lambda.run(lambda)
-        at dev.jfrq.demo.Background.lambda$start$0(Background.java:86)
-        at dev.jfrq.demo.Background$$Lambda.run(lambda)
-        ... 2 more
-  int[]@764b6e0d20  1.12 ms
-        at io.netty.buffer.AdaptivePoolingAllocator$Magazine$AdaptiveRecycler.newObject(AdaptivePoolingAllocator.java:1327)
-        at io.netty.buffer.AdaptivePoolingAllocator$Magazine$AdaptiveRecycler.newObject(AdaptivePoolingAllocator.java:1313)
-        at io.netty.util.Recycler$UnguardedLocalPool.getWith(Recycler.java:496)
-        at io.netty.util.Recycler.get(Recycler.java:311)
-        at io.netty.buffer.AdaptivePoolingAllocator$Magazine.newBuffer(AdaptivePoolingAllocator.java:1562)
-        at io.netty.buffer.AdaptivePoolingAllocator$MagazineGroup.allocate(AdaptivePoolingAllocator.java:409)
-        ... 21 more
+... [output elided]
+TIMELINE (contended wait per 1.00 s from the window's start, UTC)
+  From                              dev.jfrq.demo.SessionRegistry@767ed51b20  dev.jfrq.demo.Persistence@767ed52a00  java.lang.Object@767ecff8e0
+  +0.000s 02:26:26.652Z                                               368 ms                               24.0 ms                      87.8 ms
+  +1.000s 02:26:27.652Z                                               616 ms                                  0 ns                         0 ns
+... [output elided]
 
 THREADS BY TIME BLOCKED
-  Thread            Total  Waits      Max  Share
-  event-loop-3-1   3.56 s     23   179 ms  23.5%
-  event-loop-3-2   3.56 s     24   178 ms  23.5%
-  housekeeper     49.7 ms      4  22.3 ms   0.3%
+  Thread           Total  Waits      Max  Share
+  event-loop-3-2  3.71 s     30   191 ms  24.2%
+  event-loop-3-1  3.70 s     27   191 ms  24.1%
+  housekeeper     122 ms      6  33.1 ms   0.8%
 
 CONVOYS (the holder was itself blocked)
-  +0.498s 15:26:28.993Z  event-loop-3-1 waited 179 ms for dev.jfrq.demo.SessionRegistry@764b6e2f40 held by housekeeper (handed on through event-loop-3-2)
-              -> housekeeper waited 22.3 ms for dev.jfrq.demo.Persistence@764b177aa0 held by persistence-flusher
-  +0.498s 15:26:28.993Z  event-loop-3-2 waited 178 ms for dev.jfrq.demo.SessionRegistry@764b6e2f40 held by housekeeper
-              -> housekeeper waited 22.3 ms for dev.jfrq.demo.Persistence@764b177aa0 held by persistence-flusher
-  +3.149s 15:26:31.644Z  event-loop-3-2 waited 168 ms for dev.jfrq.demo.SessionRegistry@764b6e2f40 held by housekeeper
-              -> housekeeper waited 16.9 ms for dev.jfrq.demo.Persistence@764b177aa0 held by persistence-flusher
-...
+  +8.473s 02:26:35.126Z  event-loop-3-2 waited 191 ms for dev.jfrq.demo.SessionRegistry@767ed51b20 held by housekeeper (handed on through event-loop-3-1)
+              -> housekeeper waited 33.1 ms for dev.jfrq.demo.Persistence@767ed52a00 held by persistence-flusher
+  +8.473s 02:26:35.126Z  event-loop-3-1 waited 191 ms for dev.jfrq.demo.SessionRegistry@767ed51b20 held by housekeeper
+              -> housekeeper waited 33.1 ms for dev.jfrq.demo.Persistence@767ed52a00 held by persistence-flusher
+... [output elided]
+LONGEST WAITS
+   1  +8.473s 02:26:35.126Z    191 ms  event-loop-3-2 waited for dev.jfrq.demo.SessionRegistry@767ed51b20 held by housekeeper (handed on through event-loop-3-1)
+        at dev.jfrq.demo.SessionRegistry.touch(SessionRegistry.java:29)
+        at dev.jfrq.demo.RequestHandler.channelRead0(RequestHandler.java:49)
+        at dev.jfrq.demo.RequestHandler.channelRead0(RequestHandler.java:25)
+... [output elided]
 ```
 
 `CONVOYS` follows the chain that an aggregate table does not show: while the loop waited
@@ -249,9 +247,8 @@ persistence lock, held by the flusher. The chain locates the change: the houseke
 flushes while it holds the registry, and moving the flush outside that lock removes the
 loops' wait.
 
-Note what is *not* in this report: 18,355 `jdk.ThreadPark` events from the client
-threads' pacing sleeps. A park with no blocker object is a sleep, not a lock, and
-`jfrq locks` drops them so contention is not buried under timers.
+The load clients use parks to pace their requests. `jfrq locks` leaves out parks
+without blocker objects so those timers do not dominate the contention table.
 
 `--thread` and `--min` narrow what is listed, not what is known: the holder walk and the
 convoy following still go through every thread's waits, so asking only about
@@ -340,24 +337,30 @@ $ netty-demo --scenario alloc --duration 15s --out demo-alloc.jfr
 $ netty-demo --scenario clean --duration 15s --out demo-clean.jfr
 
 $ jfrq alloc demo-alloc.jfr --top 4
-Recording  demo-alloc.jfr  15.1 s  starting 2026-09-25T12:31:29.862587Z
-Source     jdk.ObjectAllocationSample (14891 samples; the first sample of each of 4 threads not seen starting in the recording is left out, as its weight can reach back before it)
-Estimate   506 GB over 15.1 s = 33.5 GB/s
-Counted    505 GB by the JVM's own counters on the 17 threads that have one; the estimate for those, over the same stretches, is 506 GB (+0%), 100.0% of the estimate above
+Recording  demo-alloc.jfr  15.3 s  starting 2026-12-18T02:26:26.721792Z
+Source     jdk.ObjectAllocationSample (14444 samples; the first sample of each of 5 threads not seen starting in the recording is left out, as its weight can reach back before it)
+Estimate   233 GB over 15.3 s = 15.2 GB/s
+Counted    233 GB by the JVM's own counters on the 17 threads that have one; the estimate for those, over the same stretches, is 233 GB (+0%), 99.9% of the estimate above
 
 BY THREAD
   Thread              Bytes  Counted       Rate  Share  Samples  Top classes
-  bulk-allocator-2   253 GB   253 GB  16.8 GB/s  50.0%     7127  byte[] 100%, Long 0%, Object[] 0%
-  bulk-allocator-1   253 GB   253 GB  16.8 GB/s  50.0%     7190  byte[] 100%, Long 0%, Object[] 0%
-  event-loop-3-1    10.8 MB  10.8 MB   718 KB/s   0.0%      210  byte[] 31%, String 25%, DirectByteBuffer 14%
-  event-loop-3-2    9.75 MB  9.81 MB   647 KB/s   0.0%      219  byte[] 52%, UnpooledSlicedByteBuf 13%, DirectByteBuffer 10%
+  bulk-allocator-1   118 GB   118 GB  7.67 GB/s  50.5%     6954  byte[] 99%, Long 1%, Object[] 0%
+  bulk-allocator-2   115 GB   115 GB  7.52 GB/s  49.5%     6657  byte[] 100%, Long 0%, Object[] 0%
+  event-loop-3-1    10.2 MB  10.3 MB   667 KB/s   0.0%      296  byte[] 38%, DirectByteBuffer 19%, HashMap$Node 17%
+  event-loop-3-2    9.92 MB  9.96 MB   647 KB/s   0.0%      274  DirectByteBuffer 34%, byte[] 30%, String 11%
 
 BY CLASS
-  Class                 Bytes       Rate  Share  Samples
-  byte[]               505 GB  33.5 GB/s  99.9%    14564
-  java.lang.Long       328 MB  21.7 MB/s   0.1%       18
-  java.lang.Object[]  46.3 MB  3.07 MB/s   0.0%       19
-  java.lang.String    3.44 MB   228 KB/s   0.0%       36
+  Class                        Bytes       Rate  Share  Samples
+  byte[]                      232 GB  15.1 GB/s  99.7%    13925
+  java.lang.Long              689 MB  44.9 MB/s   0.3%       18
+  java.lang.Object[]         29.3 MB  1.91 MB/s   0.0%        7
+  java.nio.DirectByteBuffer  5.32 MB   347 KB/s   0.0%       97
+
+BY SITE (the innermost frame outside the JDK, or the top frame of a stack that is all JDK; every path through it is one row)
+  Packages dev.jfrq 100.0%, io.netty 0.0%  (--app PREFIX ranks by the innermost frame in one of them instead)
+   1      233 GB   15.2 GB/s  100.0%  13611 samples  dev.jfrq.demo.Background.lambda$allocators$0  (4 stacks, the biggest below)
+        at dev.jfrq.demo.Background.lambda$allocators$0(Background.java:64)
+... [output elided]
 ```
 
 The estimate sums the `weight` of each `jdk.ObjectAllocationSample`, never the sample
@@ -371,10 +374,9 @@ that stretch holds nearly all of the row. Here they agree to the percent, on thr
 carry all of the estimate: the line says what share of the estimate the comparison covers,
 because a thread that starts and ends between two readings has no counter, and a
 percentage measured on the rest says nothing about it. `Samples` is how many samples each
-row rests on: `Long` at 328 MB is eighteen of them, enough for an order of magnitude, not
-for a precise share. Add `--sites` for the allocating stacks, one row per allocating method (the
-innermost frame outside the JDK) with every path through it summed, or `--app PREFIX` to
-rank them by your own code instead.
+row rests on. A class represented by only a few samples has an imprecise estimated share.
+The report lists allocating sites by default. Use `--sites N` to change how many are
+shown or `--app PREFIX` to rank by frames in your own code.
 
 One sample per thread not seen starting in the recording is not in the estimate: the
 first. Its weight is the bytes allocated since the thread was *last* sampled, and for
@@ -393,33 +395,37 @@ and bytes dropped ([design/alloc.md](design/alloc.md)).
 
 ```
 $ jfrq alloc demo-alloc.jfr --baseline demo-clean.jfr --top 4
-Baseline   demo-clean.jfr  15.1 s  1.35 MB/s
-Current    demo-alloc.jfr  15.1 s  33.5 GB/s
-Change     +33.5 GB/s (×24816)
+Baseline   demo-clean.jfr  15.2 s  1.40 MB/s
+Current    demo-alloc.jfr  15.3 s  15.2 GB/s
+Change     +15.2 GB/s (×10834)
 Rates are bytes/second so recordings of different length compare. The sample counts are the evidence behind each
 change: a few hundred percent on a handful of samples is noise, not a finding.
 
 BY THREAD
   Thread              Before      After      Change        Samples
-  bulk-allocator-2     0 B/s  16.8 GB/s  +16.8 GB/s  new   0 -> 7127
-  bulk-allocator-1     0 B/s  16.8 GB/s  +16.8 GB/s  new   0 -> 7190
-  event-loop-3-1    485 KB/s   718 KB/s   +233 KB/s  +48%  7 -> 210
-  event-loop-3-2    485 KB/s   647 KB/s   +162 KB/s  +33%  2 -> 219
+  bulk-allocator-1     0 B/s  7.67 GB/s  +7.67 GB/s  new   0 -> 6954
+  bulk-allocator-2     0 B/s  7.52 GB/s  +7.52 GB/s  new   0 -> 6657
+  event-loop-3-2    436 KB/s   647 KB/s   +211 KB/s  +48%  2 -> 274
+  event-loop-3-1    482 KB/s   667 KB/s   +186 KB/s  +39%  5 -> 296
 
 BY CLASS
-  Class                  Before      After      Change          Samples
-  byte[]               696 KB/s  33.5 GB/s  +33.5 GB/s  ×48168  9 -> 14564
-  java.lang.Long          0 B/s  21.7 MB/s  +21.7 MB/s  new     0 -> 18
-  java.lang.Object[]  10.1 KB/s  3.07 MB/s  +3.06 MB/s  ×305    1 -> 19
-  java.lang.String    98.5 KB/s   228 KB/s   +129 KB/s  +131%   2 -> 36
+  Class                        Before      After      Change          Samples
+  byte[]                     448 KB/s  15.1 GB/s  +15.1 GB/s  ×33808  8 -> 13925
+  java.lang.Long                0 B/s  44.9 MB/s  +44.9 MB/s  new     0 -> 18
+  java.lang.Object[]            0 B/s  1.91 MB/s  +1.91 MB/s  new     0 -> 7
+  java.nio.StringCharBuffer  307 KB/s  35.2 KB/s   -272 KB/s  -89%    3 -> 20
+
+BY SITE (the innermost frame outside the JDK, or the top frame of a stack that is all JDK; every path through it is one row)
+   1       0 B/s -> 15.2 GB/s  +15.2 GB/s (new)  0 -> 13611 samples  dev.jfrq.demo.Background.lambda$allocators$0
+        at dev.jfrq.demo.Background.lambda$allocators$0(Background.java:64)
+        at dev.jfrq.demo.Background$$Lambda.run(lambda)
+... [output elided]
 ```
 
-Threads match by name, classes by name, and with `--sites` sites by the same fold the
-single report ranks them by, so one method reached down many paths is one row of the diff.
-Everything is a rate, so a one-minute recording compares with a ten-minute one. The
-`Samples` column is the evidence on each side: the clean baseline holds 21 samples in all,
-so `event-loop-3-2` at +33 % rests on two of them before, and `java.lang.Object[]` at ×305
-on one. Each "before" rate rests on one or two samples.
+Threads and classes match by name. Sites match by the same method key as in a single
+recording, so paths through the same allocating method share a row. The comparison
+uses rates because the recordings can have different lengths. Read the sample counts
+on each side before interpreting a large change from a small baseline.
 
 Where does allocation show up on the loop? As GC pauses, which stop every thread:
 

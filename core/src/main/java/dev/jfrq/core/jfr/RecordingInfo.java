@@ -51,7 +51,8 @@ import dev.jfrq.core.util.TestOnly;
  * @param settingHistory per event type, each setting the file carries with when it was written, in time
  *                    order and kept only where its value changed: a setting can change between chunks,
  *                    which {@code settings} (the last value) hides. Every read below answers from it, and
- *                    from {@code settings} for a setting it does not hold
+ *                    from {@code settings} for a setting it does not hold. A value of {@code null} marks
+ *                    a setting unknown from then on: the chunks before the first that wrote it
  */
 public record RecordingInfo(
         Path file,
@@ -216,7 +217,7 @@ public record RecordingInfo(
                     : span.end()));
         }
         final List<Setting> over = settingOver(eventType, name);
-        return over.isEmpty() ? Optional.empty() : Optional.of(over.getLast().value());
+        return over.isEmpty() ? Optional.empty() : Optional.ofNullable(over.getLast().value());
     }
 
     /**
@@ -230,13 +231,23 @@ public record RecordingInfo(
     /**
      * Whether the event type was enabled at {@code atNanos}: the last {@code enabled} setting
      * written at or before it, so a chunk recorded with the type off answers {@code false} though a
-     * later chunk turned it on. Before the first setting, the first: a chunk writes its settings a
-     * moment after it starts (14 ms into a JDK 25 recording), and they describe it from its start.
+     * later chunk turned it on. A chunk writes its settings a moment after it starts (14 ms into a
+     * JDK 25 recording), and they describe it from its start: {@link JfrReader} stamps them there, and
+     * a history without that stamp reads its first value back to the span's start. Where the history
+     * marks the setting unknown (chunks before the first that wrote it), {@code false}: not known on.
      * Two recordings in one JVM each write their own settings, and the last one written stands for both.
      */
     public boolean isEnabledAt(final String eventType, final long atNanos) {
         final String value = settingAt(eventType, "enabled", atNanos);
         return value != null && Boolean.parseBoolean(value);
+    }
+
+    /**
+     * Whether it is unknown if the event type was on at {@code atNanos}: the file has the setting, and
+     * the run there did not write it ({@link #isEnabledAt} answers {@code false}).
+     */
+    public boolean isUnknownAt(final String eventType, final long atNanos) {
+        return settingAt(eventType, "enabled", atNanos) == null && !valuesOver(eventType, "enabled").isEmpty();
     }
 
     /**
@@ -251,6 +262,7 @@ public record RecordingInfo(
     /**
      * Whether the event type was enabled at the start of the span and at every change inside it:
      * only then does a count of zero, or a life with no start event, mean what it says for all of it.
+     * A part of the span where the setting is unknown is not known enabled.
      */
     public boolean isEnabledThroughout(final String eventType) {
         final List<Setting> over = settingOver(eventType, "enabled");
@@ -262,10 +274,26 @@ public record RecordingInfo(
         return !over.isEmpty();
     }
 
-    /** Whether the event type was enabled anywhere in the span: at its start or at a change inside it. */
+    /**
+     * Whether the event type was known enabled anywhere in the span: at its start or at a change inside
+     * it. A part where the setting is unknown ({@link #isUnknownAnywhere}) is neither on nor off.
+     */
     public boolean isEnabledAnywhere(final String eventType) {
         for (final Setting s : settingOver(eventType, "enabled")) {
             if (Boolean.parseBoolean(s.value())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the {@code name} setting of the event type is unknown in some part of the span: the file
+     * has the setting, and the part was recorded by a run that did not write it ({@link Setting}).
+     */
+    public boolean isUnknownAnywhere(final String eventType, final String name) {
+        for (final Setting s : valuesOver(eventType, name)) {
+            if (s.value() == null) {
                 return true;
             }
         }
@@ -283,7 +311,8 @@ public record RecordingInfo(
      * that did space samples, the distance at which the caller chains samples into one run (a sampler turned on
      * at 200 ms for 2 ms, then set to 10 ms, samples at 10 ms; at 200 ms for 150 ms between 20 ms and
      * 50 ms, it leaves a 150 ms silence that 50 ms would call a stall). When every period is passed
-     * over, the longest stands.
+     * over, the longest stands. Only periods known where they were in force count: a part of the span
+     * where the period is unknown has none.
      */
     public long largestPeriodNanos(final String eventType, final int runPeriods) {
         final List<Setting> periods = settingOver(eventType, "period");
@@ -316,7 +345,7 @@ public record RecordingInfo(
     }
 
 
-    /** How long in {@code [fromNanos, toNanos)} the event type was enabled; all of it when unknown. */
+    /** How long in {@code [fromNanos, toNanos)} the event type was enabled; counted on where unknown. */
     private long enabledNanos(final String eventType, final long fromNanos, final long toNanos) {
         final List<Setting> enabled = settingOver(eventType, "enabled");
         if (enabled.isEmpty()) {
@@ -326,7 +355,8 @@ public record RecordingInfo(
         for (int i = 0; i < enabled.size(); i++) {
             final long start = Math.max(fromNanos, enabled.get(i).atNanos());
             final long end = Math.min(toNanos, i + 1 < enabled.size() ? enabled.get(i + 1).atNanos() : span.end());
-            if (end > start && Boolean.parseBoolean(enabled.get(i).value())) {
+            final String value = enabled.get(i).value();
+            if (end > start && (value == null || Boolean.parseBoolean(value))) {
                 on += end - start;
             }
         }
@@ -348,17 +378,19 @@ public record RecordingInfo(
      * time order, each stamped with where it starts to apply: the one in force at the span's start (or
      * where the type was first turned on), then each change. A threshold, period or throttle set while
      * the type was off applied to nothing, so it is left out; {@code enabled} itself is every value it
-     * took. One element when the setting held throughout; empty when the file has no such setting or
-     * the type was off in all of the span.
+     * took. One element when the setting held throughout; empty when the file has no such setting,
+     * the setting is unknown in all of the span, or the type was off in all of it. A {@code null}
+     * value marks where the setting is unknown ({@link Setting}); a value applies where {@code enabled}
+     * is unknown.
      */
     public List<Setting> settingOver(final String eventType, final String name) {
         final List<Setting> values = valuesOver(eventType, name);
         if (values.isEmpty() || "enabled".equals(name)) {
-            return values;
+            return known(values);
         }
         final List<Setting> enabled = valuesOver(eventType, "enabled");
         if (enabled.isEmpty()) {
-            return values;
+            return known(values);
         }
         final List<Setting> out = new ArrayList<>(values.size());
         int e = 0;
@@ -374,48 +406,65 @@ public record RecordingInfo(
                 v++;
             }
             final String value = values.get(Math.max(v - 1, 0)).value();
-            if (v > 0 && Boolean.parseBoolean(enabled.get(Math.max(e - 1, 0)).value())
+            final String on = enabled.get(e - 1).value();
+            if (v > 0 && (on == null || Boolean.parseBoolean(on))
                     && (out.isEmpty() || !Objects.equals(out.getLast().value(), value))) {
                 out.add(new Setting(at, name, value));
             }
         }
-        return out;
+        return known(out);
+    }
+
+    /** {@code values}, or none when no value in it is known. */
+    private static List<Setting> known(final List<Setting> values) {
+        for (final Setting s : values) {
+            if (s.value() != null) {
+                return values;
+            }
+        }
+        return List.of();
     }
 
     /**
-     * Every value {@code name} of the event type took over the span, enabled or not: the one in force
-     * at its start, stamped with the span's start, then each change inside it.
+     * Every value {@code name} of the event type took over the span, enabled or not, {@code null} where
+     * unknown: the one in force at its start, stamped with the span's start, then each change inside it.
+     * Empty when the file has no such setting.
      */
     private List<Setting> valuesOver(final String eventType, final String name) {
-        final String atStart = settingAt(eventType, name, span.start());
-        if (atStart == null) {
-            return List.of();
-        }
         final List<Setting> out = new ArrayList<>(2);
-        out.add(new Setting(span.start(), name, atStart));
+        out.add(new Setting(span.start(), name, settingAt(eventType, name, span.start())));
+        boolean held = out.getFirst().value() != null;
         for (final Setting s : settingHistory.getOrDefault(eventType, List.of())) {
-            if (s.atNanos() > span.start() && s.atNanos() < span.end() && s.name().equals(name)
-                    && !Objects.equals(s.value(), out.getLast().value())) {
-                out.add(s);
+            if (s.name().equals(name)) {
+                held = true;
+                if (s.atNanos() > span.start() && s.atNanos() < span.end()
+                        && !Objects.equals(s.value(), out.getLast().value())) {
+                    out.add(s);
+                }
             }
         }
-        return out;
+        return held ? out : List.of();
     }
 
     /**
      * {@code values} ({@link #settingOver}) in words, each from where it starts as an offset from the
      * file's start, {@code 20 ms from +0.000s, 0 ns from +1.250s}; the value alone when there is one.
+     * A value not known reads {@code unknown}.
      */
     public String inWords(final List<Setting> values, final UnaryOperator<String> format) {
         if (values.size() == 1) {
-            return format.apply(values.getFirst().value());
+            return inWords(values.getFirst().value(), format);
         }
         final StringBuilder sb = new StringBuilder();
         for (final Setting s : values) {
-            sb.append(sb.isEmpty() ? "" : ", ").append(format.apply(s.value())).append(" from ")
+            sb.append(sb.isEmpty() ? "" : ", ").append(inWords(s.value(), format)).append(" from ")
                     .append(Durations.offset(s.atNanos() - originNanos()));
         }
         return sb.toString();
+    }
+
+    private static String inWords(final String value, final UnaryOperator<String> format) {
+        return value == null ? "unknown" : format.apply(value);
     }
 
     /** A setting value as a duration, {@code 20.0 ms}, when it is one; as JFR wrote it otherwise ({@code endChunk}). */
@@ -427,12 +476,13 @@ public record RecordingInfo(
     /**
      * The {@code name} setting of the event type in force at {@code atNanos}: the last written at or
      * before it, else the first written ({@link #isEnabledAt}); from {@code settings} when the history
-     * has none of that name; {@code null} when the file has no such setting.
+     * has none of that name; {@code null} when the file has no such setting or it is unknown there.
      */
     private String settingAt(final String eventType, final String name, final long atNanos) {
         String first = null;
         String value = null;
         boolean seen = false;
+        boolean reached = false;
         for (final Setting s : settingHistory.getOrDefault(eventType, List.of())) {
             if (!s.name().equals(name)) {
                 continue;
@@ -445,9 +495,10 @@ public record RecordingInfo(
                 break;
             }
             value = s.value();
+            reached = true;
         }
         if (seen) {
-            return value == null ? first : value;
+            return reached ? value : first;
         }
         final Map<String, String> s = settings.get(eventType);
         return s == null ? null : s.get(name);
@@ -495,7 +546,11 @@ public record RecordingInfo(
         return value == null ? Nulls.LONG_NULL : Durations.parseNanosQuiet(value);
     }
 
-    /** One setting of an event type as JFR wrote it: {@code name} has {@code value} from {@code atNanos} on. */
+    /**
+     * One setting of an event type as JFR wrote it: {@code name} has {@code value} from {@code atNanos} on.
+     * A chunk's settings are stamped at the chunk's start, which they describe; a {@code null} value
+     * marks the setting unknown from {@code atNanos} on (chunks that did not write it).
+     */
     public record Setting(long atNanos, String name, String value) {
     }
 }

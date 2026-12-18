@@ -213,6 +213,32 @@ class MeanwhileTest {
         assertTrue(loopStall(parkedWhile(parkOnLock(), before)).meanwhile().isEmpty());
     }
 
+    /// The clipped stall includes a sample at its new start and excludes one at its new end.
+    @Test
+    void aClippedStallCountsBystandersAtItsStartAndBeforeItsEnd() {
+        final Interval window = new Interval(1_000 * MS, 2_000 * MS);
+        final Interval raw = new Interval(900 * MS, 2_100 * MS);
+        final Stall stall = new Stall(LOOP, raw, Verdict.PARKED, "on Object@1", LOCKING,
+                Stall.Evidence.EVENT, 0, LockHolder.UNRECORDED);
+        final Bystanders bystanders = new Bystanders(IdleMatcher.none(), null);
+        final Bystanders.Samples observed = new Bystanders.Samples();
+        observed.add(window.start() - 1, BLIT, true);
+        observed.add(window.start(), BURN, false);
+        observed.add(window.end() - 1, BURN, false);
+        observed.add(window.end(), BLIT, true);
+        bystanders.add(PAINTER, observed);
+
+        final Stall clipped = stall.with(raw.clampTo(window), stall.detail());
+        final List<Meanwhile> seen = StallAnalysis.withMeanwhile(List.of(clipped), bystanders).getFirst().meanwhile();
+        assertEquals(1, seen.size());
+        final Meanwhile correlation = seen.getFirst();
+        assertEquals(PAINTER, correlation.thread());
+        assertEquals(2, correlation.javaSamples());
+        assertEquals(0, correlation.nativeSamples());
+        assertEquals(2, correlation.frameSamples());
+        assertEquals("dev.app.CpuWork.burn", correlation.frame());
+    }
+
     /// Java samples rank first, then native ones, then the name; three are named, the stalled
     /// thread never, and a sample outside the stall does not count.
     @Test

@@ -3,23 +3,24 @@
 Part of the [design](README.md). How `hot` turns execution samples into where the CPU went:
 families, sites, the frame below a site, leaf methods and a timeline.
 
-**Events.** `jdk.ExecutionSample` only. At each period (`10 ms` in `profile`, `20 ms` in
+**Events.** By default, `jdk.ExecutionSample`. At each period (`10 ms` in `profile`, `20 ms` in
 `default`; the `Sampling` line prints it) the JVM walks a few threads, not all of them, and
 writes one event for each it finds running Java code; with more runnable threads than that,
 each is sampled less often (measured on JDK 25: 12 spinning threads got about 26 samples a
 second each, 3 got about 87). The choice rotates, so a family's share of the samples is its
 share of the Java threads' CPU as the sampler saw it (a lone spinning thread among 12 read
-7.4 % against 7.7 % expected), but a count is not a per-thread time. `jdk.NativeMethodSample` is left out: it says
-which native method a thread is in, and a thread blocked in `kevent` or a socket read is in
-one, so counting it would rank waiting as CPU. The figures are sample counts, not time: a
-count times the period is an estimate of CPU time only when the sampler kept its period,
-which a loaded JVM does not promise ([stalls.md, section 3](stalls.md#3-sampling-cadence-is-measured-not-assumed)).
+7.4 % against 7.7 % expected). With `--native`, the collector instead reads
+`jdk.NativeMethodSample` and groups those observations the same way. These include threads
+blocked in `kevent` or a socket read. Multiplying a Java sample count by the period
+assumes a regular sampler, which a loaded JVM can disrupt.
+[Sampling cadence](stalls.md#3-sampling-cadence-is-measured-not-assumed) explains the measured gaps.
 
 **Families.** A thread's family is the fold `info` uses: every run of digits becomes `N`, so
-`pool-3-thread-7` and `pool-4-thread-1` are `pool-N-thread-N` and a pool is one row. A name
-without digits is its own family. The fold is resolved once per thread, not per sample.
+`pool-3-thread-7` and `pool-4-thread-1` share one internal key. The row prints the selector
+`pool-*-thread-*`. A one-thread family prints its escaped thread name. The fold is resolved
+once per thread.
 
-**Sites.** A site is the frame a `SiteKey` names, the rule `alloc --sites` uses: the
+**Sites.** A site is the frame a `SiteKey` names, the same naming rule as `alloc`. It selects the
 innermost frame outside the JDK, or with `--app` the innermost frame under one of the given
 prefixes, falling back to the innermost frame outside the JDK for a stack that never enters
 them. A recording names no application package (`sun.java.command` is a jar or a main
@@ -51,12 +52,10 @@ the key is compared by identity first) and each sample's time; the site, the fra
 and the leaf are resolved once per distinct stack in `finish()`. On `d-2059.jfr` (30 min,
 2,168 samples, 15 MB) the analysis takes 14 ms of a 200 ms read.
 
-**Timeline.** Buckets are aligned to multiples of `--bucket` since the epoch, so a 5-minute
-bucket starts at :00, :05 and so on, in UTC, and the same bucket in two recordings is the
-same wall-clock stretch. Empty buckets are kept: a stretch of idle reads as zeros, not as a
-missing row. A bucket width that would make more than 1,000 buckets over the samples' span
-is widened to the smallest multiple of it that fits, so the buckets stay aligned; the report
-prints the width it used. `--bucket infinity` is a usage error.
+**Timeline.** Each execution sample adds one to the bucket containing its timestamp.
+The total sums samples across families, including families outside the ranked list.
+Empty buckets keep a zero value. See [time buckets](../USAGE.md#time-buckets) for
+alignment, width and the last bucket.
 
 **Checked against.** `hotpaths.py` (a script over `jfr print --events jdk.ExecutionSample`
 output) on `run5/d-2059.jfr`: AWT-EventQueue-N 1,808 samples (83.4 %), watchdog 123

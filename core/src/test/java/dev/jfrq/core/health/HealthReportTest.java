@@ -5,6 +5,7 @@ package dev.jfrq.core.health;
 
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -115,6 +116,44 @@ class HealthReportTest {
                 new HealthReport.VmOperations(0, List.of()), null, null);
         final Map<String, Object> noGc = map(JsonParser.object(Json.health(none, 10, 4, "9.9.9")), "gc");
         assertTrue(noGc.containsKey("collections") && noGc.get("collections") == null, noGc.toString());
+    }
+
+    /// A file whose first run wrote no settings and whose second has the throw and outside-TLAB events
+    /// on: the first part is unknown, not off, so neither note says off and neither names the setting.
+    @Test
+    void anEventUnknownInPartAndOnInTheRestIsNotSaidOff() {
+        final HealthReport report = report(unknownThen("true"), List.of(), 0, ThreadCpu.Result.UNKNOWN);
+        assertFalse(report.isThrowEventOff());
+        assertEquals(HealthReport.NO_THROWS, report.noThrows());
+        assertFalse(report.isOutsideTlabOff());
+        final String note = report.humongousNote();
+        assertTrue(note.contains("the setting is unknown in part of the recording (enabled unknown from +0.000s, "
+                + "true from +50.000s)"), note);
+        assertFalse(note.contains("off in part") || note.contains(HealthReport.ENABLE_HUMONGOUS), note);
+    }
+
+    /// Unknown in the first part and off in the rest: off in part, with the unknown part said as such.
+    @Test
+    void anEventUnknownInPartAndOffInTheRestIsSaidOffInPart() {
+        final HealthReport report = report(unknownThen("false"), List.of(), 0, ThreadCpu.Result.UNKNOWN);
+        assertTrue(report.isThrowEventOff());
+        assertTrue(report.noThrows().contains("the event was off in part of the recording (enabled unknown from "
+                + "+0.000s, false from +50.000s)"), report.noThrows());
+        assertTrue(report.isOutsideTlabOff());
+        assertTrue(report.humongousNote().contains("off in part"), report.humongousNote());
+    }
+
+    /// `jdk.JavaExceptionThrow` and the outside-TLAB event unknown over the first 50 s, then `enabled`.
+    private static RecordingInfo unknownThen(final String enabled) {
+        final Map<String, List<RecordingInfo.Setting>> history = new HashMap<>();
+        for (final String type : List.of("jdk.JavaExceptionThrow", HealthReport.OUTSIDE_TLAB_EVENT)) {
+            history.put(type, List.of(new RecordingInfo.Setting(10 * S, "enabled", null),
+                    new RecordingInfo.Setting(60 * S, "enabled", enabled)));
+        }
+        final Map<String, Map<String, String>> settings = Map.of("jdk.JavaExceptionThrow", Map.of("enabled", enabled),
+                HealthReport.OUTSIDE_TLAB_EVENT, Map.of("enabled", enabled));
+        return new RecordingInfo(Path.of("dc.jfr"), new Interval(10 * S, 110 * S), 2, Map.of(), settings, Set.of(),
+                List.of(), new Interval(10 * S, 110 * S), history);
     }
 
     @SuppressWarnings("unchecked")

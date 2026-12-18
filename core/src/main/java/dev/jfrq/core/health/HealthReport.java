@@ -124,7 +124,7 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
         if (!isThrowEventOff()) {
             return NO_THROWS;
         }
-        final String off = info.isEnabledAnywhere(THROW_EVENT)
+        final String off = info.isEnabledAnywhere(THROW_EVENT) || info.isUnknownAnywhere(THROW_EVENT, "enabled")
                 ? "the event was off in part of " + info.spanName() + " (enabled "
                         + info.inWords(info.settingOver(THROW_EVENT, "enabled"), v -> v) + "), and none was "
                         + "created while it was on"
@@ -135,11 +135,20 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
 
     /**
      * Whether the settings show {@code jdk.JavaExceptionThrow} was off, in all of the span or part of
-     * it, so that its absence says nothing about that part.
+     * it, so that its absence says nothing about that part. A part where the setting is unknown is not off.
      */
     public boolean isThrowEventOff() {
-        return throwables.samples() == 0 && info.setting(THROW_EVENT, "enabled").isPresent()
-                && !info.isEnabledThroughout(THROW_EVENT);
+        return throwables.samples() == 0 && isOffAnywhere(THROW_EVENT);
+    }
+
+    /** Whether the settings show the event type off somewhere in the span: an {@code enabled} known false. */
+    private boolean isOffAnywhere(final String eventType) {
+        for (final RecordingInfo.Setting s : info.settingOver(eventType, "enabled")) {
+            if (s.value() != null && !Boolean.parseBoolean(s.value())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -170,10 +179,14 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
     /** The settings that record each allocation outside a TLAB with its stack, as both ways to start one take them. */
     public static final String ENABLE_HUMONGOUS = OUTSIDE_TLAB_EVENT + "#enabled=true,#stackTrace=true";
 
-    /** Whether the report names {@link #ENABLE_HUMONGOUS}: no event, and the event not on all the span. */
+    /**
+     * Whether the report names {@link #ENABLE_HUMONGOUS}: no event, and the event off in part of the span
+     * or with no setting at all. A part where the setting is unknown is not off.
+     */
     public boolean isOutsideTlabOff() {
-        return humongous.events() == 0 && !(info.setting(OUTSIDE_TLAB_EVENT, "enabled").isPresent()
-                && info.isEnabledThroughout(OUTSIDE_TLAB_EVENT));
+        return humongous.events() == 0 && (isOffAnywhere(OUTSIDE_TLAB_EVENT)
+                || info.settingOver(OUTSIDE_TLAB_EVENT, "enabled").isEmpty()
+                && !info.isUnknownAnywhere(OUTSIDE_TLAB_EVENT, "enabled"));
     }
 
     /**
@@ -186,12 +199,17 @@ public record HealthReport(RecordingInfo info, List<Finding> findings, Gc gc, Li
             return null;
         }
         if (humongous.events() == 0) {
+            final boolean unknown = info.isUnknownAnywhere(OUTSIDE_TLAB_EVENT, "enabled");
+            final List<RecordingInfo.Setting> over = info.settingOver(OUTSIDE_TLAB_EVENT, "enabled");
             if (!isOutsideTlabOff()) {
-                return "no " + OUTSIDE_TLAB_EVENT + " events: the event was on and none was made";
+                return "no " + OUTSIDE_TLAB_EVENT + " events: " + (unknown ? "the setting is unknown in part of "
+                        + info.spanName() + " (enabled " + (over.isEmpty() ? "unknown" : info.inWords(over, v -> v))
+                        + "), and none was made where the event was on" : "the event was on and none was made");
             }
-            final String off = !info.setting(OUTSIDE_TLAB_EVENT, "enabled").isPresent()
+            final String off = over.isEmpty()
                     ? "the recording has no setting for it (both JDK 25 settings files leave it off)"
-                    : info.isEnabledAnywhere(OUTSIDE_TLAB_EVENT) ? "the event was off in part of " + info.spanName()
+                    : info.isEnabledAnywhere(OUTSIDE_TLAB_EVENT) || unknown ? "the event was off in part of "
+                            + info.spanName()
                             + " (enabled " + info.inWords(info.settingOver(OUTSIDE_TLAB_EVENT, "enabled"), v -> v)
                             + ")"
                     : "the event was off in this recording";
