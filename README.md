@@ -35,9 +35,9 @@ jfrq makes one event pass per input recording to build its answer.
 On macOS or Linux, download the jfrq zip from the [release](https://github.com/marregui/jfrq/releases/latest), unpack it and add both launchers to your path. On Windows, see [Build and install](docs/USAGE.md#2-build-and-install).
 
 ```sh
-curl -fLO https://github.com/marregui/jfrq/releases/download/v0.2.1/jfrq-0.2.1.zip
-unzip jfrq-0.2.1.zip
-export PATH="$PWD/jfrq-0.2.1/bin:$PATH"
+curl -fLO https://github.com/marregui/jfrq/releases/download/v0.3.0/jfrq-0.3.0.zip
+unzip jfrq-0.3.0.zip
+export PATH="$PWD/jfrq-0.3.0/bin:$PATH"
 ```
 
 <!-- At publication, update all three zip references together. -->
