@@ -2,7 +2,7 @@
 # Checkstyle runs one rule, UnusedImports (config/checkstyle/checkstyle.xml).
 checkstyle = "14.3.0"
 # Test scope only (cli): the docs check reads a command page as a reader sees it.
-commonmark = "0.31.0"
+commonmark = "0.33.0"
 junit = "6.1.3"
 netty = "4.2.22.Final"
 
