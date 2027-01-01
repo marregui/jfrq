@@ -18,6 +18,9 @@ import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Properties;
+import java.util.function.LongConsumer;
+
+import dev.jfrq.core.util.Durations;
 
 /**
  * What {@code jfrq-live} remembers about a JVM between runs: where the next delta starts
@@ -40,6 +43,13 @@ import java.util.Properties;
  */
 public final class Cursor {
 
+    /** A wait for the lock with no limit: what a one-shot command does, which Ctrl-C ends. */
+    static final long NO_LIMIT_NANOS = Long.MAX_VALUE;
+    /**
+     * How often a wait for the lock looks again: it bounds how late a released lock is seen, and is short beside the
+     * 100 ms and more that the dump after it takes (docs/LIVE.md section 7).
+     */
+    private static final long LOCK_POLL_MILLIS = 50;
     private static final String KEY_BEGIN = "begin";
     private static final String KEY_CURSOR = "cursor";
     private static final String KEY_END = "end";
@@ -100,13 +110,28 @@ public final class Cursor {
      * file.
      */
     public static Closeable lock(final Path dir, final String pid, final PrintStream err) throws IOException {
+        return lock(dir, pid, err, NO_LIMIT_NANOS, _ -> {
+        });
+    }
+
+    /**
+     * {@link #lock(Path, String, PrintStream)}, which gives up after {@code waitNanos}, or at once when interrupted.
+     * A lock another process held and released is told to {@code waited}, with the nanoseconds it took; one that
+     * was free is not.
+     *
+     * @throws IOException another process still held the lock then, or the wait was interrupted
+     */
+    static Closeable lock(final Path dir, final String pid, final PrintStream err, final long waitNanos,
+            final LongConsumer waited) throws IOException {
         Files.createDirectories(dir);
         final Path path = lockOf(dir, pid);
         final FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         try {
             if (channel.tryLock() == null) {
                 err.print("jfrq-live: waiting for another jfrq-live on JVM " + pid + " (" + path + ")\n");
-                channel.lock();
+                final long startNanos = System.nanoTime();
+                awaitLock(channel, path, pid, waitNanos);
+                waited.accept(System.nanoTime() - startNanos);
             }
         } catch (final IOException | RuntimeException | Error e) {
             Closing.after(e, channel::close);
@@ -114,6 +139,27 @@ public final class Cursor {
         }
         // Closing the channel releases every lock taken through it.
         return channel;
+    }
+
+    /**
+     * Polls for the lock. {@code FileChannel.lock()} cannot be given up on: interrupting a virtual thread blocked in
+     * it closes the channel, and that close holds the interrupting thread until the lock is free.
+     */
+    private static void awaitLock(final FileChannel channel, final Path path, final String pid, final long waitNanos)
+            throws IOException {
+        final long startNanos = System.nanoTime();
+        do {
+            if (System.nanoTime() - startNanos >= waitNanos) {
+                throw new IOException("another jfrq-live still held the cursor lock of JVM " + pid + " after "
+                        + Durations.format(waitNanos) + " (" + path + ")");
+            }
+            try {
+                Thread.sleep(LOCK_POLL_MILLIS);
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("interrupted while waiting for the cursor lock " + path, e);
+            }
+        } while (channel.tryLock() == null);
     }
 
     public Path file() {

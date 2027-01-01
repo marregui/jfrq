@@ -490,7 +490,8 @@ public final class Live {
             Dumps.histogram(jvm, Dumps.HISTO_TIMEOUT, file, out);
             return 0;
         }
-        try (final Closeable _ = Dumps.claim(file, state, jvm.pid(), err)) {
+        try (final Closeable _ = Dumps.claim(file, state, jvm.pid(), err, Cursor.NO_LIMIT_NANOS, _ -> {
+        })) {
             Dumps.histogram(jvm, Dumps.HISTO_TIMEOUT, file, out);
         }
         return 0;

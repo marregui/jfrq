@@ -46,6 +46,16 @@ type, the set of threads, and the active settings. The choice of `EventStream` o
 `RecordingFile` is a performance one, explained in [section 5](#5-performance): the stream parser skips
 unsubscribed event types at the byte level instead of materialising them.
 
+**When a sink fails.** Sinks fail apart on an event. An exception from one sink (a damaged
+constant pool can hand it nulls) costs that sink that event; the sinks after it that want
+it still receive it, and the failing sink receives the later events and still finishes. Delivery is
+not atomic: what a sink had added to its state before it threw stays, so its figures may
+miss all or part of the event. The report goes on with a warning per failing sink: its
+name, how many events it failed on and the first failure. Event counts are of the events
+handed to the sinks, those a sink failed on included. An event the reader itself cannot read
+is in no count and reaches no sink, and has its own warning. An `Error`, or an exception
+when a sink starts or finishes, ends the read: that sink has no figures to give.
+
 Before the pass, the chunk headers are read directly from the file (`Chunks`). A
 recording is a sequence of chunks, each with a 68-byte header that carries the chunk's
 size and exact time span, so the headers give the recording's *data span* (earliest chunk

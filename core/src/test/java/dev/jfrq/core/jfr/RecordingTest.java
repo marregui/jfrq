@@ -16,8 +16,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.locks.ReentrantLock;
+import jdk.jfr.Event;
+import jdk.jfr.Name;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordingFile;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -42,6 +45,7 @@ import dev.jfrq.core.util.Glob;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -173,14 +177,60 @@ class RecordingTest {
         return present;
     }
 
+    /// A sink that fails on some events costs only itself those events: the sinks before and after it get every one,
+    /// it gets the later ones, and the warning and the counts say so. The file's own count is the JDK's.
     @Test
-    void aSinkFailureIsAWarningNotADroppedEvent() throws Exception {
-        final Path file = JfrFixtures.record(dir, "failing", r -> r.enable("jdk.ThreadSleep").withThreshold(Duration.ZERO),
-                () -> {
-                    JfrFixtures.sleep(5);
-                    JfrFixtures.sleep(5);
-                });
-        final JfrReader.Sink failing = new JfrReader.Sink() {
+    void aSinkThatFailsLeavesTheOtherSinksWhole() throws Exception {
+        final Path file = sleeps(4);
+        final long inFile = count(file, "jdk.ThreadSleep");
+        assertTrue(inFile >= 4, "sleeps " + inFile);
+        final Receipt earlier = new Receipt(0);
+        final Receipt failing = new Receipt(2);
+        final Receipt later = new Receipt(0);
+
+        final RecordingInfo info = JfrReader.read(file, earlier, failing, later);
+
+        assertEquals(inFile, earlier.whole);
+        assertEquals(inFile, later.whole);
+        // Handed every event, the two it failed on included; what it took before it threw stays.
+        assertEquals(inFile, failing.begun);
+        assertEquals(inFile - 2, failing.whole);
+        assertEquals(1, earlier.finished);
+        assertEquals(1, failing.finished);
+        assertEquals(1, later.finished);
+        assertEquals(inFile, info.eventCounts().get("jdk.ThreadSleep"));
+        assertEquals(List.of("RecordingTest$Receipt failed on 2 event(s): its figures may miss all or part of each,"
+                + " and the event counts include them; the other collectors are not affected; the first failure:"
+                + " java.lang.IllegalStateException: boom 1"), info.warnings());
+    }
+
+    /// Each sink that fails has its own warning, with its own count, and a lone sink's warning speaks of no others.
+    @Test
+    void eachFailingSinkIsWarnedAboutApart() throws Exception {
+        final Path file = sleeps(3);
+        final RecordingInfo two = JfrReader.read(file, new Receipt(1), new Receipt(3));
+        assertEquals(2, two.warnings().size(), two.warnings().toString());
+        assertTrue(two.warnings().get(0).startsWith("RecordingTest$Receipt failed on 1 event(s)"), two.toString());
+        assertTrue(two.warnings().get(1).startsWith("RecordingTest$Receipt failed on 3 event(s)"), two.toString());
+        // A sink given twice is handed each event twice, and each place counts its own failures.
+        final Receipt twice = new Receipt(2);
+        final List<String> same = JfrReader.read(file, twice, twice).warnings();
+        assertEquals(2, same.size(), same.toString());
+        assertTrue(same.get(0).startsWith("RecordingTest$Receipt failed on 1 event(s)"), same.toString());
+        assertTrue(same.get(1).startsWith("RecordingTest$Receipt failed on 1 event(s)"), same.toString());
+        final RecordingInfo one = JfrReader.read(file, new Receipt(1));
+        assertEquals(List.of("RecordingTest$Receipt failed on 1 event(s): its figures may miss all or part of each,"
+                + " and the event counts include them; the first failure: java.lang.IllegalStateException: boom 1"),
+                one.warnings());
+    }
+
+    /// An `Error` from a sink is no partial answer: it ends the read.
+    @Test
+    void anErrorFromASinkEndsTheRead() throws Exception {
+        final Path file = sleeps(2);
+        final AssertionError error = new AssertionError("broken");
+        final Receipt later = new Receipt(0);
+        final JfrReader.Sink broken = new JfrReader.Sink() {
             @Override
             public Set<String> eventTypes() {
                 return Set.of("jdk.ThreadSleep");
@@ -188,15 +238,88 @@ class RecordingTest {
 
             @Override
             public void accept(@Transient final RecordedEvent event) {
-                throw new IllegalStateException("boom");
+                throw error;
             }
         };
-        final RecordingInfo info = JfrReader.read(file, failing);
-        final long sleeps = info.eventCounts().get("jdk.ThreadSleep");
-        assertTrue(sleeps >= 2, info.eventCounts().toString());
-        // Every failure is counted; the stream's default would print a stack trace per event and go on.
-        assertTrue(info.warnings().contains(sleeps + " event(s) could not be handled and are missing from every"
-                + " figure; the first failure: java.lang.IllegalStateException: boom"), info.warnings().toString());
+        assertSame(error, assertThrows(AssertionError.class, () -> JfrReader.read(file, broken, later)));
+        assertEquals(0, later.begun);
+        assertEquals(0, later.finished);
+    }
+
+    /// An event the reader cannot read, here one under the name of `jdk.ActiveSetting` without its fields, reaches no
+    /// sink and is in no count, and the warning says so.
+    @Test
+    void anEventTheReaderCannotReadIsInNoCount() throws Exception {
+        final Path file = JfrFixtures.record(dir, "unread", r -> {
+            r.disable("jdk.ActiveSetting");
+            // By class: the name alone is the JDK's event and this one.
+            r.enable(NoSetting.class);
+            r.enable("jdk.ThreadSleep").withThreshold(Duration.ZERO);
+        }, () -> {
+            JfrFixtures.onThread("only-unread", () -> new NoSetting().commit());
+            JfrFixtures.sleep(5);
+        });
+        final long named = count(file, "jdk.ActiveSetting");
+        assertEquals(1, named);
+        final Receipt sleeps = new Receipt(0);
+        final RecordingInfo info = JfrReader.read(file, sleeps);
+        assertEquals(0, info.eventCounts().getOrDefault("jdk.ActiveSetting", 0L));
+        assertTrue(info.threads().stream().noneMatch(t -> t.name().equals("only-unread")), info.threads().toString());
+        assertEquals(count(file, "jdk.ThreadSleep"), sleeps.whole);
+        assertEquals(1, info.warnings().size(), info.warnings().toString());
+        assertTrue(info.warnings().getFirst().startsWith("1 event(s) could not be read and are missing from every count"
+                + " and figure; the first failure: "), info.warnings().toString());
+    }
+
+    /// An application's event that took a JDK event's name.
+    @Name("jdk.ActiveSetting")
+    private static final class NoSetting extends Event {
+    }
+
+    /// What a sink of sleeps was handed: an event is begun when it arrives and whole when `accept` returns. It fails on
+    /// the first `failures` events, between the two.
+    private static final class Receipt implements JfrReader.Sink {
+        private final int failures;
+        int begun;
+        int whole;
+        int finished;
+
+        Receipt(final int failures) {
+            this.failures = failures;
+        }
+
+        @Override
+        public Set<String> eventTypes() {
+            return Set.of("jdk.ThreadSleep");
+        }
+
+        @Override
+        public void accept(@Transient final RecordedEvent event) {
+            begun++;
+            if (begun <= failures) {
+                throw new IllegalStateException("boom " + begun);
+            }
+            whole++;
+        }
+
+        @Override
+        public void finish(final RecordingInfo info) {
+            finished++;
+        }
+    }
+
+    /// A recording with at least `n` sleeps.
+    private Path sleeps(final int n) throws Exception {
+        return JfrFixtures.record(dir, "sleeps", r -> r.enable("jdk.ThreadSleep").withThreshold(Duration.ZERO), () -> {
+            for (int i = 0; i < n; i++) {
+                JfrFixtures.sleep(2);
+            }
+        });
+    }
+
+    /// How many events of `type` the file holds, by the JDK's own reader.
+    private static long count(final Path file, final String type) throws IOException {
+        return RecordingFile.readAllEvents(file).stream().filter(e -> e.getEventType().getName().equals(type)).count();
     }
 
     @Test

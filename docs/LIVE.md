@@ -203,7 +203,14 @@ with the advice to delete it.
 A save writes a temporary file beside the cursor and renames it over the old one, so a
 reader sees one cursor or the other, never half of one. Two `jfrq-live` processes dumping
 the same JVM take turns: a dump holds a lock on `<pid>.lock` in the same directory from
-reading the cursor to advancing it, and the second one says it is waiting.
+reading the cursor to advancing it, and the second one says it is waiting. A `watch`
+window chooses between `delta` and `full` inside that lock, so one that waited for another
+process's first dump continues from the cursor that dump saved. A window waits for
+the lock for one `--every` at most, and never past 20 seconds after `--for`; it is then a
+failed window that says so, and the next one covers its time. The wait counts against the
+time the window's dump has; a dump that runs out of time after waiting a second or more is
+a failed window that says how long it waited and does not blame the JVM. A one-shot
+command waits until it has the lock or is stopped.
 
 ## 6. Requirements and what can go wrong
 
@@ -256,7 +263,8 @@ keeps that JMX connection for every window, sample and histogram. It ends by its
 lock, clone, span check) into `wNN-HHmm.jfr` in the output directory: `NN` is the
 window's number, `HHmm` the UTC minute it ended. The first window is a `delta` from the
 cursor when the JVM has one; without one it is a `full` dump, everything the recording
-holds, so it can cover more than `--every`. The last window ends at `--for` and is shorter
+holds, so it can cover more than `--every`. The choice is made when the window holds the
+cursor's lock ([section 5](#5-the-cursor-file)). The last window ends at `--for` and is shorter
 when `--for` is not a multiple of `--every`. No window starts less than half of `--every`
 after the previous one ended: a slot that close is passed over, and a last stretch that
 short gets no window and is left to the next `delta`, while the samples go on until

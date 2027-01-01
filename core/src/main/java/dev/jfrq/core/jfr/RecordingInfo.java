@@ -39,14 +39,15 @@ import dev.jfrq.core.util.TestOnly;
  *                    every analysis clips events to it ({@link #clip}) and takes rates over it
  * @param chunks      how many chunks the file holds
  * @param eventCounts events per type name, only for types present among those the pass
- *                    read (all of them for {@code info}, the subscribed ones otherwise); iterates
- *                    in type-name order
+ *                    read (all of them for {@code info}, the subscribed ones otherwise), with 0 for a
+ *                    type none of whose events was in the window and readable; iterates in type-name order
  * @param settings    per event type, setting name to value as JFR recorded it ({@code "10 ms"}), the
  *                    file's last; read on every pass, filtered or not; both levels iterate in name order
  * @param threads     every thread that appeared as an event thread in the events the pass read;
  *                    iterates in {@link ThreadRef#ORDER}
- * @param warnings    structural problems with the file that limit every answer: truncation,
- *                    chunks that do not follow one another (files joined)
+ * @param warnings    what limits the answers: structural problems with the file, as truncation or
+ *                    chunks that do not follow one another (files joined); and events that could not
+ *                    be read or that a sink failed on
  * @param fileSpan    the data span of the whole file, which {@code span} is unless a window was asked for
  * @param settingHistory per event type, each setting the file carries with when it was written, in time
  *                    order and kept only where its value changed: a setting can change between chunks,

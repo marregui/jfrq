@@ -724,6 +724,8 @@ class LiveTest {
         }
     }
 
+    /// The lock another process holds is waited for, with a word on standard error, until it is free, the wait's limit
+    /// is reached or the caller gives up.
     @Test
     void aSecondProcessWaitsForTheCursorLock() throws Exception {
         final String java = ProcessHandle.current().info().command().orElseThrow();
@@ -732,7 +734,17 @@ class LiveTest {
         try {
             final BufferedReader fromHolder = new BufferedReader(new InputStreamReader(holder.getInputStream(),
                     StandardCharsets.UTF_8));
-            assertEquals("locked", fromHolder.readLine());
+            assertEquals("locked", WatchTest.line(fromHolder, holder));
+            // A wait with a limit ends there, and one its caller gives up on ends with its caller free to go on.
+            final PrintStream dropped = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+            final String late = assertThrows(IOException.class, () -> Cursor.lock(dir, "77", dropped, 1_000_000,
+                    _ -> {
+                    })).getMessage();
+            assertTrue(late.contains("another jfrq-live still held the cursor lock of JVM 77"), late);
+            final CompletableFuture<IOException> gaveUp = CompletableFuture.supplyAsync(() -> assertThrows(
+                    IOException.class, () -> Jvm.within(() -> Cursor.lock(dir, "77", dropped),
+                            Duration.ofMillis(200), "the lock")));
+            assertTrue(gaveUp.get(30, TimeUnit.SECONDS).getMessage().contains("did not answer the lock"));
             final ByteArrayOutputStream err = new ByteArrayOutputStream();
             final CompletableFuture<Closeable> mine = CompletableFuture.supplyAsync(() -> {
                 try {
@@ -765,7 +777,7 @@ class LiveTest {
         try {
             final BufferedReader fromTarget = new BufferedReader(new InputStreamReader(target.getInputStream(),
                     StandardCharsets.UTF_8));
-            assertEquals("locked", fromTarget.readLine());
+            assertEquals("locked", WatchTest.line(fromTarget, target));
             // Without loopback the connect goes to 203.0.113.1 and waits for the OS's own timeout.
             assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
                 try (final Jvm jvm = Jvm.attach(Long.toString(target.pid()))) {
