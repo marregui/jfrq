@@ -233,7 +233,7 @@ class LiveOptionsTest {
     /// `--state` says what the snapshot does to the cursor kept there: `full` and `delta` move it, `again` only reads
     /// it and leaves it where it is. `--ask` says where a `--json` question's answer goes.
     @Test
-    void stateSaysWhetherTheDumpMovesTheCursor() {
+    void stateSaysWhetherTheSnapshotMovesTheCursor() {
         for (final LiveOptions.Command c : List.of(LiveOptions.FULL, LiveOptions.DELTA)) {
             final String help = LiveOptions.usage(c, Main.VERSION).replaceAll("\\s+", " ");
             assertTrue(help.contains("the cursor the snapshot reads and moves"), help);

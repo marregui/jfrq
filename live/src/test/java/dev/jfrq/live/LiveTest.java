@@ -134,9 +134,9 @@ class LiveTest {
         final Run twoPids = run(PID, "150", "status");
         assertEquals(2, twoPids.status());
         assertTrue(twoPids.err().contains("one pid only; got " + PID + " and 150"), twoPids.err());
-        final Run dump = run(PID, "dump");
-        assertEquals(2, dump.status());
-        assertTrue(dump.err().contains("'full' saves everything recorded, 'delta' what came since"), dump.err());
+        final Run refused = run(PID, "dump");
+        assertEquals(2, refused.status());
+        assertTrue(refused.err().contains("'full' saves everything recorded, 'delta' what came since"), refused.err());
         assertEquals(2, run(PID, "status", "--out", "x.jfr").status());
         assertEquals(2, run(PID, "full", "--max-age", "1m").status());
         assertEquals(2, run(PID, "full", "extra").status());
@@ -327,7 +327,7 @@ class LiveTest {
     }
 
     @Test
-    void theQuestionIsCheckedBeforeTheDump() throws Exception {
+    void theQuestionIsCheckedBeforeTheSnapshot() throws Exception {
         final Path file = dir.resolve("never.jfr");
         final Path state = dir.resolve("state");
         final Run noThread = run(PID, "full", "--out", file.toString(), "--state", state.toString(), "--", "stalls");
@@ -336,10 +336,10 @@ class LiveTest {
         final Run badGap = run(PID, "delta", "--out", file.toString(), "--state", state.toString(), "--", "stalls",
                 "--thread", "x", "--gap", "50");
         assertEquals(2, badGap.status());
-        final Run overDump = run(PID, "full", "--out", file.toString(), "--state", state.toString(), "--", "info",
+        final Run overSnapshot = run(PID, "full", "--out", file.toString(), "--state", state.toString(), "--", "info",
                 "--html", file.toString());
-        assertEquals(2, overDump.status());
-        assertTrue(overDump.err().contains("This path is an input recording"), overDump.err());
+        assertEquals(2, overSnapshot.status());
+        assertTrue(overSnapshot.err().contains("This path is an input recording"), overSnapshot.err());
         final Run noBaseline = run(PID, "full", "--out", file.toString(), "--state", state.toString(), "--", "alloc",
                 "--baseline", dir.resolve("t0.jfr").toString());
         assertEquals(1, noBaseline.status());
@@ -358,12 +358,12 @@ class LiveTest {
     }
 
     @Test
-    void theDefaultDumpNameIsUniqueToTheMillisecond() {
+    void theDefaultSnapshotNameIsUniqueToTheMillisecond() {
         final Args none = Args.parse(new String[0], Set.of("out"), Set.of());
-        final String name = Live.dumpFile(none, "4242", "delta").toString();
+        final String name = Live.snapshotFile(none, "4242", "delta").toString();
         assertTrue(name.matches("4242-delta-\\d{6}\\.\\d{3}Z\\.jfr"), name);
         final Args named = Args.parse(new String[] {"--out", "t1.jfr"}, Set.of("out"), Set.of());
-        assertEquals(Path.of("t1.jfr"), Live.dumpFile(named, "4242", "delta"));
+        assertEquals(Path.of("t1.jfr"), Live.snapshotFile(named, "4242", "delta"));
     }
 
     @Test
@@ -413,7 +413,7 @@ class LiveTest {
     }
 
     @Test
-    void anInterruptedDumpLeavesNothingBehind() throws Exception {
+    void anInterruptedSnapshotLeavesNothingBehind() throws Exception {
         final FlightRecorderMXBean fr = ManagementFactory.getPlatformMXBean(FlightRecorderMXBean.class);
         try (final Recording r = new Recording()) {
             r.setName("live-cleanup-" + System.nanoTime());
@@ -534,7 +534,7 @@ class LiveTest {
     /// mid-read: the JVM keeps a closed stream's 1 MiB block for 400 minutes regardless (docs/LIVE.md section 7), and
     /// one never closed would also pin its chunks on disk for that long.
     @Test
-    void everyStreamADumpOpensIsClosed() throws Exception {
+    void everyStreamASnapshotOpensIsClosed() throws Exception {
         final FlightRecorderMXBean real = ManagementFactory.getPlatformMXBean(FlightRecorderMXBean.class);
         final List<Long> opened = new CopyOnWriteArrayList<>();
         final List<Long> closed = new CopyOnWriteArrayList<>();
@@ -647,7 +647,7 @@ class LiveTest {
     }
 
     @Test
-    void aDefaultNamedDumpNeverReplacesAnother() throws Exception {
+    void aDefaultNamedSnapshotNeverReplacesAnother() throws Exception {
         final FlightRecorderMXBean fr = ManagementFactory.getPlatformMXBean(FlightRecorderMXBean.class);
         try (final Recording r = new Recording()) {
             r.setName("live-replace-" + System.nanoTime());
@@ -1147,7 +1147,7 @@ class LiveTest {
     }
 
     @Test
-    void inMemoryRecordingsHaveNoChunksToDump() throws Exception {
+    void inMemoryRecordingsHaveNoChunksToSave() throws Exception {
         final String name = "live-mem-" + System.nanoTime();
         try (final Recording r = new Recording()) {
             r.setName(name);

@@ -722,7 +722,7 @@ class RecordingTest {
      * recording's age and divide every rate by it. The span must be the file's own.
      */
     @Test
-    void spanIsTheDumpedRecordingsOwnEvenWithAnOlderRecordingRunning() throws Exception {
+    void spanIsTheSavedRecordingsOwnEvenWithAnOlderRecordingRunning() throws Exception {
         final Path file = dir.resolve("ondemand.jfr");
         try (final Recording continuous = new Recording()) {
             continuous.enable("jdk.ActiveRecording");

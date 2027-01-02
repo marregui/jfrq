@@ -54,9 +54,9 @@ class WatchOutputTest {
             assertTrue(Files.isDirectory(summary));
             assertTrue(Files.size(output.resolve("samples.tsv")) > 0);
             try (final Stream<Path> files = Files.list(output)) {
-                final List<Path> dumps = files.filter(path -> path.toString().endsWith(".jfr")).toList();
-                assertEquals(1, dumps.size());
-                assertTrue(Files.size(dumps.getFirst()) > 0);
+                final List<Path> snapshots = files.filter(path -> path.toString().endsWith(".jfr")).toList();
+                assertEquals(1, snapshots.size());
+                assertTrue(Files.size(snapshots.getFirst()) > 0);
             }
         } finally {
             final LiveTest.Run stop = LiveTest.run(pid, "stop", "--recording", recording);

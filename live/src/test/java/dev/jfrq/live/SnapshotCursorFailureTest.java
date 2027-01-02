@@ -131,7 +131,7 @@ class SnapshotCursorFailureTest {
 
     /// A delta with no complete chunk is refused before the cursor moves, and the next one asks for the same window.
     @Test
-    void aDumpWithNoCompleteChunkLeavesItsWindowToTheNext() throws Exception {
+    void aSnapshotWithNoCompleteChunkLeavesItsWindowToTheNext() throws Exception {
         final AtomicReference<Cut> cut = new AtomicReference<>(HEADER_ONLY);
         final List<String> starts = Collections.synchronizedList(new ArrayList<>());
         final Path state = Files.createDirectory(dir.resolve("state"));
@@ -156,7 +156,7 @@ class SnapshotCursorFailureTest {
 
     /// A refused snapshot to a name that holds an earlier good snapshot, as `--out` does, leaves that file as it was.
     @Test
-    void aRefusedDumpLeavesTheEarlierFileAtItsName() throws Exception {
+    void aRefusedSnapshotLeavesTheEarlierFileAtItsName() throws Exception {
         final AtomicReference<Cut> cut = new AtomicReference<>(WHOLE);
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path file = dir.resolve("keep.jfr");
@@ -203,7 +203,7 @@ class SnapshotCursorFailureTest {
     /// A stream cut inside its second chunk moves the cursor to the end of the first, so the next delta asks for the
     /// chunks it lost.
     @Test
-    void aDumpCutShortMovesTheCursorOnlyPastItsCompleteChunks() throws Exception {
+    void aSnapshotCutShortMovesTheCursorOnlyPastItsCompleteChunks() throws Exception {
         final AtomicReference<Cut> cut = new AtomicReference<>(whole -> {
             final List<Chunks.Header> headers = Chunks.scan(Files.write(dir.resolve("whole.jfr"), whole)).headers();
             assertTrue(headers.size() >= 2, headers.toString());
@@ -235,7 +235,7 @@ class SnapshotCursorFailureTest {
     /// A snapshot whose caller gave up on it (its connection swallowed the interrupt and answered late) does not move
     /// the cursor when it ends, and leaves no file.
     @Test
-    void aDumpItsCallerGaveUpOnMovesNothing() throws Exception {
+    void aSnapshotItsCallerGaveUpOnMovesNothing() throws Exception {
         final CountDownLatch reached = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AtomicReference<Cut> cut = new AtomicReference<>(whole -> {
@@ -287,7 +287,7 @@ class SnapshotCursorFailureTest {
     /// A snapshot whose bound expires after it passed its gate is still the window's answer: the caller gets it, and
     /// the cursor has moved past it, as when it answers in time.
     @Test
-    void aDumpWhoseBoundExpiresPastItsGateIsTheAnswer() throws Exception {
+    void aSnapshotWhoseBoundExpiresPastItsGateIsTheAnswer() throws Exception {
         final AtomicReference<Cut> cut = new AtomicReference<>(WHOLE);
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Instant previousStop = Instant.now().minusSeconds(10);
@@ -319,7 +319,7 @@ class SnapshotCursorFailureTest {
     /// A stream damaged inside its second chunk, with whole chunks after the damage, moves the cursor to the end of the
     /// first: the damaged chunk's time is asked for again.
     @Test
-    void aDumpDamagedMidFileMovesTheCursorOnlyPastTheChunksAheadOfTheDamage() throws Exception {
+    void aSnapshotDamagedMidFileMovesTheCursorOnlyPastTheChunksAheadOfTheDamage() throws Exception {
         final AtomicReference<Cut> cut = new AtomicReference<>(whole -> {
             final List<Chunks.Header> headers = chunks(whole);
             return join(Arrays.copyOf(whole, lastConstantPool(whole, headers.get(1))),
@@ -347,7 +347,7 @@ class SnapshotCursorFailureTest {
     /// A stream damaged inside its first chunk holds no complete chunk ahead of the damage, though whole ones follow
     /// it: it is refused before it is written and before the cursor moves.
     @Test
-    void aDumpDamagedInItsFirstChunkIsRefused() throws Exception {
+    void aSnapshotDamagedInItsFirstChunkIsRefused() throws Exception {
         final AtomicReference<Cut> cut = new AtomicReference<>(whole -> {
             final List<Chunks.Header> headers = chunks(whole);
             return join(Arrays.copyOf(whole, lastConstantPool(whole, headers.getFirst())),
@@ -372,7 +372,7 @@ class SnapshotCursorFailureTest {
 
     /// A snapshot whose clone does not close leaves an earlier file at its name as it was, and the cursor where it was.
     @Test
-    void aDumpWhoseCloneDoesNotCloseLeavesTheEarlierFile() throws Exception {
+    void aSnapshotWhoseCloneDoesNotCloseLeavesTheEarlierFile() throws Exception {
         final AtomicBoolean failClose = new AtomicBoolean();
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path file = dir.resolve("keep.jfr");
@@ -402,14 +402,14 @@ class SnapshotCursorFailureTest {
         try (final Recording recording = new Recording()) {
             recording.setName("cursor-save-" + System.nanoTime());
             recording.start();
-            final LiveTest.Run full = LiveTest.run(dump("full", recording, state, file));
+            final LiveTest.Run full = LiveTest.run(saving("full", recording, state, file));
             assertEquals(0, full.status(), full.err());
             final byte[] earlier = Files.readAllBytes(file);
             final Path cursor = Cursor.load(state, PID, START_MILLIS).file();
             final byte[] saved = Files.readAllBytes(cursor);
             final LiveTest.Run delta;
             try (final Closeable _ = readOnly(state)) {
-                delta = LiveTest.run(dump("delta", recording, state, file));
+                delta = LiveTest.run(saving("delta", recording, state, file));
             }
             assertEquals(1, delta.status(), delta.err());
             // The line the user reads says what failed; it is the output under test, not a branch on a message.
@@ -423,7 +423,7 @@ class SnapshotCursorFailureTest {
     /// A snapshot that continues is a `full` with no cursor and a `delta` with one. When its cursor cannot be saved,
     /// the earlier file and the cursor stay as they were, and the next one is a `delta` of the same start.
     @Test
-    void aContinuingDumpThatDoesNotCountIsTakenAgainFromTheSameStart() throws Exception {
+    void aContinuingSnapshotThatDoesNotCountIsTakenAgainFromTheSameStart() throws Exception {
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path file = dir.resolve("window.jfr");
         final List<String> starts = Collections.synchronizedList(new ArrayList<>());
@@ -465,11 +465,11 @@ class SnapshotCursorFailureTest {
         try (final Recording recording = new Recording()) {
             recording.setName("cursor-save-" + System.nanoTime());
             recording.start();
-            final LiveTest.Run full = LiveTest.run(dump("full", recording, state, first));
+            final LiveTest.Run full = LiveTest.run(saving("full", recording, state, first));
             assertEquals(0, full.status(), full.err());
             final LiveTest.Run delta;
             try (final Closeable _ = readOnly(state)) {
-                delta = LiveTest.run(dump("delta", recording, state, second));
+                delta = LiveTest.run(saving("delta", recording, state, second));
             }
             assertEquals(1, delta.status(), delta.err());
             assertTrue(delta.err().contains("the cursor could not be saved to "), delta.err());
@@ -489,11 +489,11 @@ class SnapshotCursorFailureTest {
         try (final Recording recording = new Recording()) {
             recording.setName("cursor-save-" + System.nanoTime());
             recording.start();
-            final LiveTest.Run full = LiveTest.run(dump("full", recording, state, first));
+            final LiveTest.Run full = LiveTest.run(saving("full", recording, state, first));
             assertEquals(0, full.status(), full.err());
             final LiveTest.Run delta;
             try (final Closeable _ = readOnly(state)) {
-                delta = LiveTest.run(dump("delta", recording, state, link));
+                delta = LiveTest.run(saving("delta", recording, state, link));
             }
             assertEquals(1, delta.status(), delta.err());
             assertTrue(delta.err().contains("the cursor could not be saved to "), delta.err());
@@ -504,7 +504,7 @@ class SnapshotCursorFailureTest {
 
     /// A snapshot that counts replaces the earlier file at its name, and no kept copy of that file is left beside it.
     @Test
-    void aDumpThatCountsReplacesTheEarlierFileAndKeepsNoCopy() throws Exception {
+    void aSnapshotThatCountsReplacesTheEarlierFileAndKeepsNoCopy() throws Exception {
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier snapshot");
         try (final Jvm jvm = inProcess(recorder(new AtomicReference<>(WHOLE),
@@ -580,7 +580,7 @@ class SnapshotCursorFailureTest {
     /// Stopped after the snapshot is in place and before it commits to its count, the shutdown hook puts the earlier
     /// file back, or, with none, removes the new one.
     @Test
-    void aStopBeforeTheDumpCountsPutsTheEarlierFileBack() throws Exception {
+    void aStopBeforeTheSnapshotCountsPutsTheEarlierFileBack() throws Exception {
         final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier snapshot");
         final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(answersNothing(), "4242", new Jvm.Gate());
         cleanup.place(Files.writeString(cleanup.temporary(file), "a new snapshot"), file, true);
@@ -601,7 +601,7 @@ class SnapshotCursorFailureTest {
     /// Stopped after the snapshot committed to its count, the shutdown hook leaves the snapshot to it and waits: a
     /// count that finishes in time leaves the new snapshot and nothing to say.
     @Test
-    void aStopAfterTheDumpCommittedWaitsForItsCount() throws Exception {
+    void aStopAfterTheSnapshotCommittedWaitsForItsCount() throws Exception {
         final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier snapshot");
         final Jvm.Gate gate = new Jvm.Gate();
         final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(answersNothing(), "4242", gate);
@@ -621,7 +621,7 @@ class SnapshotCursorFailureTest {
 
     /// A count that does not finish before the hook's time is up gets the earlier file named where it is kept.
     @Test
-    void aStopAfterTheDumpCommittedNamesTheKeptFileWhenItsCountIsLate() throws Exception {
+    void aStopAfterTheSnapshotCommittedNamesTheKeptFileWhenItsCountIsLate() throws Exception {
         final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier snapshot");
         final Jvm.Gate gate = new Jvm.Gate();
         final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(answersNothing(), "4242", gate);
@@ -638,7 +638,7 @@ class SnapshotCursorFailureTest {
     }
 
     /// The arguments of `jfrq-live <pid> <command>` saving `recording` to `file`, with its cursor in `state`.
-    private static String[] dump(final String command, final Recording recording, final Path state, final Path file) {
+    private static String[] saving(final String command, final Recording recording, final Path state, final Path file) {
         return new String[] {PID, command, "--recording", recording.getName(), "--state", state.toString(), "--out",
             file.toString()};
     }

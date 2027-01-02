@@ -1717,9 +1717,9 @@ class MainTest {
         Files.writeString(t2, "an earlier snapshot");
         final Path t3 = dir.resolve("t3-not-yet.jfr");
         for (final Path target : List.of(t2, t3)) {
-            final Args.UsageException dumped = assertThrows(Args.UsageException.class,
+            final Args.UsageException refused = assertThrows(Args.UsageException.class,
                     () -> Main.check(new String[] {"health", target.toString()}, target));
-            assertTrue(dumped.getMessage().contains("Choose a different snapshot output file"), dumped.getMessage());
+            assertTrue(refused.getMessage().contains("Choose a different snapshot output file"), refused.getMessage());
         }
         Main.check(new String[] {"health", recording.toString()}, t2);
     }

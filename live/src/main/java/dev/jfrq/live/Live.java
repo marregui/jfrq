@@ -160,8 +160,8 @@ public final class Live {
             if (!args.positional().isEmpty()) {
                 throw new Args.UsageException("unexpected argument '" + args.positional().getFirst() + "'");
             }
-            final boolean dumps = command.equals("full") || command.equals("delta") || command.equals("again");
-            if (question.length > 0 && !dumps) {
+            final boolean saves = command.equals("full") || command.equals("delta") || command.equals("again");
+            if (question.length > 0 && !saves) {
                 throw new Args.UsageException("only full, delta and again take a jfrq command after --");
             }
             if (separator < argv.length && question.length == 0) {
@@ -173,8 +173,8 @@ public final class Live {
             }
             // Everything that can be checked without the JVM is checked before attaching: a typo
             // costs no attach, no snapshot and no cursor move.
-            final Path file = dumps ? dumpFile(args, pid, command) : null;
-            if (dumps) {
+            final Path file = saves ? snapshotFile(args, pid, command) : null;
+            if (saves) {
                 Snapshots.refuseStateFile("--out", file, Snapshots.stateDir(args), pid);
             } else if (command.equals("histo") && args.option("out").isPresent()) {
                 Snapshots.refuseStateFile("--out", Path.of(args.option("out").orElseThrow()),
@@ -200,7 +200,7 @@ public final class Live {
                     case "bound" -> bound(jvm, args, limits, notes);
                     case "stop" -> stop(jvm, args);
                     case "histo" -> histo(jvm, args);
-                    default -> dump(jvm, command, args, question, file);
+                    default -> save(jvm, command, args, question, file);
                 };
             } catch (final IOException | RuntimeException | Error e) {
                 Closing.after(e, jvm::close);
@@ -274,7 +274,7 @@ public final class Live {
      * {@code --out}, or a name made from the pid, the command and the time to the millisecond;
      * two default-named snapshots in the same second are two files.
      */
-    static Path dumpFile(final Args args, final String pid, final String command) {
+    static Path snapshotFile(final Args args, final String pid, final String command) {
         final Optional<String> out = args.option("out");
         if (out.isPresent()) {
             return Path.of(out.orElseThrow());
@@ -740,7 +740,7 @@ public final class Live {
         return false;
     }
 
-    private int dump(final Jvm jvm, final String command, final Args args, final String[] question, final Path file)
+    private int save(final Jvm jvm, final String command, final Args args, final String[] question, final Path file)
             throws IOException {
         final RecordingInfo r = Snapshots.pick(jvm, args);
         // A named --out is the caller's to replace; a default name never replaces an earlier snapshot.

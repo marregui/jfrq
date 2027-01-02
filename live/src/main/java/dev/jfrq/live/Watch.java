@@ -111,7 +111,7 @@ final class Watch {
      * One window as the summary shows it. {@code bytes} is -1 when the snapshot failed; {@code failure}
      * says why, or, with a snapshot, which step after it failed; {@code null} when nothing did.
      */
-    private record Row(int index, Instant begin, Instant end, String base, long bytes, long dumpNanos, long tookNanos,
+    private record Row(int index, Instant begin, Instant end, String base, long bytes, long saveNanos, long tookNanos,
             List<Answer> answers, Failure failure) {
     }
 
@@ -540,10 +540,10 @@ final class Watch {
             return;
         }
         final long bytes = taken.snapshot().bytes();
-        final long dumpNanos = System.nanoTime() - t0Nanos;
+        final long saveNanos = System.nanoTime() - t0Nanos;
         // The cursor is past the snapshot now: its row is in the summary before anything else can fail or stop the
         // watch.
-        final int at = addRow(new Row(index, begin, end, base, bytes, dumpNanos, dumpNanos, List.of(), null));
+        final int at = addRow(new Row(index, begin, end, base, bytes, saveNanos, saveNanos, List.of(), null));
         final List<Answer> answers = new ArrayList<>();
         Failure failure = null;
         try {
@@ -556,7 +556,7 @@ final class Watch {
             failure = new Failure(Live.failure(e), false);
             Live.line(err, "jfrq-live: window " + index + " after its snapshot: " + failure.reason());
         } finally {
-            setRow(at, new Row(index, begin, end, base, bytes, dumpNanos, System.nanoTime() - t0Nanos,
+            setRow(at, new Row(index, begin, end, base, bytes, saveNanos, System.nanoTime() - t0Nanos,
                     List.copyOf(answers), failure));
         }
     }
@@ -773,7 +773,7 @@ final class Watch {
             sb.append(String.format(Locale.ROOT, "  %-3d %-20s %-18s %9s %9s %9s  %-15s %-21s %-11s %s\n", r.index(),
                     CLOCK.format(r.begin()) + " .. " + CLOCK.format(r.end()), r.base() + ".jfr",
                     r.bytes() < 0 ? "failed" : Bytes.format(r.bytes()), Durations.format(r.tookNanos()),
-                    r.bytes() < 0 ? "-" : Durations.format(r.dumpNanos()), cpuRange(in), heapRange(in),
+                    r.bytes() < 0 ? "-" : Durations.format(r.saveNanos()), cpuRange(in), heapRange(in),
                     range(in, Point::threads), range(in, Point::openFds)));
         }
         for (final Row r : rows) {

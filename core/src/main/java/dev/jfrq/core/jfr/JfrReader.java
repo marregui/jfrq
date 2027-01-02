@@ -155,13 +155,13 @@ public final class JfrReader {
         final List<String> warnings = new ArrayList<>();
         if (chunks.isInProgress()) {
             final Chunks.Header last = chunks.headers().getLast();
-            final String dump = "Save the recording from the JVM (jcmd <pid> JFR.dump, or jfrq-live)";
+            final String advice = "Save the recording from the JVM (jcmd <pid> JFR.dump, or jfrq-live)";
             if (chunks.complete() == 0) {
-                throw new IOException("recording is still being written: its only chunk is not finished. " + dump
+                throw new IOException("recording is still being written: its only chunk is not finished. " + advice
                         + " and read the snapshot");
             }
             throw new IOException("recording is still being written: its last chunk (at byte " + last.offset()
-                    + ") is not finished. " + dump + " or, to read the " + chunks.complete()
+                    + ") is not finished. " + advice + " or, to read the " + chunks.complete()
                     + " complete chunk(s), truncate the file to " + last.offset() + " bytes");
         }
         final long length = Files.size(file);

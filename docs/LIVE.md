@@ -377,7 +377,7 @@ step grows in what is reachable.
 
 A snapshot reads the clone through the recorder MBean's stream API (`openStream`,
 `readStream`, `closeStream`), and `jfrq-live` closes every stream it opens, on success and
-on every failure (`LiveTest.everyStreamADumpOpensIsClosed`). Closing releases the chunks.
+on every failure (`LiveTest.everyStreamASnapshotOpensIsClosed`). Closing releases the chunks.
 The JDK keeps the closed stream object for a fixed time anyway; read in the JDK 25 source,
 `jdk.jfr.internal.management.StreamManager`:
 

@@ -101,15 +101,15 @@ final class LiveOptions {
             use(RECORDING)), Map.of(STATE, NO_CURSOR), "This command keeps no cursor and refuses --state.\n");
 
     static final Command FULL = new Command("full", "<pid> full [options] [-- <jfrq command> [jfrq options]]",
-            "save everything the recording holds; the cursor moves to the snapshot's end", dumpOptions(MOVES), Map.of(),
+            "save everything the recording holds; the cursor moves to the snapshot's end", saveOptions(MOVES), Map.of(),
             QUESTION_AFTER);
 
     static final Command DELTA = new Command("delta", "<pid> delta [options] [-- <jfrq command> [jfrq options]]",
-            "save what happened since the cursor; the cursor moves to the snapshot's end", dumpOptions(MOVES), Map.of(),
+            "save what happened since the cursor; the cursor moves to the snapshot's end", saveOptions(MOVES), Map.of(),
             QUESTION_AFTER);
 
     static final Command AGAIN = new Command("again", "<pid> again [options] [-- <jfrq command> [jfrq options]]",
-            "save the previous window once more; the cursor stays", dumpOptions(STAYS), Map.of(), QUESTION_AFTER);
+            "save the previous window once more; the cursor stays", saveOptions(STAYS), Map.of(), QUESTION_AFTER);
 
     static final Command STOP = new Command("stop", "<pid> stop [options]", "stop and close the recording", List.of(
             use(RECORDING)), Map.of(STATE, NO_CURSOR), "This command keeps no cursor and refuses --state.\n");
@@ -244,7 +244,7 @@ final class LiveOptions {
     }
 
     /** The options {@code full}, {@code delta} and {@code again} take, with {@code --out} as the snapshot's file. */
-    private static List<Use> dumpOptions(final String cursor) {
+    private static List<Use> saveOptions(final String cursor) {
         return List.of(
                 use(OUT_FILE,
                         "the snapshot file, replacing it (default <pid>-<command>-<HHmmss.SSS>Z.jfr here, UTC, never "

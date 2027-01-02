@@ -124,7 +124,7 @@ class WatchTest {
     /// A window whose cursor cannot be saved, the state directory not writable, is reported with no snapshot, and no
     /// file is left under its name to be taken for its snapshot.
     @Test
-    void aWindowWhoseCursorCannotBeSavedLeavesNoDump() throws Exception {
+    void aWindowWhoseCursorCannotBeSavedLeavesNoSnapshot() throws Exception {
         final String name = "watch-cursor-" + System.nanoTime();
         final Path state = Files.createDirectory(dir.resolve("state"));
         assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
@@ -285,7 +285,7 @@ class WatchTest {
     /// A step after the snapshot that fails (here the answer's file cannot be created) keeps the window: the cursor is
     /// past its snapshot, so its row, its snapshot and the failure are in the summary, and the watch exits 1.
     @Test
-    void aFailureAfterTheDumpKeepsTheWindow() throws Exception {
+    void aFailureAfterTheSnapshotKeepsTheWindow() throws Exception {
         final String name = "watch-after-" + System.nanoTime();
         assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
         try {
@@ -323,7 +323,7 @@ class WatchTest {
     /// A window whose snapshot is refused (it holds no complete chunk) is a failed row with no snapshot, and the next
     /// window's delta asks for the same start, so it covers the refused window's time.
     @Test
-    void aRefusedDumpLeavesItsTimeToTheNextWindow() throws Exception {
+    void aRefusedSnapshotLeavesItsTimeToTheNextWindow() throws Exception {
         final String name = "watch-refused-" + System.nanoTime();
         assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
         try {
@@ -370,7 +370,7 @@ class WatchTest {
     /// A watch whose first window meets another process's first snapshot of the same JVM waits for it, and takes its
     /// window from the cursor that snapshot left: the two windows abut, and nothing the recording kept is saved twice.
     @Test
-    void aFirstWindowContinuesFromADumpThatWasAheadOfIt() throws Exception {
+    void aFirstWindowContinuesFromASnapshotThatWasAheadOfIt() throws Exception {
         final Path file = dir.resolve("theirs.jfr");
         final Contest contest = contest(file);
         assertTrue(contest.said().startsWith("stop "), contest.said());
@@ -392,7 +392,7 @@ class WatchTest {
     /// The same meeting where the other snapshot cannot be put at its name: it does not count and leaves no cursor, so
     /// the watch's first window is everything the recording holds.
     @Test
-    void aFirstWindowIsEverythingWhenTheDumpAheadOfItWasNotPublished() throws Exception {
+    void aFirstWindowIsEverythingWhenTheSnapshotAheadOfItWasNotPublished() throws Exception {
         // A directory at the snapshot's name: the stream is whole, and the move into place is refused.
         final Contest contest = contest(Files.createDirectory(dir.resolve("theirs.jfr")));
         assertEquals("failed", contest.said());
@@ -437,7 +437,7 @@ class WatchTest {
     /// A snapshot that got the lock late and then ran out of the watch's time is put down to the wait as well: this JVM
     /// is healthy, and nothing says it did not answer.
     @Test
-    void aDumpOutOfTimeAfterALockWaitDoesNotBlameTheJvm() throws Exception {
+    void aSnapshotOutOfTimeAfterALockWaitDoesNotBlameTheJvm() throws Exception {
         final Path out = dir.resolve("late");
         final CountDownLatch never = new CountDownLatch(1);
         // The snapshot holds the lock and is still reading when the time is up; its interrupt ends it.
