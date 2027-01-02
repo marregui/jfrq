@@ -5,19 +5,12 @@ package dev.jfrq.core.coll;
 
 import java.util.Arrays;
 
-/**
- * A growable list of {@code long}s over a flat array (G-1.3). {@link #clear()} only
- * resets the position; stale values past it are revealed by {@link #setPos}, so callers
- * that pre-size for index writes fill what they need. The no-entry value is what
- * {@link #getLast()} answers when empty (G-1.2); {@code -1} unless the constructor says
- * otherwise.
- */
+/// A primitive sequence whose old cells can be exposed by extending its length (R9, R12).
 public final class LongList implements Mutable {
 
     private static final int DEFAULT_CAPACITY = 16;
     private static final long DEFAULT_NO_ENTRY_VALUE = -1L;
 
-    // A field added below that holds contents must be reset in clear() too (G-3.2); the array is kept for reuse.
     private final long noEntryValue;
     private long[] data;
     private int pos;
@@ -31,7 +24,7 @@ public final class LongList implements Mutable {
     }
 
     public LongList(final int capacity, final long noEntryValue) {
-        this.data = new long[Math.max(capacity, 1)];
+        this.data = new long[ListCapacity.initial(capacity)];
         this.noEntryValue = noEntryValue;
     }
 
@@ -40,12 +33,10 @@ public final class LongList implements Mutable {
         data[pos++] = value;
     }
 
-    /** Grows the backing array to hold at least {@code capacity} elements, doubling (G-1.7). */
+    /// Reserves storage without changing the visible sequence (R11).
     public void checkCapacity(final int capacity) {
-        final int len = data.length;
-        if (capacity > len) {
-            final long doubled = Math.max((long) len << 1, capacity);
-            data = Arrays.copyOf(data, (int) Math.min(doubled, Integer.MAX_VALUE - 8));
+        if (capacity < 0 || capacity > data.length) {
+            data = Arrays.copyOf(data, ListCapacity.grown(data.length, capacity));
         }
     }
 
@@ -54,29 +45,32 @@ public final class LongList implements Mutable {
         pos = 0;
     }
 
-    /** Sparse write: grows the list to {@code index + 1} when needed; slots skipped over are stale. */
+    /// Skipped slots expose retained or zero values (R12).
     public void extendAndSet(final int index, final long value) {
-        checkCapacity(index + 1);
-        if (index >= pos) {
-            pos = index + 1;
+        if (index < 0) {
+            throw new IndexOutOfBoundsException("index out of range [index=" + index + ", size=" + pos + ']');
+        }
+        final long required = (long) index + 1;
+        if (required > data.length) {
+            data = Arrays.copyOf(data, ListCapacity.grown(data.length, required));
         }
         data[index] = value;
+        pos = Math.max(pos, index + 1);
     }
 
-    /** Bounds-checked read: throws on a bad index. */
     public long get(final int index) {
         if (index < 0 || index >= pos) {
-            throw new IndexOutOfBoundsException("index " + index + " of " + pos);
+            throw new IndexOutOfBoundsException("index out of range [index=" + index + ", size=" + pos + ']');
         }
         return data[index];
     }
 
-    /** The last element, or the no-entry value when empty. */
+    /// The configured no-entry value stands for an empty list (R10).
     public long getLast() {
         return pos > 0 ? data[pos - 1] : noEntryValue;
     }
 
-    /** Unchecked read: the caller has proven {@code index < size()} (G-1.6). */
+    /// The caller proves the index is live (R10).
     public long getQuick(final int index) {
         assert index >= 0 && index < pos;
         return data[index];
@@ -86,10 +80,7 @@ public final class LongList implements Mutable {
         return pos == 0;
     }
 
-    /**
-     * On a sorted list, the index of the first element at or above {@code value};
-     * {@link #size()} when there is none.
-     */
+    /// On a sorted list, starts at the first qualifying index, including a tie (R13).
     public int lowerBound(final long value) {
         int lo = 0;
         int hi = pos;
@@ -108,13 +99,13 @@ public final class LongList implements Mutable {
         return pos > 0;
     }
 
-    /** Pre-sizes for index writes; slots between the old and new size hold stale values. */
+    /// Growing the logical prefix can reveal values written before a clear or shrink (R12).
     public void setPos(final int size) {
         checkCapacity(size);
         pos = size;
     }
 
-    /** Unchecked write to an existing slot. */
+    /// The caller proves the index is live (R10).
     public void setQuick(final int index, final long value) {
         assert index >= 0 && index < pos;
         data[index] = value;

@@ -3,12 +3,9 @@
 
 package dev.jfrq.core.coll;
 
-/**
- * Something whose logical state can be reset for reuse without releasing it. Scratch
- * collections are cleared between uses, never re-created (G-3.2, G-3.3).
- */
+/// A collection whose logical contents can be reset and storage reused (R9).
 public interface Mutable {
 
-    /** Resets every field to its initial state. */
+    /// Releases references and keeps reusable storage (R9).
     void clear();
 }

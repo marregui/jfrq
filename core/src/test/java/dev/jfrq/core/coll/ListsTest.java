@@ -13,8 +13,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/// Ordered access, sorting and absence in primitive and reference lists.
 class ListsTest {
 
+    /// The reference list keeps order, checks bounds and gives an unmodifiable snapshot (R9, R10, R13, R14).
     @Test
     void objListGrowsSortsAndClears() {
         final ObjList<String> list = new ObjList<>(1);
@@ -50,6 +52,7 @@ class ListsTest {
         assertEquals(List.of(), list.toList());
     }
 
+    /// The primitive list grows, checks bounds, sorts and searches its logical prefix (R9–R13).
     @Test
     void longListGrowsSortsAndSearches() {
         final LongList list = new LongList(1);
@@ -86,6 +89,7 @@ class ListsTest {
         assertEquals(0, new LongList().lowerBound(0));
     }
 
+    /// Widening the domain's null sentinel preserves its meaning (R15).
     @Test
     void nulls() {
         assertEquals(Nulls.LONG_NULL, Nulls.intToLong(Nulls.INT_NULL));

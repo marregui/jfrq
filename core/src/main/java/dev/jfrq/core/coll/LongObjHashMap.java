@@ -5,25 +5,12 @@ package dev.jfrq.core.coll;
 
 import java.util.Arrays;
 
-/**
- * {@code long}-keyed map of references (G-1.3): safepoint ids, event-type ids, lock
- * addresses. Open addressing over a power-of-two {@code long[]} with the
- * {@link #keyIndex} sign convention (G-1.5). The no-entry key marks a free slot; it is
- * {@code -1} unless the constructor says otherwise. Keys come from the recording, so any
- * {@code long} must be storable (G-5.5): an entry whose key equals the no-entry key lives
- * in one extra slot past the probed range, at index {@link #slots()}{@code - 1}, and is
- * found, iterated and rehashed like any other. Choosing a no-entry key the data rarely
- * holds keeps that slot empty; correctness does not depend on the choice.
- *
- * @param <V> the value type
- */
+/// A primitive-keyed map whose no-entry key is also a valid key (R2).
 public final class LongObjHashMap<V> implements Mutable {
 
     private static final long DEFAULT_NO_ENTRY_KEY = -1L;
 
-    // A field added below that holds contents must be reset in clear() too (G-3.2).
     private final long noEntryKey;
-    /** {@code capacity + 1} slots: the probed range, then the no-entry key's own slot. */
     private long[] keys;
     private Object[] values;
     private int mask;
@@ -39,7 +26,6 @@ public final class LongObjHashMap<V> implements Mutable {
         this(initialCapacity, DEFAULT_NO_ENTRY_KEY);
     }
 
-    /** @param noEntryKey the key value that marks a free slot; a key equal to it is stored in a slot of its own */
     public LongObjHashMap(final int initialCapacity, final long noEntryKey) {
         this.noEntryKey = noEntryKey;
         final int capacity = Hashes.capacityFor(initialCapacity);
@@ -67,13 +53,11 @@ public final class LongObjHashMap<V> implements Mutable {
         return keyIndex(key) > -1;
     }
 
-    /** The value for {@code key}, or {@code null} when absent. */
     public V get(final long key) {
         final int index = keyIndex(key);
         return index < 0 ? valueAtQuick(index) : null;
     }
 
-    /** Whether {@code slot} (see {@link #slots()}) holds an entry. */
     public boolean hasKeyAtSlot(final int slot) {
         return slot > mask ? hasNoEntryKey : keys[slot] != noEntryKey;
     }
@@ -82,12 +66,12 @@ public final class LongObjHashMap<V> implements Mutable {
         return size == 0;
     }
 
-    /** The key at {@code slot}; the no-entry key for a free slot, so test {@link #hasKeyAtSlot} first. */
+    /// A scan checks occupancy first because the no-entry key is also a valid key (R2, R8).
     public long keyAtSlot(final int slot) {
         return keys[slot];
     }
 
-    /** See {@link ObjObjHashMap#keyIndex}: negative means present at {@code -index - 1}. */
+    /// The special key uses the last slot, outside the probing range (R2, R5).
     public int keyIndex(final long key) {
         if (key == noEntryKey) {
             return hasNoEntryKey ? -(mask + 1) - 1 : mask + 1;
@@ -107,7 +91,6 @@ public final class LongObjHashMap<V> implements Mutable {
         return size > 0;
     }
 
-    /** Inserts or replaces; returns the previous value or {@code null}. */
     public V put(final long key, final V value) {
         final int index = keyIndex(key);
         if (index < 0) {
@@ -119,24 +102,21 @@ public final class LongObjHashMap<V> implements Mutable {
         return null;
     }
 
-    /**
-     * Stores a new entry at the free slot a non-negative {@link #keyIndex} result named.
-     *
-     * @return {@code value}, so the get-or-insert idiom is one expression
-     */
+    /// Returns the supplied value even if the addition grows the map (R5).
     public V putAt(final int index, final long key, final V value) {
         assert index >= 0 && keys[index] == noEntryKey;
-        values[index] = value;
-        size++;
         if (index > mask) {
-            // The no-entry key's own slot: outside the probed range, so it uses no free slot.
-            assert key == noEntryKey;
+            assert key == noEntryKey && !hasNoEntryKey;
+            values[index] = value;
+            size++;
             hasNoEntryKey = true;
-            return value;
-        }
-        keys[index] = key;
-        if (--free == 0) {
-            rehash();
+        } else if (free == 1) {
+            rehash(index, key, value);
+        } else {
+            keys[index] = key;
+            values[index] = value;
+            size++;
+            free--;
         }
         return value;
     }
@@ -145,27 +125,26 @@ public final class LongObjHashMap<V> implements Mutable {
         return size;
     }
 
-    /** The number of slots to scan when iterating, the no-entry key's own slot included. */
+    /// The count includes the special key's slot even when empty (R2, R8).
     public int slots() {
         return keys.length;
     }
 
-    /** The value a negative {@link #keyIndex} result denotes; throws on a non-negative one. */
+    /// A free index is an error (R5).
     public V valueAt(final int index) {
         if (index >= 0) {
-            throw new IllegalArgumentException("key is absent: keyIndex " + index);
+            throw new IllegalArgumentException("key is absent [keyIndex=" + index + ']');
         }
         return valueAtQuick(index);
     }
 
-    /** {@link #valueAt} without the sign check (G-1.6). */
+    /// The caller proves the index came from a live key (R5).
     @SuppressWarnings("unchecked")
     public V valueAtQuick(final int index) {
         assert index < 0;
         return (V) values[-index - 1];
     }
 
-    /** The value at {@code slot} (see {@link #slots()}); {@code null} for a free slot. */
     @SuppressWarnings("unchecked")
     public V valueAtSlot(final int slot) {
         return (V) values[slot];
@@ -184,25 +163,30 @@ public final class LongObjHashMap<V> implements Mutable {
         } while (true);
     }
 
-    private void rehash() {
-        final long[] oldKeys = keys;
-        final Object[] oldValues = values;
+    /// Places the pending entry in old slot order before publishing the expanded table (R7, R17).
+    private void rehash(final int addedAt, final long addedKey, final V addedValue) {
         final int oldCapacity = mask + 1;
         final int capacity = Hashes.grow(oldCapacity);
-        keys = new long[capacity + 1];
-        values = new Object[capacity + 1];
-        Arrays.fill(keys, noEntryKey);
-        values[capacity] = oldValues[oldCapacity];
-        mask = capacity - 1;
-        free = Hashes.freeFor(capacity) - (size - (hasNoEntryKey ? 1 : 0));
+        final int grownMask = capacity - 1;
+        final long[] grownKeys = new long[capacity + 1];
+        final Object[] grownValues = new Object[capacity + 1];
+        Arrays.fill(grownKeys, noEntryKey);
+        grownValues[capacity] = values[oldCapacity];
         for (int i = 0; i < oldCapacity; i++) {
-            final long k = oldKeys[i];
+            final long k = i == addedAt ? addedKey : keys[i];
             if (k != noEntryKey) {
-                final int index = keyIndex(k);
-                assert index >= 0;
-                keys[index] = k;
-                values[index] = oldValues[i];
+                int index = Hashes.spread(k) & grownMask;
+                while (grownKeys[index] != noEntryKey) {
+                    index = (index + 1) & grownMask;
+                }
+                grownKeys[index] = k;
+                grownValues[index] = i == addedAt ? addedValue : values[i];
             }
         }
+        keys = grownKeys;
+        values = grownValues;
+        mask = grownMask;
+        size++;
+        free = Hashes.freeFor(capacity) - (size - (hasNoEntryKey ? 1 : 0));
     }
 }

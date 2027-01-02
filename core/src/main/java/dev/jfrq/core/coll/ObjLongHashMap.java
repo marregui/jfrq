@@ -4,19 +4,13 @@
 package dev.jfrq.core.coll;
 
 import java.util.Arrays;
+import java.util.Objects;
 
-/**
- * Reference-keyed map of {@code long} values (G-1.3): the shape of every "bytes per
- * key" aggregation on the per-event path. Same layout and conventions as
- * {@link ObjObjHashMap}; {@link #increment} is one probe.
- *
- * @param <K> the key type
- */
+/// An equality-keyed table for primitive totals, including values equal to the absence answer (R3, R4).
 public final class ObjLongHashMap<K> implements Mutable {
 
     private static final long DEFAULT_NO_ENTRY_VALUE = -1L;
 
-    // A field added below that holds contents must be reset in clear() too (G-3.2).
     private final long noEntryValue;
     private Object[] keys;
     private long[] values;
@@ -32,7 +26,6 @@ public final class ObjLongHashMap<K> implements Mutable {
         this(initialCapacity, DEFAULT_NO_ENTRY_VALUE);
     }
 
-    /** @param noEntryValue what {@link #get} answers for an absent key (G-1.2) */
     public ObjLongHashMap(final int initialCapacity, final long noEntryValue) {
         this.noEntryValue = noEntryValue;
         final int capacity = Hashes.capacityFor(initialCapacity);
@@ -44,7 +37,6 @@ public final class ObjLongHashMap<K> implements Mutable {
 
     @Override
     public void clear() {
-        // Free slots' values are never read; the keys array is the source of truth.
         Arrays.fill(keys, null);
         free = Hashes.freeFor(keys.length);
         size = 0;
@@ -58,18 +50,17 @@ public final class ObjLongHashMap<K> implements Mutable {
         return keyIndex(key) > -1;
     }
 
-    /** The value for {@code key}, or the no-entry value. */
+    /// An absence answer can also be stored, so tests of membership use the key (R3).
     public long get(final K key) {
         final int index = keyIndex(key);
         return index < 0 ? valueAtQuick(index) : noEntryValue;
     }
 
-    /** Whether {@code slot} (see {@link #slots()}) holds an entry. */
     public boolean hasKeyAtSlot(final int slot) {
         return keys[slot] != null;
     }
 
-    /** Adds {@code delta} to the key's value, inserting {@code delta} for a new key; returns the new value. */
+    /// A fresh total starts at the delta, independent of the absence answer (R4).
     public long increment(final K key, final long delta) {
         final int index = keyIndex(key);
         if (index < 0) {
@@ -83,13 +74,12 @@ public final class ObjLongHashMap<K> implements Mutable {
         return size == 0;
     }
 
-    /** The key at {@code slot}, or {@code null} for a free slot. */
     @SuppressWarnings("unchecked")
     public K keyAtSlot(final int slot) {
         return (K) keys[slot];
     }
 
-    /** See {@link ObjObjHashMap#keyIndex}: negative means present at {@code -index - 1}. */
+    /// A negative result encodes a present slot and expires on mutation (R5).
     public int keyIndex(final K key) {
         final int index = Hashes.spread(key.hashCode()) & mask;
         final Object k = keys[index];
@@ -110,7 +100,6 @@ public final class ObjLongHashMap<K> implements Mutable {
         return size > 0;
     }
 
-    /** Inserts or replaces. */
     public void put(final K key, final long value) {
         final int index = keyIndex(key);
         if (index < 0) {
@@ -120,18 +109,19 @@ public final class ObjLongHashMap<K> implements Mutable {
         }
     }
 
-    /** Stores a new entry at the free slot a non-negative {@link #keyIndex} result named. */
     public void putAt(final int index, final K key, final long value) {
+        Objects.requireNonNull(key);
         assert index >= 0 && keys[index] == null;
-        keys[index] = key;
-        values[index] = value;
-        size++;
-        if (--free == 0) {
-            rehash();
+        if (free == 1) {
+            rehash(index, key, value);
+        } else {
+            keys[index] = key;
+            values[index] = value;
+            size++;
+            free--;
         }
     }
 
-    /** Removes {@code key} if present; re-homes the keys probed past it instead of leaving a tombstone. */
     public boolean remove(final K key) {
         final int index = keyIndex(key);
         if (index < 0) {
@@ -141,7 +131,7 @@ public final class ObjLongHashMap<K> implements Mutable {
         return false;
     }
 
-    /** Removes the entry a negative {@link #keyIndex} result denotes. */
+    /// Shifts displaced keys so lookups still reach them through the former hole (R6).
     public void removeAt(final int index) {
         assert index < 0;
         int slot = -index - 1;
@@ -165,26 +155,24 @@ public final class ObjLongHashMap<K> implements Mutable {
         return size;
     }
 
-    /** The number of slots to scan when iterating. */
     public int slots() {
         return keys.length;
     }
 
-    /** The value a negative {@link #keyIndex} result denotes; throws on a non-negative one. */
+    /// A free index is an error (R5).
     public long valueAt(final int index) {
         if (index >= 0) {
-            throw new IllegalArgumentException("key is absent: keyIndex " + index);
+            throw new IllegalArgumentException("key is absent [keyIndex=" + index + ']');
         }
         return valueAtQuick(index);
     }
 
-    /** {@link #valueAt} without the sign check (G-1.6). */
+    /// The caller proves the index came from a live key (R5).
     public long valueAtQuick(final int index) {
         assert index < 0;
         return values[-index - 1];
     }
 
-    /** The value at {@code slot} (see {@link #slots()}); meaningless for a free slot. */
     public long valueAtSlot(final int slot) {
         return values[slot];
     }
@@ -202,24 +190,27 @@ public final class ObjLongHashMap<K> implements Mutable {
         } while (true);
     }
 
-    private void rehash() {
-        final Object[] oldKeys = keys;
-        final long[] oldValues = values;
-        final int capacity = Hashes.grow(oldKeys.length);
-        keys = new Object[capacity];
-        values = new long[capacity];
-        mask = capacity - 1;
-        free = Hashes.freeFor(capacity) - size;
-        for (int i = 0; i < oldKeys.length; i++) {
-            final Object k = oldKeys[i];
+    /// Places the pending entry in old slot order before publishing the expanded table (R7, R17).
+    private void rehash(final int addedAt, final K addedKey, final long addedValue) {
+        final int capacity = Hashes.grow(keys.length);
+        final int grownMask = capacity - 1;
+        final Object[] grownKeys = new Object[capacity];
+        final long[] grownValues = new long[capacity];
+        for (int i = 0; i < keys.length; i++) {
+            final Object k = i == addedAt ? addedKey : keys[i];
             if (k != null) {
-                int index = Hashes.spread(k.hashCode()) & mask;
-                while (keys[index] != null) {
-                    index = (index + 1) & mask;
+                int index = Hashes.spread(k.hashCode()) & grownMask;
+                while (grownKeys[index] != null) {
+                    index = (index + 1) & grownMask;
                 }
-                keys[index] = k;
-                values[index] = oldValues[i];
+                grownKeys[index] = k;
+                grownValues[index] = i == addedAt ? addedValue : values[i];
             }
         }
+        keys = grownKeys;
+        values = grownValues;
+        mask = grownMask;
+        size++;
+        free = Hashes.freeFor(capacity) - size;
     }
 }

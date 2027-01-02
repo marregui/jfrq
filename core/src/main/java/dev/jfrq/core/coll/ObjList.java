@@ -7,18 +7,11 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 
-/**
- * A growable list of references over a flat array (G-1.4). {@link #getQuick} is
- * unchecked; {@link #clear()} nulls every slot so the references are released.
- * Iteration is an indexed loop over {@link #size()}.
- *
- * @param <T> the element type
- */
+/// A reusable reference sequence with detached snapshots (R9, R14).
 public final class ObjList<T> implements Mutable {
 
     private static final int DEFAULT_CAPACITY = 16;
 
-    // A field added below that holds contents must be reset in clear() too (G-3.2); the array is kept for reuse.
     private Object[] buffer;
     private int pos;
 
@@ -27,7 +20,7 @@ public final class ObjList<T> implements Mutable {
     }
 
     public ObjList(final int capacity) {
-        buffer = new Object[Math.max(capacity, 1)];
+        buffer = new Object[ListCapacity.initial(capacity)];
     }
 
     public void add(final T value) {
@@ -37,17 +30,18 @@ public final class ObjList<T> implements Mutable {
 
     public void addAll(final ObjList<? extends T> other) {
         final int n = other.pos;
-        checkCapacity(pos + n);
+        final long required = (long) pos + n;
+        if (required > buffer.length) {
+            buffer = Arrays.copyOf(buffer, ListCapacity.grown(buffer.length, required));
+        }
         System.arraycopy(other.buffer, 0, buffer, pos, n);
         pos += n;
     }
 
-    /** Grows the backing array to hold at least {@code capacity} elements, doubling (G-1.7). */
+    /// Reserves storage without changing the visible sequence (R11).
     public void checkCapacity(final int capacity) {
-        final int len = buffer.length;
-        if (capacity > len) {
-            final long doubled = Math.max((long) len << 1, capacity);
-            buffer = Arrays.copyOf(buffer, (int) Math.min(doubled, Integer.MAX_VALUE - 8));
+        if (capacity < 0 || capacity > buffer.length) {
+            buffer = Arrays.copyOf(buffer, ListCapacity.grown(buffer.length, capacity));
         }
     }
 
@@ -57,20 +51,19 @@ public final class ObjList<T> implements Mutable {
         pos = 0;
     }
 
-    /** Bounds-checked read: throws on a bad index. */
     public T get(final int index) {
         if (index < 0 || index >= pos) {
-            throw new IndexOutOfBoundsException("index " + index + " of " + pos);
+            throw new IndexOutOfBoundsException("index out of range [index=" + index + ", size=" + pos + ']');
         }
         return getQuick(index);
     }
 
-    /** The last element; throws when empty. */
+    /// An empty list follows the same bounds rule as indexed access (R10).
     public T getLast() {
         return get(pos - 1);
     }
 
-    /** Unchecked read: the caller has proven {@code index < size()} (G-1.6). */
+    /// The caller proves the index is live (R10).
     @SuppressWarnings("unchecked")
     public T getQuick(final int index) {
         assert index >= 0 && index < pos;
@@ -85,7 +78,7 @@ public final class ObjList<T> implements Mutable {
         return pos > 0;
     }
 
-    /** Unchecked write to an existing slot. */
+    /// The caller proves the index is live (R10).
     public void setQuick(final int index, final T value) {
         assert index >= 0 && index < pos;
         buffer[index] = value;
@@ -100,7 +93,7 @@ public final class ObjList<T> implements Mutable {
         Arrays.sort((T[]) buffer, 0, pos, comparator);
     }
 
-    /** An immutable snapshot for report objects; the list itself stays reusable. */
+    /// Detaches the logical prefix for reports and rejects null elements (R14).
     @SuppressWarnings("unchecked")
     public List<T> toList() {
         return List.of((T[]) Arrays.copyOf(buffer, pos));

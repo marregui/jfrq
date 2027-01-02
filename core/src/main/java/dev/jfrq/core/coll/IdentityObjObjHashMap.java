@@ -4,19 +4,11 @@
 package dev.jfrq.core.coll;
 
 import java.util.Arrays;
+import java.util.Objects;
 
-/**
- * {@link ObjObjHashMap} with keys compared by reference and hashed by identity, for the
- * pool objects the JFR parser shares between events, where identity is both the cheapest
- * and the right notion of equality. A separate class rather than a subclass, so the probe
- * loop stays monomorphic (G-1.3). No delete: these are caches that are cleared whole.
- *
- * @param <K> the key type
- * @param <V> the value type
- */
+/// A cache for objects whose reference identity carries meaning (R1).
 public final class IdentityObjObjHashMap<K, V> implements Mutable {
 
-    // A field added below that holds contents must be reset in clear() too (G-3.2).
     private Object[] keys;
     private Object[] values;
     private int mask;
@@ -39,7 +31,6 @@ public final class IdentityObjObjHashMap<K, V> implements Mutable {
         size = 0;
     }
 
-    /** The value for {@code key}, or {@code null} when absent. */
     public V get(final K key) {
         final int index = keyIndex(key);
         return index < 0 ? valueAtQuick(index) : null;
@@ -49,9 +40,9 @@ public final class IdentityObjObjHashMap<K, V> implements Mutable {
         return size == 0;
     }
 
-    /** See {@link ObjObjHashMap#keyIndex}: negative means present at {@code -index - 1}. */
+    /// A negative result encodes a present slot and expires on mutation (R5).
     public int keyIndex(final K key) {
-        final int index = Hashes.spread(System.identityHashCode(key)) & mask;
+        final int index = Hashes.spread(System.identityHashCode(Objects.requireNonNull(key))) & mask;
         final Object k = keys[index];
         if (k == null) {
             return index;
@@ -62,7 +53,6 @@ public final class IdentityObjObjHashMap<K, V> implements Mutable {
         return probe(key, index);
     }
 
-    /** Inserts or replaces; returns the previous value or {@code null}. */
     public V put(final K key, final V value) {
         final int index = keyIndex(key);
         if (index < 0) {
@@ -74,18 +64,17 @@ public final class IdentityObjObjHashMap<K, V> implements Mutable {
         return null;
     }
 
-    /**
-     * Stores a new entry at the free slot a non-negative {@link #keyIndex} result named.
-     *
-     * @return {@code value}, so the get-or-insert idiom is one expression
-     */
+    /// Returns the supplied value even if the addition grows the map (R5).
     public V putAt(final int index, final K key, final V value) {
+        Objects.requireNonNull(key);
         assert index >= 0 && keys[index] == null;
-        keys[index] = key;
-        values[index] = value;
-        size++;
-        if (--free == 0) {
-            rehash();
+        if (free == 1) {
+            rehash(index, key, value);
+        } else {
+            keys[index] = key;
+            values[index] = value;
+            size++;
+            free--;
         }
         return value;
     }
@@ -94,7 +83,6 @@ public final class IdentityObjObjHashMap<K, V> implements Mutable {
         return size;
     }
 
-    /** {@link ObjObjHashMap#valueAt} without the sign check (G-1.6). */
     @SuppressWarnings("unchecked")
     public V valueAtQuick(final int index) {
         assert index < 0;
@@ -114,24 +102,27 @@ public final class IdentityObjObjHashMap<K, V> implements Mutable {
         } while (true);
     }
 
-    private void rehash() {
-        final Object[] oldKeys = keys;
-        final Object[] oldValues = values;
-        final int capacity = Hashes.grow(oldKeys.length);
-        keys = new Object[capacity];
-        values = new Object[capacity];
-        mask = capacity - 1;
-        free = Hashes.freeFor(capacity) - size;
-        for (int i = 0; i < oldKeys.length; i++) {
-            final Object k = oldKeys[i];
+    /// Places the pending entry in old slot order before publishing the expanded table (R7, R17).
+    private void rehash(final int addedAt, final K addedKey, final V addedValue) {
+        final int capacity = Hashes.grow(keys.length);
+        final int grownMask = capacity - 1;
+        final Object[] grownKeys = new Object[capacity];
+        final Object[] grownValues = new Object[capacity];
+        for (int i = 0; i < keys.length; i++) {
+            final Object k = i == addedAt ? addedKey : keys[i];
             if (k != null) {
-                int index = Hashes.spread(System.identityHashCode(k)) & mask;
-                while (keys[index] != null) {
-                    index = (index + 1) & mask;
+                int index = Hashes.spread(System.identityHashCode(k)) & grownMask;
+                while (grownKeys[index] != null) {
+                    index = (index + 1) & grownMask;
                 }
-                keys[index] = k;
-                values[index] = oldValues[i];
+                grownKeys[index] = k;
+                grownValues[index] = i == addedAt ? addedValue : values[i];
             }
         }
+        keys = grownKeys;
+        values = grownValues;
+        mask = grownMask;
+        size++;
+        free = Hashes.freeFor(capacity) - size;
     }
 }

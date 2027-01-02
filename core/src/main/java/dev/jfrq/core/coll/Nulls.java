@@ -3,11 +3,7 @@
 
 package dev.jfrq.core.coll;
 
-/**
- * The domain's "no value" sentinels for primitives (G-1.1). They are distinct from the
- * collections' no-entry values (G-1.2): a {@code LongList} answers {@code -1} for a
- * missing element by default, a nanosecond timestamp that is absent is {@link #LONG_NULL}.
- */
+/// Domain absence sentinels, independent of collection lookup answers (R15).
 public final class Nulls {
 
     public static final int INT_NULL = Integer.MIN_VALUE;
@@ -17,7 +13,7 @@ public final class Nulls {
     private Nulls() {
     }
 
-    /** Widening that preserves nullness. */
+    /// Preserves domain absence across the change in width (R15).
     public static long intToLong(final int v) {
         return v == INT_NULL ? LONG_NULL : v;
     }

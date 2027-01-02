@@ -19,18 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * The open-addressing tables against {@code java.util}: the same random sequence of
- * inserts, overwrites, deletes and lookups must leave both in the same state, through
- * several rehashes. The seed is printed, named in every failure, and taken back through
- * {@code -Djfrq.test.seed} ({@code ./gradlew :core:test -Djfrq.test.seed=<seed>} forwards
- * it) so a failing run can be replayed (G-11.4).
- */
+/// Seeded JDK reference models and slot boundary cases.
 class HashTablesTest {
 
     static final long SEED = Long.getLong("jfrq.test.seed", System.nanoTime());
     static final int OPERATIONS = 200_000;
-    /** Few distinct keys, so deletes and re-inserts hit occupied neighbourhoods. */
     static final int KEY_SPACE = 4_000;
 
     static final String REPLAY = "seed " + SEED + ", replay with -Djfrq.test.seed=" + SEED;
@@ -39,13 +32,11 @@ class HashTablesTest {
         System.out.println("HashTablesTest " + REPLAY);
     }
 
-    /** Gradle shows a failure's message but not the test's output, so the seed goes into the message. */
     @RegisterExtension
-    static final TestExecutionExceptionHandler SEED_ON_FAILURE = (context, failure) -> {
+    static final TestExecutionExceptionHandler SEED_ON_FAILURE = (_, failure) -> {
         throw new AssertionError(failure.getMessage() + " [" + REPLAY + "]", failure);
     };
 
-    /** A key whose hash collides in bands, so linear probing runs long and deletes have to shift. */
     record Key(int id) {
         @Override
         public int hashCode() {
@@ -53,6 +44,7 @@ class HashTablesTest {
         }
     }
 
+    /// Replays equality-keyed reference-map operations against a JDK map (R1, R3, R4, R6, R8, R9).
     @Test
     void objObjHashMapMatchesHashMap() {
         final SplittableRandom rnd = new SplittableRandom(SEED);
@@ -83,6 +75,7 @@ class HashTablesTest {
         assertNull(map.get(new Key(1)));
     }
 
+    /// The signed lookup supports one-probe insertion and the returned value survives growth (R5).
     @Test
     void objObjHashMapGetOrInsertIdiom() {
         final ObjObjHashMap<String, int[]> map = new ObjObjHashMap<>();
@@ -109,6 +102,7 @@ class HashTablesTest {
         assertEquals(100, small.size());
     }
 
+    /// Equal but distinct references have separate entries through growth and clear (R1, R5, R9).
     @Test
     void identityMapUsesReferencesNotEquals() {
         final IdentityObjObjHashMap<String, Integer> map = new IdentityObjObjHashMap<>(2);
@@ -144,6 +138,7 @@ class HashTablesTest {
         assertNull(grown.get(many[0]));
     }
 
+    /// Replays primitive totals, replacing and deleting them against a JDK map (R1, R3–R6, R8).
     @Test
     void objLongHashMapMatchesHashMap() {
         final SplittableRandom rnd = new SplittableRandom(SEED);
@@ -190,6 +185,7 @@ class HashTablesTest {
         assertEquals(-1, new ObjLongHashMap<String>().get("nothing"));
     }
 
+    /// Replays set membership through growth, removal and clear against a JDK set (R1, R4, R6, R8, R9).
     @Test
     void objHashSetMatchesHashSet() {
         final SplittableRandom rnd = new SplittableRandom(SEED);
@@ -224,6 +220,7 @@ class HashTablesTest {
         assertTrue(new ObjHashSet<String>().isEmpty());
     }
 
+    /// Replays primitive-key lookups and replacements, then checks the slot scan (R2–R5, R8).
     @Test
     void longObjHashMapMatchesHashMap() {
         final SplittableRandom rnd = new SplittableRandom(SEED);
@@ -265,6 +262,7 @@ class HashTablesTest {
         assertEquals("nil", defaults.get(0));
     }
 
+    /// The configured no-entry key remains an entry through growth and is released on clear (R2, R9).
     @Test
     void longObjHashMapStoresItsNoEntryKey() {
         // The default no-entry key is -1, a value a recording can hold (an id, an address).
@@ -298,10 +296,7 @@ class HashTablesTest {
         assertNull(map.get(-1));
     }
 
-    /**
-     * {@code capacityFor(n)} is the promise that n inserts into a new table never rehash.
-     * The identity map shares the arithmetic ({@link Hashes}) but exposes no slot count.
-     */
+    /// The starting table holds its promised entries and grows past half occupancy (R7).
     @Test
     void aTableSizedForNEntriesHoldsThemWithoutARehash() {
         for (final int n : new int[]{0, 1, 7, 8, 9, 16, 100, 1000}) {
@@ -330,6 +325,7 @@ class HashTablesTest {
         }
     }
 
+    /// Capacity limits and wrapping probe intervals are checked without allocating the maximum table (R7, R16).
     @Test
     void capacityArithmetic() {
         assertEquals(1, Hashes.ceilPow2(0));
@@ -345,10 +341,12 @@ class HashTablesTest {
         assertEquals(9, Hashes.freeFor(16));
         // The array limit is 2^30 slots: past it the answer is an explanation, not a negative size.
         assertEquals(1 << 30, Hashes.capacityFor(1 << 29));
-        assertTrue(assertThrows(IllegalArgumentException.class, () -> Hashes.capacityFor((1 << 29) + 1))
-                .getMessage().contains("cannot hold"));
+        final IllegalArgumentException oversized = assertThrows(IllegalArgumentException.class,
+                () -> Hashes.capacityFor((1 << 29) + 1));
+        assertEquals("table cannot hold entries [entries=536870913, limit=536870912]", oversized.getMessage());
         assertEquals(1 << 30, Hashes.grow(1 << 29));
-        assertTrue(assertThrows(IllegalStateException.class, () -> Hashes.grow(1 << 30)).getMessage().contains("full"));
+        final IllegalStateException full = assertThrows(IllegalStateException.class, () -> Hashes.grow(1 << 30));
+        assertEquals("table is full [limit=536870912]", full.getMessage());
         // A key at its home slot never moves; one probed past the hole does.
         assertTrue(Hashes.mayMove(3, 5, 2));
         assertFalse(Hashes.mayMove(3, 5, 4));
