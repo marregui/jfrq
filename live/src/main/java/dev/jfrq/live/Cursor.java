@@ -24,19 +24,19 @@ import dev.jfrq.core.util.Durations;
 
 /**
  * What {@code jfrq-live} remembers about a JVM between runs: where the next delta starts
- * and what the previous window was, so {@code delta} continues where the last dump
+ * and what the previous window was, so {@code delta} continues where the last snapshot
  * stopped and {@code again} repeats it. One properties file per pid under the state
  * directory, keyed by the JVM's start time as well, so a pid reused after a restart is
  * a new JVM with no cursor.
  *
- * <p>The cursor is the stop time of the last dump plus one millisecond. A dump stops its
+ * <p>The cursor is the stop time of the last snapshot plus one millisecond. A snapshot stops its
  * clone, which seals the chunk being written at instant {@code T} and starts the next
  * chunk at the same {@code T}; the JVM hands over every chunk whose range touches the
  * window, so a delta beginning at {@code T} would include the sealed chunk again. The
  * JVM reports {@code T} in milliseconds, hence one millisecond past it is strictly after
  * the sealed chunk and inside the new one: no event is counted twice and none is lost.
  *
- * <p>Two {@code jfrq-live} processes on the same JVM take turns: a dump holds
+ * <p>Two {@code jfrq-live} processes on the same JVM take turns: a snapshot holds
  * {@link #lock(Path, String, PrintStream) the lock} from loading the cursor to advancing it,
  * and a save replaces the file in one rename, so a reader sees the old cursor or the new one,
  * never half of either.
@@ -47,7 +47,7 @@ public final class Cursor {
     static final long NO_LIMIT_NANOS = Long.MAX_VALUE;
     /**
      * How often a wait for the lock looks again: it bounds how late a released lock is seen, and is short beside the
-     * 100 ms and more that the dump after it takes (docs/LIVE.md section 7).
+     * 100 ms and more that the snapshot after it takes (docs/LIVE.md section 7).
      */
     private static final long LOCK_POLL_MILLIS = 50;
     private static final String KEY_BEGIN = "begin";
@@ -70,7 +70,7 @@ public final class Cursor {
         return dir.resolve(pid + ".properties");
     }
 
-    /** The lock that serialises the dumps of JVM {@code pid} in {@code dir}. */
+    /** The lock that serialises the snapshots of JVM {@code pid} in {@code dir}. */
     static Path lockOf(final Path dir, final String pid) {
         return dir.resolve(pid + ".lock");
     }
@@ -166,17 +166,17 @@ public final class Cursor {
         return file;
     }
 
-    /** Where the next delta begins, or {@code null} before the first full or delta dump. */
+    /** Where the next delta begins, or {@code null} before the first full or delta snapshot. */
     public Instant next() {
         return next;
     }
 
-    /** The window of the last full or delta dump, or {@code null} before the first. */
+    /** The window of the last full or delta snapshot, or {@code null} before the first. */
     public Window lastWindow() {
         return lastWindow;
     }
 
-    /** Records a full or delta dump that stopped at {@code stop} over {@code window}, and saves. */
+    /** Records a full or delta snapshot that stopped at {@code stop} over {@code window}, and saves. */
     public void advance(final Window window, final Instant stop) throws IOException {
         next = stop.plusMillis(1);
         lastWindow = new Window(window.begin(), stop);

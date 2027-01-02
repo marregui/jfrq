@@ -130,13 +130,13 @@ class LiveTest {
         final Run unknown = run(PID, "frobnicate");
         assertEquals(2, unknown.status());
         assertTrue(unknown.err().contains("unknown command 'frobnicate'"));
-        // pgrep's two pids, and jcmd's word for a dump.
+        // pgrep's two pids, and jcmd's word for it.
         final Run twoPids = run(PID, "150", "status");
         assertEquals(2, twoPids.status());
         assertTrue(twoPids.err().contains("one pid only; got " + PID + " and 150"), twoPids.err());
         final Run dump = run(PID, "dump");
         assertEquals(2, dump.status());
-        assertTrue(dump.err().contains("'full' dumps everything recorded, 'delta' what came since"), dump.err());
+        assertTrue(dump.err().contains("'full' saves everything recorded, 'delta' what came since"), dump.err());
         assertEquals(2, run(PID, "status", "--out", "x.jfr").status());
         assertEquals(2, run(PID, "full", "--max-age", "1m").status());
         assertEquals(2, run(PID, "full", "extra").status());
@@ -162,9 +162,9 @@ class LiveTest {
     }
 
     /// An `--out` that is this JVM's cursor or its lock, by its own name, another spelling, a link or a linked
-    /// directory, is a usage error for every command that writes one, whether the cursor exists yet or not: a dump
+    /// directory, is a usage error for every command that writes one, whether the cursor exists yet or not: a snapshot
     /// there would be overwritten by the cursor it moves. The refusal leaves no cursor where there was none, the
-    /// cursor and the lock as they were, and no dump.
+    /// cursor and the lock as they were, and no snapshot.
     @Test
     void anOutThatNamesTheCursorIsRefused() throws IOException {
         try (final Recording recording = new Recording()) {
@@ -185,7 +185,7 @@ class LiveTest {
             assertEquals("cursor\n", Files.readString(cursor));
             assertEquals(0, Files.size(lock));
 
-            // A fresh state: the cursor the dump would write does not exist yet.
+            // A fresh state: the cursor the snapshot would write does not exist yet.
             final Path fresh = Files.createDirectory(dir.resolve("fresh"));
             final Path parent = Files.createSymbolicLink(dir.resolve("parent"), fresh);
             final List<Path> future = new ArrayList<>(List.of(fresh.resolve("../fresh/" + PID + ".properties"),
@@ -236,7 +236,7 @@ class LiveTest {
 
     /// A question that would write a file over the cursor or its lock (`-- info --html <cursor>`) is refused as
     /// `--out` is: before attaching when the cursor exists, for every command that runs a question; and, on a fresh
-    /// state, after the dump wrote the cursor and before the question runs, which leaves the cursor whole.
+    /// state, after the snapshot wrote the cursor and before the question runs, which leaves the cursor whole.
     @Test
     void aQuestionThatWritesOverTheCursorIsRefused() throws IOException {
         final Path state = Files.createDirectory(dir.resolve("q-state"));
@@ -344,15 +344,15 @@ class LiveTest {
                 "--baseline", dir.resolve("t0.jfr").toString());
         assertEquals(1, noBaseline.status());
         assertTrue(noBaseline.err().contains("no such file or directory: " + dir.resolve("t0.jfr")), noBaseline.err());
-        // A dump written over its own baseline would replace the file it is compared with.
+        // A snapshot written over its own baseline would replace the file it is compared with.
         final Path t1 = dir.resolve("t1.jfr");
-        Files.writeString(t1, "an earlier dump");
+        Files.writeString(t1, "an earlier snapshot");
         final Run overBaseline = run(PID, "delta", "--out", t1.toString(), "--state", state.toString(), "--", "alloc",
                 "--baseline", t1.toString());
         assertEquals(2, overBaseline.status());
         assertTrue(overBaseline.err().contains("This path is also an input to the question"), overBaseline.err());
-        assertEquals("an earlier dump", Files.readString(t1));
-        // Nothing was dumped and no cursor was written.
+        assertEquals("an earlier snapshot", Files.readString(t1));
+        // Nothing was saved and no cursor was written.
         assertFalse(Files.exists(file));
         assertFalse(Files.exists(state));
     }
@@ -373,7 +373,7 @@ class LiveTest {
         final Window window = new Window(begin, null);
         assertEquals(List.of(), Dumps.span(window, begin, end, begin.minusSeconds(600).toEpochMilli(),
                 "max-age 5m00s"));
-        // An 'again' of a full dump whose first chunks have aged out since.
+        // An 'again' of a full snapshot whose first chunks have aged out since.
         final List<String> aged = Dumps.span(window, begin.plusSeconds(20), end, begin.minusSeconds(600).toEpochMilli(),
                 "max-age 5m00s");
         assertEquals(1, aged.size());
@@ -432,7 +432,7 @@ class LiveTest {
                 assertEquals("", err.toString(StandardCharsets.UTF_8));
                 assertFalse(Files.exists(part));
                 assertTrue(fr.getRecordings().stream().noneMatch(i -> i.getId() == clone), "the clone is still in the JVM");
-                // A dump that reaches its file after the hook ran does not create one.
+                // A snapshot that reaches its file after the hook ran does not create one.
                 assertThrows(IOException.class, () -> cleanup.temporary(dir.resolve("d.jfr")));
                 try (final var files = Files.list(dir)) {
                     assertEquals(0, files.count());
@@ -445,7 +445,7 @@ class LiveTest {
             r.stop();
         }
         // A cleanup step that fails is suppressed into the failure that started the cleanup.
-        final IOException primary = new IOException("the dump failed");
+        final IOException primary = new IOException("the snapshot failed");
         final Snapshot.Cleanup unknown = new Snapshot.Cleanup(fr, PID, new Jvm.Gate());
         assertThrows(IOException.class, () -> {
             unknown.close(null);
@@ -481,7 +481,8 @@ class LiveTest {
             assertTrue(took < TimeUnit.SECONDS.toNanos(10), "the hook waited " + took + " ns");
             // The partial file goes whatever the JVM does; the clone it keeps is named.
             assertFalse(Files.exists(part));
-            assertEquals("jfrq-live: JVM 4242 did not answer in 200 ms; the dump's recording clone 17 is still in it:"
+            assertEquals("jfrq-live: JVM 4242 did not answer in 200 ms; "
+                    + "the snapshot's recording clone 17 is still in it:"
                     + " 'jfrq-live 4242 stop --recording 17' closes it\n", err.toString(StandardCharsets.UTF_8));
         } finally {
             never.countDown();
@@ -508,7 +509,7 @@ class LiveTest {
                 () -> cleanup.abandon(new PrintStream(err, true, StandardCharsets.UTF_8), Duration.ofSeconds(30)));
         Thread.sleep(200);
         assertTrue(hook.isAlive(), "the hook returned while the clone was still being made");
-        // The JVM answers: the dump's own thread registers the clone, finds the dump stopped and closes it.
+        // The JVM answers: the snapshot's own thread registers the clone, finds the snapshot stopped and closes it.
         final IOException stopped = assertThrows(IOException.class, () -> cleanup.cloned(17));
         cleanup.close(stopped);
         assertTrue(hook.join(Duration.ofSeconds(10)));
@@ -529,7 +530,7 @@ class LiveTest {
                 err.toString(StandardCharsets.UTF_8));
     }
 
-    /// Every stream a dump opens is closed, whether the dump succeeds, cannot write its file, or loses the JVM
+    /// Every stream a snapshot opens is closed, whether the snapshot succeeds, cannot write its file, or loses the JVM
     /// mid-read: the JVM keeps a closed stream's 1 MiB block for 400 minutes regardless (docs/LIVE.md section 7), and
     /// one never closed would also pin its chunks on disk for that long.
     @Test
@@ -588,7 +589,7 @@ class LiveTest {
         final boolean[] read = new boolean[1];
         final StringBuilder kept = new StringBuilder();
         try (final Recording r = new Recording()) {
-            // A stopped recording, so the dump can read a stop time; the chunks are the stub's.
+            // A stopped recording, so the snapshot can read a stop time; the chunks are the stub's.
             r.setName("boundary-" + System.nanoTime());
             r.start();
             r.stop();
@@ -654,11 +655,11 @@ class LiveTest {
             r.start();
             Thread.sleep(20);
             final Path taken = dir.resolve("taken.jfr");
-            Files.writeString(taken, "an earlier dump");
+            Files.writeString(taken, "an earlier snapshot");
             final IOException refused = assertThrows(IOException.class,
                     () -> Snapshot.take(fr, PID, r.getId(), Window.EVERYTHING, taken, false));
             assertTrue(refused.getMessage().contains("already exists"), refused.getMessage());
-            assertEquals("an earlier dump", Files.readString(taken));
+            assertEquals("an earlier snapshot", Files.readString(taken));
             final Snapshot replaced = Snapshot.take(fr, PID, r.getId(), Window.EVERYTHING, taken, true);
             assertTrue(replaced.bytes() > 0);
             try (final var files = Files.list(dir)) {
@@ -870,7 +871,7 @@ class LiveTest {
         final Run full = run(concat(new String[] {PID, "full", "--out", t0.toString()}, pick, "--", "info"));
         assertEquals(0, full.status(), full.err());
         assertTrue(Files.size(t0) > 0);
-        assertTrue(full.out().contains("Dumped     " + t0), full.out());
+        assertTrue(full.out().contains("Saved      " + t0), full.out());
         assertTrue(full.out().contains("Window     the start .. now (everything the recording kept)"), full.out());
         assertTrue(full.out().contains("Cursor     next delta from"), full.out());
         assertTrue(full.out().contains("Recording  t0.jfr"), full.out());
@@ -880,7 +881,7 @@ class LiveTest {
         final Cursor cursor = Cursor.load(dir, PID, jvmStart);
         assertNotNull(cursor.next());
         final RecordingInfo i0 = JfrReader.read(t0);
-        // The full dump's window begins where its file does, so an 'again' of it is span-checked.
+        // The full snapshot's window begins where its file does, so an 'again' of it is span-checked.
         assertEquals(Instant.ofEpochSecond(0, i0.startNanos()), cursor.lastWindow().begin());
         // A leading zero is the same process and the same cursor.
         final Run zero = run("0" + PID, "status", "--state", dir.toString());
@@ -892,12 +893,13 @@ class LiveTest {
         final Path t1 = dir.resolve("t1.jfr");
         final Run delta = run(concat(new String[] {PID, "delta", "--out", t1.toString()}, pick, "--", "info"));
         assertEquals(0, delta.status(), delta.err());
-        assertTrue(delta.out().contains("Window     " + TIME.format(cursor.next()) + " .. now (since the previous dump)"),
+        assertTrue(delta.out().contains("Window     " + TIME.format(cursor.next()) + " .. now "
+                + "(since the previous snapshot)"),
                 delta.out());
         assertFalse(delta.out().contains("Note"), delta.out());
         assertFalse(delta.out().contains("WARNING"), delta.out());
         final RecordingInfo i1 = JfrReader.read(t1);
-        // The delta starts where the previous dump stopped: the chunk the full dump sealed is not in it.
+        // The delta starts where the previous snapshot stopped: the chunk the full snapshot sealed is not in it.
         assertTrue(i1.startNanos() >= i0.endNanos() - 5_000_000L,
                 "delta starts " + i1.startNanos() + ", full ended " + i0.endNanos());
         assertTrue(i1.endNanos() > i0.endNanos());
@@ -913,7 +915,7 @@ class LiveTest {
         assertEquals(afterDelta, Cursor.load(dir, PID, jvmStart).next(), "again must not move the cursor");
 
         // A question that answers in JSON gets standard output to itself: a program reads it whole,
-        // so the dump's own lines go to standard error.
+        // so the snapshot's own lines go to standard error.
         final Path t1c = dir.resolve("t1c.jfr");
         final Run json = run(concat(new String[] {PID, "again", "--out", t1c.toString()}, pick, "--", "info", "--json"));
         assertEquals(0, json.status(), json.err());
@@ -921,7 +923,7 @@ class LiveTest {
         final Map<String, Object> doc = JsonParser.object(json.out());
         assertEquals("jfrq", doc.get("tool"), json.out());
         assertEquals("info", doc.get("command"), json.out());
-        assertTrue(json.err().contains("Dumped     " + t1c), json.err());
+        assertTrue(json.err().contains("Saved      " + t1c), json.err());
         assertTrue(json.err().contains("Cursor     next delta from"), json.err());
 
         // A failed publish must not delete a path the caller already owned. The old direct writer
@@ -930,7 +932,7 @@ class LiveTest {
         Files.createDirectory(existingTarget);
         final Run protectedTarget = run(concat(new String[] {PID, "again", "--out", existingTarget.toString()}, pick));
         assertEquals(1, protectedTarget.status());
-        assertTrue(Files.isDirectory(existingTarget), "a failed dump removed the existing output target");
+        assertTrue(Files.isDirectory(existingTarget), "a failed snapshot removed the existing output target");
 
         final Run rounded = run(concat(new String[] {PID, "bound", "--max-age", "1500ms"}, recording));
         assertEquals(0, rounded.status(), rounded.err());

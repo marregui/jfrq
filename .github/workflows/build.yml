@@ -38,8 +38,8 @@ jobs:
         if: success() || failure()
         shell: bash
         run: java ci/TestReport.java ${{ runner.os != 'Windows' && '--no-skips' || '' }}
-      # The installed launchers on a live JVM: jfrq-live attaches, records, dumps, and every
-      # command answers on the dumps.
+      # The installed launchers on a live JVM: jfrq-live attaches, records, saves, and every
+      # command answers on the snapshots.
       - name: Smoke test
         shell: bash
         run: java -cp core/build/libs/core-*-test-fixtures.jar ci/Smoke.java live

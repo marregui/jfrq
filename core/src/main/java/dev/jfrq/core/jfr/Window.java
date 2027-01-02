@@ -67,7 +67,7 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
      * Whether the window holds nothing of any file: a bound that ends every file's window where
      * it begins ({@code --to +0s}, {@code --from -0s}, an instant held at the far limit), or two
      * bounds out of order on any file (two offsets from the same end, or two instants).
-     * {@code jfrq-live} asks before it takes a dump; a pair of another shape, or two times of
+     * {@code jfrq-live} asks before it takes a snapshot; a pair of another shape, or two times of
      * day (a recording across midnight puts 00:05 after 23:55), is known only on a file.
      */
     public boolean missesEveryFile() {

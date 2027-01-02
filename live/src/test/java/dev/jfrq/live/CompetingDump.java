@@ -16,17 +16,17 @@ import javax.management.remote.JMXConnector;
 import jdk.management.jfr.FlightRecorderMXBean;
 import jdk.management.jfr.RecordingInfo;
 
-/// A second `jfrq-live` process taking the first dump of a JVM: a `full` by the same code, `Dumps.take`, held inside
-/// the dump, its cursor lock taken and its cursor not moved, until standard input brings a line or ends.
+/// A second `jfrq-live` process taking the first snapshot of a JVM: a `full` by the same code, `Dumps.take`, held
+/// inside the snapshot, its cursor lock taken and its cursor not moved, until standard input brings a line or ends.
 ///
-/// Standard output is the protocol: `dumping` once the dump is held, then `stop <instant>` when it counted, or
+/// Standard output is the protocol: `saving` once the snapshot is held, then `stop <instant>` when it counted, or
 /// `failed` when it did not.
 final class CompetingDump {
 
     private CompetingDump() {
     }
 
-    /// `argv`: the JVM's pid, the recording's id, the state directory, the dump's file.
+    /// `argv`: the JVM's pid, the recording's id, the state directory, the snapshot's file.
     static void main(final String[] argv) throws Exception {
         try (final Jvm attached = Jvm.attach(argv[0]); final Jvm jvm = held(attached)) {
             final long id = Long.parseLong(argv[1]);
@@ -45,7 +45,7 @@ final class CompetingDump {
         }
     }
 
-    /// `attached`, whose first `readStream` says `dumping` and waits for a line.
+    /// `attached`, whose first `readStream` says `saving` and waits for a line.
     private static Jvm held(final Jvm attached) throws ReflectiveOperationException {
         final FlightRecorderMXBean recorder = attached.flightRecorder();
         final boolean[] released = new boolean[1];
@@ -53,7 +53,7 @@ final class CompetingDump {
                 FlightRecorderMXBean.class.getClassLoader(), new Class<?>[] {FlightRecorderMXBean.class},
                 (_, method, args) -> {
                     if (method.getName().equals("readStream") && !released[0]) {
-                        say("dumping");
+                        say("saving");
                         int c = System.in.read();
                         while (c >= 0 && c != '\n') {
                             c = System.in.read();

@@ -14,7 +14,7 @@ the text report.
   For `convoys`, the search stops at `--top`. The full count behind `longest` is `waits`.
 - `--html` still writes its file.
 - Under `jfrq-live`, a question with `--json` after `--` has standard output to itself:
-  the dump's own lines (`Dumped`, `Window`, `Cursor`) go to standard error.
+  the snapshot's own lines (`Saved`, `Window`, `Cursor`) go to standard error.
 - Both tools write UTF-8 on every platform, text reports included. On Windows the default
   would otherwise be a code page such as cp1252.
 
@@ -274,4 +274,4 @@ Allocation apportions the estimate from the whole selected window across the buc
 
 - [Choose the output format](USAGE.md#4-output)
 - [Resolve time windows](USAGE.md#recording-windows)
-- [Run a JSON question on a live dump](LIVE.md#1-the-loop)
+- [Run a JSON question on a live snapshot](LIVE.md#1-the-loop)

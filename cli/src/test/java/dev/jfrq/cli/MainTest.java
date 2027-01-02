@@ -457,12 +457,12 @@ class MainTest {
         assertThrows(Args.UsageException.class,
                 () -> Main.check(new String[] {"stalls", "--thread", "x", "--gap", "50"}, later));
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"frobnicate"}, later));
-        // A window is checked before the dump: a bound that is not a time, and a pair known to be inverted.
+        // A window is checked before the snapshot: a bound that is not a time, and a pair known to be inverted.
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"locks", "--from", "noon"}, later));
         assertThrows(Args.UsageException.class,
                 () -> Main.check(new String[] {"locks", "--from", "+2s", "--to", "+1s"}, later));
         Main.check(new String[] {"locks", "--from", "+1s", "--to", "-1s"}, later);
-        // A window empty on every recording is refused before the dump too, and names the file.
+        // A window empty on every recording is refused before the snapshot too, and names the file.
         for (final String[] empty : List.of(new String[] {"locks", "--to", "+0s"},
                 new String[] {"locks", "--from", "-0s"})) {
             final Args.UsageException refused = assertThrows(Args.UsageException.class, () -> Main.check(empty, later));
@@ -473,12 +473,12 @@ class MainTest {
                 () -> Main.check(new String[] {"locks", "--html", later.toString()}, later));
         assertThrows(NoSuchFileException.class, () -> Main.check(new String[] {"alloc", "--baseline",
                 dir.resolve("gone.jfr").toString()}, later));
-        // The file about to be written cannot be the baseline: the dump would replace it before it is read.
+        // The file about to be written cannot be the baseline: the snapshot would replace it before it is read.
         final Path t1 = dir.resolve("t1.jfr");
-        Files.writeString(t1, "an earlier dump");
+        Files.writeString(t1, "an earlier snapshot");
         final Args.UsageException overBaseline = assertThrows(Args.UsageException.class,
                 () -> Main.check(new String[] {"alloc", "--baseline", t1.toString()}, t1));
-        assertTrue(overBaseline.getMessage().contains("Choose a different dump output file. "
+        assertTrue(overBaseline.getMessage().contains("Choose a different snapshot output file. "
                 + "This path is also an input to the question [file=" + t1),
                 overBaseline.getMessage());
         assertThrows(Args.UsageException.class, () -> Main.check(new String[] {"alloc", "--baseline",
@@ -1712,14 +1712,14 @@ class MainTest {
         assertEquals(2, twiceAfter.status());
         assertTrue(twiceAfter.err().contains("'" + other + "' refers to the same recording as '" + other + "'"),
                 twiceAfter.err());
-        // Under jfrq-live, a recording that is the dump's own target is that, whether or not it exists yet.
+        // Under jfrq-live, a recording that is the snapshot's own target is that, whether or not it exists yet.
         final Path t2 = dir.resolve("t2.jfr");
-        Files.writeString(t2, "an earlier dump");
+        Files.writeString(t2, "an earlier snapshot");
         final Path t3 = dir.resolve("t3-not-yet.jfr");
         for (final Path target : List.of(t2, t3)) {
             final Args.UsageException dumped = assertThrows(Args.UsageException.class,
                     () -> Main.check(new String[] {"health", target.toString()}, target));
-            assertTrue(dumped.getMessage().contains("Choose a different dump output file"), dumped.getMessage());
+            assertTrue(dumped.getMessage().contains("Choose a different snapshot output file"), dumped.getMessage());
         }
         Main.check(new String[] {"health", recording.toString()}, t2);
     }

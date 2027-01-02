@@ -166,7 +166,7 @@ class ChunksTest {
         assertEquals(0, chunks.complete());
         final IOException e = assertThrows(IOException.class, () -> JfrReader.read(live));
         assertTrue(e.getMessage().contains("still being written"), e.getMessage());
-        // With no complete chunk, truncating would leave nothing to read: only the dump is advice.
+        // With no complete chunk, truncating would leave nothing to read: only the snapshot is advice.
         assertFalse(e.getMessage().contains("truncate"), e.getMessage());
         assertTrue(e.getMessage().contains("JFR.dump"), e.getMessage());
 

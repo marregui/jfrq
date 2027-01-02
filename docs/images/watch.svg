@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="416" viewBox="0 0 860 416"
      role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
   <title id="title">What a watch leaves behind</title>
-  <desc id="description">Window dumps and questions run on the watch schedule, while JVM observations go to samples.tsv. A final summary lists the completed windows.</desc>
+  <desc id="description">Window snapshots and questions run on the watch schedule, while JVM observations go to samples.tsv. A final summary lists the completed windows.</desc>
   <defs>
     <radialGradient id="ground" cx=".28" cy="0" r="1">
       <stop stop-color="#1B1B1B"/>
@@ -29,7 +29,7 @@
 <rect x="36" y="218" width="254" height="128" rx="5" fill="#302919" stroke="#E7C55A"/>
 <text x="50" y="244" fill="#E7C55A" font-size="17">Each window</text>
 <g fill="#E8E8E8" font-size="14">
-  <text x="50" y="270">Dump the recording</text>
+  <text x="50" y="270">Save the recording</text>
   <text x="50" y="290">Run each --ask question</text>
   <text x="50" y="310">Save a histogram with --histo</text>
 </g>

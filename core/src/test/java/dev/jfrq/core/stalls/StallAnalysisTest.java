@@ -187,7 +187,7 @@ class StallAnalysisTest {
         return new StallAnalysis(50 * MS).analyse(info, List.of(new ThreadTimeline(LOOP, sorted, blocks)), pauses);
     }
 
-    /** A recording whose span does not start at zero: what a {@code jfrq-live delta} dump looks like. */
+    /** A recording whose span does not start at zero: what a {@code jfrq-live delta} snapshot looks like. */
     static RecordingInfo window(final long fromMs, final long toMs) {
         return new RecordingInfo(Path.of("test.jfr"), new Interval(fromMs * MS, toMs * MS), 1,
                 Map.of("jdk.ExecutionSample", 1L),

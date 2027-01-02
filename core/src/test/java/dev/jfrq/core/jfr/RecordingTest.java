@@ -718,7 +718,7 @@ class RecordingTest {
     /**
      * A JVM commonly runs a continuous recording next to an on-demand one. The on-demand
      * file carries {@code jdk.ActiveRecording} events for both, so anchoring the span on
-     * the earliest recording start would stretch a one-second dump to the continuous
+     * the earliest recording start would stretch a one-second snapshot to the continuous
      * recording's age and divide every rate by it. The span must be the file's own.
      */
     @Test
@@ -742,7 +742,8 @@ class RecordingTest {
         final RecordingInfo info = JfrReader.read(file);
         assertTrue(info.count("jdk.ActiveRecording") >= 2, "recordings seen: " + info.count("jdk.ActiveRecording"));
         final long millis = info.duration().toMillis();
-        assertTrue(millis >= 150 && millis < 500, "span " + millis + " ms should be the 200 ms dump, not the 800 ms JVM history");
+        assertTrue(millis >= 150 && millis < 500,
+                "span " + millis + " ms should be the 200 ms snapshot, not the 800 ms JVM history");
         // A filtered pass reports the same span as the full one.
         final RecordingInfo filtered = JfrReader.read(file, new ContentionCollector());
         assertEquals(info.span(), filtered.span());

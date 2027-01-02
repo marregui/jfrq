@@ -33,7 +33,7 @@ import dev.jfrq.core.util.TestOnly;
 
 /**
  * {@code jfrq-live <pid> watch}: one process that follows a JVM for a set time over one JMX
- * connection. Every {@code --every} it takes a window, the {@code delta} dump since the
+ * connection. Every {@code --every} it takes a window, the {@code delta} snapshot since the
  * previous one ({@code full} when the JVM has no cursor yet), and runs each {@code --ask}
  * question on it; every {@code --sample} it reads the JVM's own MBeans into
  * {@code samples.tsv}; with {@code --histo} it takes a class histogram at the start and after
@@ -42,7 +42,7 @@ import dev.jfrq.core.util.TestOnly;
  *
  * <p>Every call over the connection has a deadline, and none reaches past {@code --for} plus
  * {@link #GRACE}: a JVM that stops answering cannot keep the watch beyond that. The one local
- * step after a committed dump, saving the cursor, is waited for whole, so a window is never
+ * step after a committed snapshot, saving the cursor, is waited for whole, so a window is never
  * reported failed after its cursor moved. A connection
  * that does not answer is opened again once; a second time ends the watch with status 1. A
  * window that fails while the connection is good is a line in the summary, and the next
@@ -63,13 +63,13 @@ final class Watch {
     static final Duration SAMPLE_TIMEOUT = Duration.ofSeconds(10);
     /**
      * How long past {@code --for} a call in flight may wait for the JVM to answer. Measured:
-     * windows of 1.95 to 8.67 MB took 100 to 363 ms each, dump, histogram and questions
-     * (docs/LIVE.md section 7); the rest is unmeasured headroom for larger dumps and slower disks.
+     * windows of 1.95 to 8.67 MB took 100 to 363 ms each, snapshot, histogram and questions
+     * (docs/LIVE.md section 7); the rest is unmeasured headroom for larger snapshots and slower disks.
      */
     static final Duration GRACE = Duration.ofSeconds(30);
     /**
-     * The wait for another process's lock from which a dump that ran out of time is put down to both, and not to the
-     * JVM alone. Unmeasured: a second is far above taking a free lock and far below the time a dump has.
+     * The wait for another process's lock from which a snapshot that ran out of time is put down to both, and not to
+     * the JVM alone. Unmeasured: a second is far above taking a free lock and far below the time a snapshot has.
      */
     private static final Duration LOCK_WAIT_TOLD = Duration.ofSeconds(1);
     /**
@@ -108,8 +108,8 @@ final class Watch {
     }
 
     /**
-     * One window as the summary shows it. {@code bytes} is -1 when the dump failed; {@code failure}
-     * says why, or, with a dump, which step after it failed; {@code null} when nothing did.
+     * One window as the summary shows it. {@code bytes} is -1 when the snapshot failed; {@code failure}
+     * says why, or, with a snapshot, which step after it failed; {@code null} when nothing did.
      */
     private record Row(int index, Instant begin, Instant end, String base, long bytes, long dumpNanos, long tookNanos,
             List<Answer> answers, Failure failure) {
@@ -335,7 +335,7 @@ final class Watch {
      * The next window's slot. No window starts less than half of {@code --every} after the
      * previous one ended: slots closer than that, missed while the watch was held up (a
      * sleeping host, a slow call), are passed over rather than taken back to back, since each
-     * costs a dump (with {@code --histo} a full GC) and histograms taken milliseconds apart
+     * costs a snapshot (with {@code --histo} a full GC) and histograms taken milliseconds apart
      * hide a class that grows. The grid stays where {@code --every} put it, so the window
      * after a passed slot lasts from half to one and a half {@code --every}; the last window
      * ends at {@code --for}, or there is none when that is under the minimum gap away.
@@ -468,8 +468,8 @@ final class Watch {
     }
 
     /**
-     * Runs one question on this window's dump into {@code to}; one that would write over the
-     * cursor the dump just wrote is refused there, with the usage status, and the watch goes on.
+     * Runs one question on this window's snapshot into {@code to}; one that would write over the
+     * cursor the snapshot just wrote is refused there, with the usage status, and the watch goes on.
      */
     private int answer(final String[] question, final Path file, final PrintStream to) throws IOException {
         try {
@@ -514,20 +514,20 @@ final class Watch {
         try {
             final Jvm on = jvm;
             final RecordingInfo of = recording;
-            // A JVM that does not answer is found here, in seconds: the dump's own bound below is the watch's end.
-            Jvm.within(on::startTime, bound(SAMPLE_TIMEOUT), "the window's dump");
-            // The dump's own bound is the watch's end: a JVM that stops answering cannot hold it past --for.
-            // A dump given up on cannot move the cursor later, behind a row that says it failed.
-            // Another process's dump costs this window at most, not the samples and windows after it, and is given up
-            // on while there is time left to see that the JVM still answers.
+            // A JVM that does not answer is found here, in seconds: the snapshot's own bound below is the watch's end.
+            Jvm.within(on::startTime, bound(SAMPLE_TIMEOUT), "the window's snapshot");
+            // The snapshot's own bound is the watch's end: a JVM that stops answering cannot hold it past --for.
+            // A snapshot given up on cannot move the cursor later, behind a row that says it failed.
+            // Another process's snapshot costs this window at most, not the samples and windows after it, and is given
+            // up on while there is time left to see that the JVM still answers.
             final long lockWaitNanos = Math.clamp(untilEnd().minus(SAMPLE_TIMEOUT).toNanos(), 0, plan.everyNanos());
             taken = Jvm.within(() -> Dumps.take(on, Dumps.CONTINUE, of, stateDir, file, true, err, lockWaitNanos,
-                    gate), untilEnd(), "the window's dump", gate);
+                    gate), untilEnd(), "the window's snapshot", gate);
         } catch (final IOException | RuntimeException e) {
             final Failure why;
             try {
                 why = gate.isAbandoned() && gate.lockWaitNanos() >= LOCK_WAIT_TOLD.toNanos() && !stopping && alive()
-                        ? outOfTime(t0Nanos, gate.lockWaitNanos()) : recover("the window's dump", e);
+                        ? outOfTime(t0Nanos, gate.lockWaitNanos()) : recover("the window's snapshot", e);
             } catch (final CutShort c) {
                 addRow(new Row(index, begin, end, base, -1, 0, System.nanoTime() - t0Nanos, List.of(),
                         new Failure("the watch ended during it", false)));
@@ -541,7 +541,8 @@ final class Watch {
         }
         final long bytes = taken.snapshot().bytes();
         final long dumpNanos = System.nanoTime() - t0Nanos;
-        // The cursor is past the dump now: its row is in the summary before anything else can fail or stop the watch.
+        // The cursor is past the snapshot now: its row is in the summary before anything else can fail or stop the
+        // watch.
         final int at = addRow(new Row(index, begin, end, base, bytes, dumpNanos, dumpNanos, List.of(), null));
         final List<Answer> answers = new ArrayList<>();
         Failure failure = null;
@@ -553,7 +554,7 @@ final class Watch {
             ask(base, file, answers);
         } catch (final IOException | RuntimeException e) {
             failure = new Failure(Live.failure(e), false);
-            Live.line(err, "jfrq-live: window " + index + " after its dump: " + failure.reason());
+            Live.line(err, "jfrq-live: window " + index + " after its snapshot: " + failure.reason());
         } finally {
             setRow(at, new Row(index, begin, end, base, bytes, dumpNanos, System.nanoTime() - t0Nanos,
                     List.copyOf(answers), failure));
@@ -561,18 +562,18 @@ final class Watch {
     }
 
     /**
-     * The failure of a dump that got the lock late and then ran out of time, which is the watch's own end: none is
+     * The failure of a snapshot that got the lock late and then ran out of time, which is the watch's own end: none is
      * left for {@link #recover} to tell a JVM that does not answer from one that was asked late.
      */
     private Failure outOfTime(final long startNanos, final long lockWaitNanos) {
-        final String why = "the dump was not finished after " + Durations.format(System.nanoTime() - startNanos)
+        final String why = "the snapshot was not finished after " + Durations.format(System.nanoTime() - startNanos)
                 + ", " + Durations.format(lockWaitNanos) + " of it spent waiting for another jfrq-live to release the"
                 + " cursor lock; whether the JVM still answers was not checked";
-        Live.line(err, "jfrq-live: the window's dump: " + why);
+        Live.line(err, "jfrq-live: the window's snapshot: " + why);
         return new Failure(why, false);
     }
 
-    /** Runs each {@code --ask} question on the window's dump {@code file}, each answer to a file of its own. */
+    /** Runs each {@code --ask} question on the window's snapshot {@code file}, each answer to a file of its own. */
     private void ask(final String base, final Path file, final List<Answer> answers) throws IOException {
         final Map<String, Integer> seen = new HashMap<>();
         for (final String[] question : plan.asks()) {
@@ -696,7 +697,7 @@ final class Watch {
 
     /**
      * Ctrl-C or {@code SIGTERM}: the window in progress gets {@link #STOP_WAIT_MILLIS} to end
-     * (a dump in flight is abandoned by its own hook), then the summary is written.
+     * (a snapshot in flight is abandoned by its own hook), then the summary is written.
      */
     void stop(final Thread main) {
         stopping = true;
@@ -760,7 +761,7 @@ final class Watch {
                 rows.size(), rows.size() == 1 ? "" : "s", points.size(), points.size() == 1 ? "" : "s", plan.dir(),
                 Durations.format(startNanos == 0 ? 0 : System.nanoTime() - startNanos), ended));
         sb.append(String.format(Locale.ROOT, "\n  %-3s %-20s %-18s %9s %9s %9s  %-15s %-21s %-11s %s\n", "#",
-                "window (UTC)", "file", "dump", "took", "dumping", "process CPU %", "heap used", "threads", "fds"));
+                "window (UTC)", "file", "snapshot", "took", "saving", "process CPU %", "heap used", "threads", "fds"));
         for (final Row r : rows) {
             final List<Point> in = new ArrayList<>();
             for (final Point p : points) {
@@ -778,11 +779,12 @@ final class Watch {
             if (r.failure() != null && r.bytes() < 0) {
                 final Row later = rows.stream().filter(o -> o.index() > r.index() && o.bytes() >= 0).findFirst()
                         .orElse(null);
-                sb.append(String.format(Locale.ROOT, "  window %d has no dump (%s); %s\n", r.index(),
+                sb.append(String.format(Locale.ROOT, "  window %d has no snapshot (%s); %s\n", r.index(),
                         r.failure().reason(), later == null ? "no later window covers its time"
                                 : "window " + later.index() + "'s delta covers its time"));
             } else if (r.failure() != null) {
-                sb.append(String.format(Locale.ROOT, "  window %d failed after its dump (%s); %s.jfr holds its time\n",
+                sb.append(String.format(Locale.ROOT,
+                        "  window %d failed after its snapshot (%s); %s.jfr holds its time\n",
                         r.index(), r.failure().reason(), r.base()));
             }
             for (final Answer a : r.answers()) {

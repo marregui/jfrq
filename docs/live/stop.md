@@ -1,6 +1,6 @@
 # jfrq-live stop
 
-![The running JVM seals a chunk, jfrq-live takes a finished dump, and jfrq reads the file.](../images/jfrq-live.svg)
+![The running JVM seals a chunk, jfrq-live takes a finished snapshot, and jfrq reads the file.](../images/jfrq-live.svg)
 
 ## In one paragraph
 
@@ -30,11 +30,11 @@ Confirm that the completion line names the intended recording.
 
 ## 4. What the numbers rest on
 
-The JVM supplies the recording state. A dump’s span comes from the finished chunk headers.
+The JVM supplies the recording state. A snapshot’s span comes from the finished chunk headers.
 
 ## 5. Limits
 
-Take the dump you need before stopping. Without a configured destination, the JVM discards the recording data.
+Take the snapshot you need before stopping. Without a configured destination, the JVM discards the recording data.
 
 ## Where next
 

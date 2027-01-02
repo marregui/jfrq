@@ -30,14 +30,14 @@ import dev.jfrq.core.util.Bytes;
 import dev.jfrq.core.util.Durations;
 
 /**
- * The steps a dump and a class histogram take, shared by the one-shot commands of
- * {@link Live} and by {@link Watch}: which recording, where the cursors are, the dump with
+ * The steps a snapshot and a class histogram take, shared by the one-shot commands of
+ * {@link Live} and by {@link Watch}: which recording, where the cursors are, the snapshot with
  * its cursor move, the span check, and the histogram written and counted.
  */
 final class Dumps {
 
     /**
-     * Every time jfrq-live prints is UTC and says so, as jfrq's own header does: a dump is read
+     * Every time jfrq-live prints is UTC and says so, as jfrq's own header does: a snapshot is read
      * on other machines and next to other tools, and a clock time without a zone is a guess.
      */
     static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'",
@@ -54,7 +54,7 @@ final class Dumps {
             .withZone(ZoneOffset.UTC);
 
     /**
-     * The command of a dump that continues from the cursor, or starts the loop when there is none: {@link #take}
+     * The command of a snapshot that continues from the cursor, or starts the loop when there is none: {@link #take}
      * resolves it to {@code delta} or {@code full} under the lock that reads and moves the cursor, and
      * {@link Taken#command} says which it was. No command line names it.
      */
@@ -108,7 +108,7 @@ final class Dumps {
      * Refuses a question that would write a file over JVM {@code pid}'s cursor or lock, such as
      * {@code info --html <cursor>}: every file a question writes, by the registry, is checked as
      * {@code --out} is. Before attaching it sees the cursor as it stands; run again just before
-     * the question, after the dump, it sees the cursor that dump wrote.
+     * the question, after the snapshot, it sees the cursor that snapshot wrote.
      */
     static void refuseQuestion(final String[] question, final Path stateDir, final String pid) throws IOException {
         if (question.length == 0) {
@@ -121,8 +121,8 @@ final class Dumps {
 
     /**
      * Takes JVM {@code pid}'s cursor lock and refuses an {@code out} that is that cursor or that
-     * lock as the file system sees them, whatever the spelling: a dump there would be overwritten
-     * by the cursor it moves, a histogram by the next dump's. A cursor that does not exist yet is
+     * lock as the file system sees them, whatever the spelling: a snapshot there would be overwritten
+     * by the cursor it moves, a histogram by the next snapshot's. A cursor that does not exist yet is
      * created empty so the file system can compare it (an empty cursor reads as none); closing the
      * result removes it again while it is still empty, then releases the lock. The lock is waited for
      * {@code lockWaitNanos} at most, and {@code waited} is told how long another process kept it, if one did.
@@ -136,7 +136,7 @@ final class Dumps {
         try {
             created = createIfAbsent(cursor);
         } catch (final IOException e) {
-            // Before anything is dumped: the dump could not count, so it is not taken.
+            // Before anything is saved: the snapshot could not count, so it is not taken.
             final IOException named = new IOException("the cursor could not be saved to " + cursor + ": "
                     + Live.failure(e), e);
             Closing.after(named, lock::close);
@@ -232,18 +232,18 @@ final class Dumps {
     }
 
     /**
-     * A dump, the chunk headers of its file, the command it was ({@link #CONTINUE} resolved), the window it was asked
-     * for and the cursor after it.
+     * A snapshot, the chunk headers of its file, the command it was ({@link #CONTINUE} resolved), the window it was
+     * asked for and the cursor after it.
      */
     record Taken(Snapshot snapshot, Chunks chunks, String command, Window window, Cursor cursor) {
     }
 
     /**
-     * Takes one {@code full}, {@code delta}, {@code again} or {@link #CONTINUE} dump of recording {@code r} into
+     * Takes one {@code full}, {@code delta}, {@code again} or {@link #CONTINUE} snapshot of recording {@code r} into
      * {@code file} and moves the cursor kept in {@code stateDir}: what {@code jfrq-live <pid> delta}
-     * does before its question, and what each window of {@code watch} is. A dump that holds no
+     * does before its question, and what each window of {@code watch} is. A snapshot that holds no
      * complete chunk ahead of any damage is refused before it replaces {@code file} and before the
-     * cursor moves, so the next dump asks for its window again; one cut short or damaged moves the
+     * cursor moves, so the next snapshot asks for its window again; one cut short or damaged moves the
      * cursor only past its complete chunks ahead of the first damage.
      */
     static Taken take(final Jvm jvm, final String command, final RecordingInfo r, final Path stateDir, final Path file,
@@ -253,9 +253,9 @@ final class Dumps {
 
     /**
      * {@link #take(Jvm, String, RecordingInfo, Path, Path, boolean, PrintStream)}, which waits for
-     * another process's dump to release the cursor for {@code lockWaitNanos} at most, and moves
-     * the cursor only once it has passed {@code gate}: a dump its caller abandoned leaves the
-     * cursor where it was and replaces nothing at {@code file}. A dump whose cursor cannot be
+     * another process's snapshot to release the cursor for {@code lockWaitNanos} at most, and moves
+     * the cursor only once it has passed {@code gate}: a snapshot its caller abandoned leaves the
+     * cursor where it was and replaces nothing at {@code file}. A snapshot whose cursor cannot be
      * saved does not count either. Either way an earlier file at {@code file} is put back, or,
      * with none, the new one is removed.
      */
@@ -271,7 +271,7 @@ final class Dumps {
         // The lock spans reading the cursor to advancing it: two deltas in a row, not two at once.
         try (final Closeable _ = claim(file, stateDir, jvm.pid(), err, lockWaitNanos, gate::lockWaited)) {
             cursor = Cursor.load(stateDir, jvm.pid(), jvm.startTime());
-            // Decided here and not by the caller: another dump can move the cursor until the lock is held.
+            // Decided here and not by the caller: another snapshot can move the cursor until the lock is held.
             resolved = !command.equals(CONTINUE) ? command : cursor.next() == null ? "full" : "delta";
             window = switch (resolved) {
                 case "full" -> Window.EVERYTHING;
@@ -289,23 +289,23 @@ final class Dumps {
                     yield cursor.lastWindow();
                 }
             };
-            // Checked before the file is moved into place and before the cursor moves: a dump that
+            // Checked before the file is moved into place and before the cursor moves: a snapshot that
             // holds nothing leaves an earlier file at its name as it was, and its window to the next one.
             final Chunks[] scanned = new Chunks[1];
             snapshot = Snapshot.take(fr, jvm.pid(), r.getId(), window, file, replace, temporary -> {
                 if (deliveredEndNanos(Chunks.scan(temporary)) == Long.MIN_VALUE) {
-                    throw new IOException("the new dump holds no complete chunk ahead of any damage and was not"
+                    throw new IOException("the new snapshot holds no complete chunk ahead of any damage and was not"
                             + " written; the file at " + file + " was left as it was");
                 }
             }, gate, s -> {
-                // The dump counts only with its cursor moved: until then the earlier file at its
+                // The snapshot counts only with its cursor moved: until then the earlier file at its
                 // name is kept, and it goes back when anything here fails.
                 scanned[0] = Chunks.scan(s.file());
                 if (!gate.commit()) {
-                    throw new IOException("the dump " + s.file() + " came after its caller gave up on it");
+                    throw new IOException("the snapshot " + s.file() + " came after its caller gave up on it");
                 }
                 if (!resolved.equals("again")) {
-                    // A full dump's window starts where its file does, so an 'again' of it can tell
+                    // A full snapshot's window starts where its file does, so an 'again' of it can tell
                     // when the JVM has since discarded part of it.
                     final Window taken = window.begin() != null ? window
                             : new Window(Instant.ofEpochSecond(0, scanned[0].startNanos()), null);
@@ -313,7 +313,7 @@ final class Dumps {
                         cursor.advance(taken, delivered(s, scanned[0]));
                     } catch (final IOException e) {
                         throw new IOException("the cursor could not be saved to " + cursor.file()
-                                + ", so the dump does not count: " + Live.failure(e), e);
+                                + ", so the snapshot does not count: " + Live.failure(e), e);
                     }
                 }
             }, err);
@@ -323,7 +323,7 @@ final class Dumps {
     }
 
     /**
-     * Where a dump's data ends: the clone's stop, or, for a stream cut short, the end of its last
+     * Where a snapshot's data ends: the clone's stop, or, for a stream cut short, the end of its last
      * complete chunk, so the next delta asks again for the chunks it lost.
      */
     private static Instant delivered(final Snapshot snapshot, final Chunks chunks) {
@@ -351,13 +351,13 @@ final class Dumps {
 
     /**
      * The span check: what the file holds against what was asked, and why they differ when
-     * they do. The chunk headers say it all, so the dump is not parsed.
+     * they do. The chunk headers say it all, so the snapshot is not parsed.
      */
     static void check(final Snapshot snapshot, final Chunks chunks, final Window window, final String command,
             final RecordingInfo r, final Jvm jvm, final PrintStream to) {
         final Instant start = Instant.ofEpochSecond(0, chunks.startNanos());
         final Instant end = Instant.ofEpochSecond(0, chunks.endNanos());
-        Live.line(to, String.format(Locale.ROOT, "Dumped     %s  %s, %d chunk%s, %s .. %s (%s)", snapshot.file(),
+        Live.line(to, String.format(Locale.ROOT, "Saved      %s  %s, %d chunk%s, %s .. %s (%s)", snapshot.file(),
                 Bytes.format(snapshot.bytes()), chunks.count(), chunks.count() == 1 ? "" : "s", TIME.format(start),
                 TIME.format(end), Durations.format(chunks.endNanos() - chunks.startNanos())));
         if (chunks.isTruncated()) {
@@ -369,7 +369,7 @@ final class Dumps {
         }
         final String why = switch (command) {
             case "full" -> "everything the recording kept";
-            case "delta" -> "since the previous dump";
+            case "delta" -> "since the previous snapshot";
             default -> "the previous window again";
         };
         Live.line(to, String.format(Locale.ROOT, "Window     %s (%s)", describe(window), why));
@@ -455,7 +455,7 @@ final class Dumps {
     }
 
     static String unboundedWarning(final Jvm jvm) {
-        return "WARNING    the recording has no bound: the JVM keeps every chunk and each 'full' dump is bigger"
+        return "WARNING    the recording has no bound: the JVM keeps every chunk and each 'full' snapshot is bigger"
                 + " than the last; 'jfrq-live " + jvm.pid() + " bound --max-age 10m' keeps the recent ten minutes";
     }
 }

@@ -1,10 +1,10 @@
 # jfrq-live watch
 
-![Each watch window produces a dump and its answers, with JVM samples between windows.](../images/watch.svg)
+![Each watch window produces a snapshot and its answers, with JVM samples between windows.](../images/watch.svg)
 
 ## In one paragraph
 
-Take a series of dumps and run the same question on each. Creates window files and advances the cursor with each successful dump. The source recording keeps running.
+Take a series of snapshots and run the same question on each. Creates window files and advances the cursor with each successful snapshot. The source recording keeps running.
 
 ## 1. When to use it
 
@@ -37,7 +37,7 @@ Find each health answer in `windows/wNN-HHmm.health.json`. Read `summary.txt` fo
 
 ## 4. What the numbers rest on
 
-The JVM supplies the recording state. A dump’s span comes from the finished chunk headers.
+The JVM supplies the recording state. A snapshot’s span comes from the finished chunk headers.
 
 ## 5. Limits
 

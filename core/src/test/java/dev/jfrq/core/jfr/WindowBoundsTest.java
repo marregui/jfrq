@@ -34,7 +34,7 @@ class WindowBoundsTest {
         assertEquals(FILE, new Window(null, far).resolve(FILE, "recording.jfr"));
     }
 
-    /// A pair of valid absolute times in order is eligible for a live dump.
+    /// A pair of valid absolute times in order is eligible for a live snapshot.
     @Test
     void increasingAbsoluteBoundsDoNotFailPreflight() {
         final Window window = new Window(Window.bound("2026-09-22T15:15:00Z"),

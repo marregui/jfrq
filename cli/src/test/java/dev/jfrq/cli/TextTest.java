@@ -54,7 +54,7 @@ class TextTest {
     static final ThreadRef HOLDER = new ThreadRef(2, "housekeeper");
     static final Wait.LockKey REGISTRY = new Wait.LockKey("dev.app.Registry", 0xabc, Wait.Kind.MONITOR_ENTER);
 
-    /** A window of one second, as a {@code jfrq-live delta} dump gives it. */
+    /** A window of one second, as a {@code jfrq-live delta} snapshot gives it. */
     static RecordingInfo window() {
         return new RecordingInfo(Path.of("delta.jfr"), new Interval(1_000 * MS, 2_000 * MS), 1, Map.of(), Map.of(),
                 Set.of(), List.of());

@@ -28,8 +28,8 @@ import dev.jfrq.core.report.JsonParser;
  * </pre>
  *
  * {@code live} starts the workload under this JVM's {@code java} with NMT on, starts a
- * recording in it with {@code jfrq-live}, dumps it twice with a question each time, and asks
- * every command of the two dumps. {@code offline} asks every command of a recording made
+ * recording in it with {@code jfrq-live}, saves it twice with a question each time, and asks
+ * every command of the two snapshots. {@code offline} asks every command of a recording made
  * elsewhere, such as by an older JDK. {@code chunks} checks that {@code jfrq info} finds every
  * chunk of recordings made elsewhere, as {@code jfr summary} counts them. Exits 1 with every
  * failed check listed.
@@ -89,7 +89,7 @@ public final class Smoke {
             expect(full, 0);
             check(full.out().contains("STARTS OF worker-*"), "full -- info --thread lists the starts");
             check(full.out().contains("CREATED BY"), "full -- info --thread lists the creators");
-            check(Files.size(a) > 0, "the full dump is written");
+            check(Files.size(a) > 0, "the full snapshot is written");
             Thread.sleep(12_000);
 
             final Run delta = run(LIVE, pid, "delta", "--state", state.toString(), "--out", b.toString(), "--",
@@ -104,7 +104,7 @@ public final class Smoke {
             check(reports.size() == 2, "health of two recordings has two reports: " + reports.size());
             if (!reports.isEmpty()) {
                 final Map<String, Object> first = map(reports.getFirst());
-                check(number(map(first.get("threadCpu")), "readings") > 0, "the full dump has thread CPU readings");
+                check(number(map(first.get("threadCpu")), "readings") > 0, "the full snapshot has thread CPU readings");
                 check(!list(first, "nativeMemory").isEmpty(), "NMT was on: native memory is reported");
             }
             // UTF-8 on every OS: the arrow of a range survives the launcher, also on Windows.

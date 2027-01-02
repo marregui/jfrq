@@ -58,9 +58,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// A dump that fails, or delivers less than its window, moves the cursor only past what it delivered, and never
-/// replaces an earlier file with a refused one. The dumps are of this JVM's own recorder, through a stand-in for the
-/// connection that cuts or holds the stream.
+/// A snapshot that fails, or delivers less than its window, moves the cursor only past what it delivered, and never
+/// replaces an earlier file with a refused one. The snapshots are of this JVM's own recorder, through a stand-in for
+/// the connection that cuts or holds the stream.
 class DumpCursorFailureTest {
 
     // The JFR 2.0 chunk header alone has no readable events.
@@ -70,7 +70,7 @@ class DumpCursorFailureTest {
     static final long START = ManagementFactory.getRuntimeMXBean().getStartTime();
     /// The whole stream, as the JVM sent it.
     static final Cut WHOLE = whole -> whole;
-    /// The first chunk header only: a dump with no complete chunk.
+    /// The first chunk header only: a snapshot with no complete chunk.
     static final Cut HEADER_ONLY = whole -> Arrays.copyOf(whole, HEADER_BYTES);
 
     @TempDir
@@ -83,7 +83,7 @@ class DumpCursorFailureTest {
     }
 
     /// The platform recorder, whose streams go through `cut` (read whole, then handed over in one block), and which
-    /// adds each dump's requested start, or `-` for none, to `starts`.
+    /// adds each snapshot's requested start, or `-` for none, to `starts`.
     static FlightRecorderMXBean recorder(final AtomicReference<Cut> cut, final List<String> starts) {
         final FlightRecorderMXBean recorder = ManagementFactory.getPlatformMXBean(FlightRecorderMXBean.class);
         final Set<Long> read = ConcurrentHashMap.newKeySet();
@@ -154,7 +154,7 @@ class DumpCursorFailureTest {
         assertEquals(List.of(previousStop.plusMillis(1).toString(), previousStop.plusMillis(1).toString()), starts);
     }
 
-    /// A refused dump to a name that holds an earlier good dump, as `--out` does, leaves that file as it was.
+    /// A refused snapshot to a name that holds an earlier good snapshot, as `--out` does, leaves that file as it was.
     @Test
     void aRefusedDumpLeavesTheEarlierFileAtItsName() throws Exception {
         final AtomicReference<Cut> cut = new AtomicReference<>(WHOLE);
@@ -232,8 +232,8 @@ class DumpCursorFailureTest {
         }
     }
 
-    /// A dump whose caller gave up on it (its connection swallowed the interrupt and answered late) does not move the
-    /// cursor when it ends, and leaves no file.
+    /// A snapshot whose caller gave up on it (its connection swallowed the interrupt and answered late) does not move
+    /// the cursor when it ends, and leaves no file.
     @Test
     void aDumpItsCallerGaveUpOnMovesNothing() throws Exception {
         final CountDownLatch reached = new CountDownLatch(1);
@@ -263,17 +263,17 @@ class DumpCursorFailureTest {
             final RecordingInfo info = info(recording);
             final Jvm.Gate gate = new Jvm.Gate();
             final AtomicReference<Throwable> thrown = new AtomicReference<>();
-            final Thread caller = Thread.ofVirtual().name("test caller of the window's dump").start(() -> {
+            final Thread caller = Thread.ofVirtual().name("test caller of the window's snapshot").start(() -> {
                 try {
                     Jvm.within(() -> Dumps.take(jvm, "delta", info, state, file, false, err, Cursor.NO_LIMIT_NANOS,
                             gate),
-                            Duration.ofMinutes(1), "the window's dump", gate);
+                            Duration.ofMinutes(1), "the window's snapshot", gate);
                 } catch (final IOException | RuntimeException e) {
                     thrown.set(e);
                 }
             });
             assertTrue(reached.await(1, TimeUnit.MINUTES));
-            // The dump is inside readStream, short of its gate: its caller gives up on it there.
+            // The snapshot is inside readStream, short of its gate: its caller gives up on it there.
             caller.interrupt();
             assertTrue(caller.join(Duration.ofMinutes(1)));
             assertInstanceOf(IOException.class, thrown.get());
@@ -284,8 +284,8 @@ class DumpCursorFailureTest {
         assertFalse(Files.exists(file));
     }
 
-    /// A dump whose bound expires after it passed its gate is still the window's answer: the caller gets it, and the
-    /// cursor has moved past it, as when it answers in time.
+    /// A snapshot whose bound expires after it passed its gate is still the window's answer: the caller gets it, and
+    /// the cursor has moved past it, as when it answers in time.
     @Test
     void aDumpWhoseBoundExpiresPastItsGateIsTheAnswer() throws Exception {
         final AtomicReference<Cut> cut = new AtomicReference<>(WHOLE);
@@ -300,14 +300,14 @@ class DumpCursorFailureTest {
             final RecordingInfo info = info(recording);
             final Jvm.Gate gate = new Jvm.Gate();
             // Committed before the bound can expire, so the expiry lands after the commit whatever the timing; the
-            // dump and its cursor save then run while the caller waits for them.
+            // snapshot and its cursor save then run while the caller waits for them.
             assertTrue(gate.commit());
             final Thread caller = Thread.currentThread();
             final Dumps.Taken taken = Jvm.within(() -> {
                 awaitUntimedWait(caller);
                 return Dumps.take(jvm, "delta", info, state, file, false, err, Cursor.NO_LIMIT_NANOS,
                             gate);
-            }, Duration.ofMillis(1), "the window's dump", gate);
+            }, Duration.ofMillis(1), "the window's snapshot", gate);
             assertEquals(previousStop.plusMillis(1), taken.window().begin());
             assertEquals(taken.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START).next());
             assertTrue(Files.exists(file));
@@ -370,7 +370,7 @@ class DumpCursorFailureTest {
         assertEquals(previousStop.plusMillis(1), Cursor.load(state, PID, START).next());
     }
 
-    /// A dump whose clone does not close leaves an earlier file at its name as it was, and the cursor where it was.
+    /// A snapshot whose clone does not close leaves an earlier file at its name as it was, and the cursor where it was.
     @Test
     void aDumpWhoseCloneDoesNotCloseLeavesTheEarlierFile() throws Exception {
         final AtomicBoolean failClose = new AtomicBoolean();
@@ -393,7 +393,7 @@ class DumpCursorFailureTest {
         }
     }
 
-    /// A `delta --out` over an earlier dump whose cursor cannot be saved, the state directory not writable, exits 1
+    /// A `delta --out` over an earlier snapshot whose cursor cannot be saved, the state directory not writable, exits 1
     /// naming the cursor save, and leaves the earlier file and the cursor as they were, with nothing beside them.
     @Test
     void aCursorThatCannotBeSavedLeavesTheEarlierOutFile() throws Exception {
@@ -420,8 +420,8 @@ class DumpCursorFailureTest {
         assertEquals(List.of("previous.jfr", "state"), names(dir));
     }
 
-    /// A dump that continues is a `full` with no cursor and a `delta` with one. When its cursor cannot be saved, the
-    /// earlier file and the cursor stay as they were, and the next one is a `delta` of the same start.
+    /// A snapshot that continues is a `full` with no cursor and a `delta` with one. When its cursor cannot be saved,
+    /// the earlier file and the cursor stay as they were, and the next one is a `delta` of the same start.
     @Test
     void aContinuingDumpThatDoesNotCountIsTakenAgainFromTheSameStart() throws Exception {
         final Path state = Files.createDirectory(dir.resolve("state"));
@@ -501,11 +501,11 @@ class DumpCursorFailureTest {
         assertEquals(List.of("first.jfr", "link.jfr", "state"), names(dir));
     }
 
-    /// A dump that counts replaces the earlier file at its name, and no kept copy of that file is left beside it.
+    /// A snapshot that counts replaces the earlier file at its name, and no kept copy of that file is left beside it.
     @Test
     void aDumpThatCountsReplacesTheEarlierFileAndKeepsNoCopy() throws Exception {
         final Path state = Files.createDirectory(dir.resolve("state"));
-        final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier dump");
+        final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier snapshot");
         try (final Jvm jvm = inProcess(recorder(new AtomicReference<>(WHOLE),
                      Collections.synchronizedList(new ArrayList<>())));
              final Recording recording = new Recording();
@@ -524,7 +524,7 @@ class DumpCursorFailureTest {
     @Test
     void anEarlierFileThatCannotBePutBackIsNamedWhereItIsKept() throws Exception {
         final Path out = Files.createDirectory(dir.resolve("out"));
-        final Path file = Files.writeString(out.resolve("previous.jfr"), "an earlier dump");
+        final Path file = Files.writeString(out.resolve("previous.jfr"), "an earlier snapshot");
         final FlightRecorderMXBean fr = ManagementFactory.getPlatformMXBean(FlightRecorderMXBean.class);
         final AtomicReference<Closeable> writable = new AtomicReference<>();
         final IOException failed;
@@ -548,7 +548,7 @@ class DumpCursorFailureTest {
         assertEquals(2, names.size(), names.toString());
         assertTrue(names.get(0).startsWith(".previous.jfr.") && names.get(0).endsWith(".keep"), names.toString());
         final Path kept = out.resolve(names.get(0));
-        assertEquals("an earlier dump", Files.readString(kept, StandardCharsets.UTF_8));
+        assertEquals("an earlier snapshot", Files.readString(kept, StandardCharsets.UTF_8));
         assertTrue(Chunks.scan(file).complete() > 0);
         // What the user reads must say where the earlier file is, to put it back by hand: in its own words, as the
         // filesystem's error may name both paths or neither.
@@ -556,15 +556,15 @@ class DumpCursorFailureTest {
         assertTrue(said.contains("could not be put back at " + file + "; it is kept at " + kept), said);
     }
 
-    /// A directory at the target is refused and kept as it was, whether the dump may replace an earlier file or not:
-    /// it is never renamed away to make room.
+    /// A directory at the target is refused and kept as it was, whether the snapshot may replace an earlier file or
+    /// not: it is never renamed away to make room.
     @Test
     void aDirectoryAtTheTargetIsRefusedAndKept() throws Exception {
         final Path target = Files.createDirectory(dir.resolve("existing-output"));
         Files.writeString(target.resolve("inside.txt"), "kept");
         for (final boolean replace : new boolean[] {true, false}) {
             final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(answersNothing(), "4242", new Jvm.Gate());
-            final Path part = Files.writeString(cleanup.temporary(target), "a new dump");
+            final Path part = Files.writeString(cleanup.temporary(target), "a new snapshot");
             final IOException refused = assertThrows(IOException.class, () -> cleanup.place(part, target, replace));
             // The line the user reads names the directory in plain words, not a rename between two hidden names.
             final String said = Live.failure(refused);
@@ -576,35 +576,35 @@ class DumpCursorFailureTest {
         assertEquals(List.of("inside.txt"), names(target));
     }
 
-    /// Stopped after the dump is in place and before it commits to its count, the shutdown hook puts the earlier file
-    /// back, or, with none, removes the new one.
+    /// Stopped after the snapshot is in place and before it commits to its count, the shutdown hook puts the earlier
+    /// file back, or, with none, removes the new one.
     @Test
     void aStopBeforeTheDumpCountsPutsTheEarlierFileBack() throws Exception {
-        final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier dump");
+        final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier snapshot");
         final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(answersNothing(), "4242", new Jvm.Gate());
-        cleanup.place(Files.writeString(cleanup.temporary(file), "a new dump"), file, true);
-        assertEquals("a new dump", Files.readString(file, StandardCharsets.UTF_8));
+        cleanup.place(Files.writeString(cleanup.temporary(file), "a new snapshot"), file, true);
+        assertEquals("a new snapshot", Files.readString(file, StandardCharsets.UTF_8));
         final ByteArrayOutputStream err = new ByteArrayOutputStream();
         cleanup.abandon(new PrintStream(err, true, StandardCharsets.UTF_8), Duration.ofSeconds(30));
         assertEquals("", err.toString(StandardCharsets.UTF_8));
-        assertEquals("an earlier dump", Files.readString(file, StandardCharsets.UTF_8));
+        assertEquals("an earlier snapshot", Files.readString(file, StandardCharsets.UTF_8));
 
         final Path fresh = dir.resolve("fresh.jfr");
         final Snapshot.Cleanup first = new Snapshot.Cleanup(answersNothing(), "4242", new Jvm.Gate());
-        first.place(Files.writeString(first.temporary(fresh), "a new dump"), fresh, true);
+        first.place(Files.writeString(first.temporary(fresh), "a new snapshot"), fresh, true);
         first.abandon(new PrintStream(err, true, StandardCharsets.UTF_8), Duration.ofSeconds(30));
         assertEquals("", err.toString(StandardCharsets.UTF_8));
         assertEquals(List.of("previous.jfr"), names(dir));
     }
 
-    /// Stopped after the dump committed to its count, the shutdown hook leaves the dump to it and waits: a count that
-    /// finishes in time leaves the new dump and nothing to say.
+    /// Stopped after the snapshot committed to its count, the shutdown hook leaves the snapshot to it and waits: a
+    /// count that finishes in time leaves the new snapshot and nothing to say.
     @Test
     void aStopAfterTheDumpCommittedWaitsForItsCount() throws Exception {
-        final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier dump");
+        final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier snapshot");
         final Jvm.Gate gate = new Jvm.Gate();
         final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(answersNothing(), "4242", gate);
-        cleanup.place(Files.writeString(cleanup.temporary(file), "a new dump"), file, true);
+        cleanup.place(Files.writeString(cleanup.temporary(file), "a new snapshot"), file, true);
         assertTrue(gate.commit());
         final ByteArrayOutputStream err = new ByteArrayOutputStream();
         final PrintStream to = new PrintStream(err, true, StandardCharsets.UTF_8);
@@ -614,28 +614,29 @@ class DumpCursorFailureTest {
         cleanup.counted(to);
         assertTrue(hook.join(Duration.ofMinutes(1)));
         assertEquals("", err.toString(StandardCharsets.UTF_8));
-        assertEquals("a new dump", Files.readString(file, StandardCharsets.UTF_8));
+        assertEquals("a new snapshot", Files.readString(file, StandardCharsets.UTF_8));
         assertEquals(List.of("previous.jfr"), names(dir));
     }
 
     /// A count that does not finish before the hook's time is up gets the earlier file named where it is kept.
     @Test
     void aStopAfterTheDumpCommittedNamesTheKeptFileWhenItsCountIsLate() throws Exception {
-        final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier dump");
+        final Path file = Files.writeString(dir.resolve("previous.jfr"), "an earlier snapshot");
         final Jvm.Gate gate = new Jvm.Gate();
         final Snapshot.Cleanup cleanup = new Snapshot.Cleanup(answersNothing(), "4242", gate);
-        cleanup.place(Files.writeString(cleanup.temporary(file), "a new dump"), file, true);
+        cleanup.place(Files.writeString(cleanup.temporary(file), "a new snapshot"), file, true);
         assertTrue(gate.commit());
         final ByteArrayOutputStream err = new ByteArrayOutputStream();
         cleanup.abandon(new PrintStream(err, true, StandardCharsets.UTF_8), Duration.ofMillis(200));
         final List<String> names = names(dir);
         assertEquals(2, names.size(), names.toString());
-        assertEquals("jfrq-live: the dump " + file + " was still moving its cursor after 200 ms; the earlier file is"
+        assertEquals("jfrq-live: the snapshot " + file + " was still moving its cursor after 200 ms; "
+                + "the earlier file is"
                 + " kept at " + dir.resolve(names.get(0)) + "\n", err.toString(StandardCharsets.UTF_8));
-        assertEquals("an earlier dump", Files.readString(dir.resolve(names.get(0)), StandardCharsets.UTF_8));
+        assertEquals("an earlier snapshot", Files.readString(dir.resolve(names.get(0)), StandardCharsets.UTF_8));
     }
 
-    /// The arguments of `jfrq-live <pid> <command>` dumping `recording` to `file`, with its cursor in `state`.
+    /// The arguments of `jfrq-live <pid> <command>` saving `recording` to `file`, with its cursor in `state`.
     private static String[] dump(final String command, final Recording recording, final Path state, final Path file) {
         return new String[] {PID, command, "--recording", recording.getName(), "--state", state.toString(), "--out",
             file.toString()};
@@ -756,7 +757,7 @@ class DumpCursorFailureTest {
         }
     }
 
-    /// Polls, up to a minute, until no dump in this JVM holds the cursor lock: the abandoned dump has ended.
+    /// Polls, up to a minute, until no snapshot in this JVM holds the cursor lock: the abandoned snapshot has ended.
     private static void awaitUnlocked(final Path state, final PrintStream err) throws IOException {
         final long deadlineNanos = System.nanoTime() + TimeUnit.MINUTES.toNanos(1);
         while (true) {
@@ -764,7 +765,7 @@ class DumpCursorFailureTest {
                 return;
             } catch (final OverlappingFileLockException e) {
                 if (System.nanoTime() - deadlineNanos > 0) {
-                    throw new AssertionError("the abandoned dump still holds the cursor lock after a minute", e);
+                    throw new AssertionError("the abandoned snapshot still holds the cursor lock after a minute", e);
                 }
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
             }

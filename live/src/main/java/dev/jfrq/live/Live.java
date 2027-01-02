@@ -38,10 +38,10 @@ import dev.jfrq.core.util.Durations;
 /**
  * {@code jfrq-live}: the loop that works on a running JVM. A live recording cannot be read
  * in place (its last chunk is open; see {@code docs/design/README.md} section 3), so each
- * question is asked of a dump: {@code full} for everything the recording holds,
- * {@code delta} for what happened since the previous dump, {@code again} for the previous
- * window once more. A cursor file per JVM remembers where the last dump stopped. Every
- * dump is followed by the span check (the file's chunk headers, against the window
+ * question is asked of a snapshot: {@code full} for everything the recording holds,
+ * {@code delta} for what happened since the previous snapshot, {@code again} for the previous
+ * window once more. A cursor file per JVM remembers where the last snapshot stopped. Every
+ * snapshot is followed by the span check (the file's chunk headers, against the window
  * that was asked for) and, after {@code --}, by the {@code jfrq} question to run on it.
  *
  * <pre>
@@ -96,7 +96,7 @@ public final class Live {
     }
 
     /**
-     * Writes one line ending in {@code '\n'}, never the platform separator, so a dump reads the
+     * Writes one line ending in {@code '\n'}, never the platform separator, so a snapshot reads the
      * same on every machine and {@code jfrq}'s own output below it is terminated identically.
      */
     static void line(final PrintStream stream, final String text) {
@@ -165,14 +165,14 @@ public final class Live {
                 throw new Args.UsageException("only full, delta and again take a jfrq command after --");
             }
             if (separator < argv.length && question.length == 0) {
-                throw new Args.UsageException("nothing after --: name the jfrq command to run on the dump");
+                throw new Args.UsageException("nothing after --: name the jfrq command to run on the snapshot");
             }
             if (command.equals("watch")) {
                 Dumps.refuseLinkedState(Dumps.stateDir(args), pid);
                 return new Watch(plan(pid, args, asks), out, err).run();
             }
             // Everything that can be checked without the JVM is checked before attaching: a typo
-            // costs no attach, no dump and no cursor move.
+            // costs no attach, no snapshot and no cursor move.
             final Path file = dumps ? dumpFile(args, pid, command) : null;
             if (dumps) {
                 Dumps.refuseStateFile("--out", file, Dumps.stateDir(args), pid);
@@ -271,7 +271,7 @@ public final class Live {
 
     /**
      * {@code --out}, or a name made from the pid, the command and the time to the millisecond;
-     * two default-named dumps in the same second are two files.
+     * two default-named snapshots in the same second are two files.
      */
     static Path dumpFile(final Args args, final String pid, final String command) {
         final Optional<String> out = args.option("out");
@@ -369,7 +369,7 @@ public final class Live {
 
     /** Words people reach for that name no command, each with the command that answers it. */
     private static final Map<String, String> MEANT = Map.of(
-            "dump", "'full' dumps everything recorded, 'delta' what came since the last dump",
+            "dump", "'full' saves everything recorded, 'delta' what came since the last snapshot",
             "record", "'start' starts a recording",
             "histogram", "'histo' takes a class histogram",
             "check", "'status' lists the recordings");
@@ -652,7 +652,7 @@ public final class Live {
     /**
      * What the recording was actually configured with. The operator is at the keyboard now
      * and this is the cheapest moment to answer "did my settings take effect"; the only
-     * other way is {@code jfrq info} on the first dump, one dump later.
+     * other way is {@code jfrq info} on the first snapshot, one snapshot later.
      */
     static String settingsLine(final String settings, final Map<String, String> sets) {
         final StringBuilder set = new StringBuilder();
@@ -705,7 +705,7 @@ public final class Live {
 
     /**
      * Stops the recording if it is running, then closes it. A recording that is not running
-     * (a stopped one, or the clone of a dump that was killed outright) is only closed:
+     * (a stopped one, or the clone of a snapshot that was killed outright) is only closed:
      * stopping it is an error the recorder would refuse, and it would stay behind.
      */
     private int stop(final Jvm jvm, final Args args) throws IOException {
@@ -742,11 +742,11 @@ public final class Live {
     private int dump(final Jvm jvm, final String command, final Args args, final String[] question, final Path file)
             throws IOException {
         final RecordingInfo r = Dumps.pick(jvm, args);
-        // A named --out is the caller's to replace; a default name never replaces an earlier dump.
+        // A named --out is the caller's to replace; a default name never replaces an earlier snapshot.
         final boolean replace = args.option("out").isPresent();
         final Dumps.Taken taken = Dumps.take(jvm, command, r, Dumps.stateDir(args), file, replace, err);
         // A question that answers in JSON owns standard output: a program reads it whole, so
-        // what the dump itself says goes to standard error instead of ahead of the document.
+        // what the snapshot itself says goes to standard error instead of ahead of the document.
         final PrintStream to = question.length > 0 && Main.answersInJson(question) ? err : out;
         Dumps.check(taken.snapshot(), taken.chunks(), taken.window(), command, r, jvm, to);
         line(to, cursorLine(taken.cursor()));

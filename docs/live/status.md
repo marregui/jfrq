@@ -1,10 +1,10 @@
 # jfrq-live status
 
-![The running JVM seals a chunk, jfrq-live takes a finished dump, and jfrq reads the file.](../images/jfrq-live.svg)
+![The running JVM seals a chunk, jfrq-live takes a finished snapshot, and jfrq reads the file.](../images/jfrq-live.svg)
 
 ## In one paragraph
 
-Check that a recording is running before taking its first dump. Reads the JVM recordings and the local cursor. The recording and cursor stay in place.
+Check that a recording is running before taking its first snapshot. Reads the JVM recordings and the local cursor. The recording and cursor stay in place.
 
 ## 1. When to use it
 
@@ -18,7 +18,7 @@ jfrq-live "$pid" status --recording docs
 
 <!-- Final-build capture: live-status. -->
 
-Read the ID, state and retention bounds. The cursor line shows whether a full or delta dump has set the next start.
+Read the ID, state and retention bounds. The cursor line shows whether a full or delta snapshot has set the next start.
 
 ## 3. Options
 
@@ -31,7 +31,7 @@ Read the ID, state and retention bounds. The cursor line shows whether a full or
 
 ## 4. What the numbers rest on
 
-The JVM supplies the recording state. A dump’s span comes from the finished chunk headers.
+The JVM supplies the recording state. A snapshot’s span comes from the finished chunk headers.
 
 ## 5. Limits
 

@@ -134,7 +134,7 @@ that start onwards. Durations entirely before the header start and time past the
 header end still count. Waits, locks, I/O and stalls identify the counted time outside
 the header span in text, HTML and JSON.
 
-For a live dump, the recording's boundaries come from the file written by `jfrq-live`.
+For a live snapshot, the recording's boundaries come from the file written by `jfrq-live`.
 Put `--from` and `--to` on the question after `--` to narrow the answer within that file.
 
 ```sh

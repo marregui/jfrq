@@ -148,7 +148,7 @@ public final class Main {
     }
 
     /**
-     * Runs a command from another program ({@code jfrq-live} runs one on each dump it
+     * Runs a command from another program ({@code jfrq-live} runs one on each snapshot it
      * takes) and returns the exit status without calling {@link System#exit}.
      */
     public static int run(final String[] argv, final PrintStream out, final PrintStream err) {
@@ -159,7 +159,7 @@ public final class Main {
      * Checks a question before there is a recording to ask it of: the command, every option
      * and the files they name, exactly as {@link #run(String[], PrintStream, PrintStream)}
      * will, with {@code recording} standing in as the file. {@code jfrq-live} calls this
-     * before it attaches, so a typo after {@code --} costs nothing: no dump, no cursor moved.
+     * before it attaches, so a typo after {@code --} costs nothing: no snapshot, no cursor moved.
      * One check is added, since {@code recording} is a file about to be written: a
      * {@code --baseline} naming it, or another recording given to {@code health} that is it, is a
      * usage error.
@@ -175,10 +175,11 @@ public final class Main {
         argv[1] = recording.toString();
         System.arraycopy(question, 1, argv, 2, question.length - 1);
         final Args args = parse(argv[0], Arrays.copyOfRange(argv, 1, argv.length));
-        // Before the rest: a recording that is the dump target would otherwise read as given twice.
+        // Before the rest: a recording that is the snapshot target would otherwise read as given twice.
         for (int i = 1; i < args.positional().size(); i++) {
             if (sameFile(Path.of(args.positional().get(i)), recording)) {
-                throw new Args.UsageException("Choose a different dump output file. This path is also an input to the "
+                throw new Args.UsageException("Choose a different snapshot output file. "
+                        + "This path is also an input to the "
                         + "question [file=" + args.positional().get(i) + "].");
             }
         }
@@ -188,7 +189,7 @@ public final class Main {
         // would replace the file it is compared with before either is read.
         final Optional<String> baseline = args.option("baseline");
         if (baseline.isPresent() && sameFile(Path.of(baseline.orElseThrow()), recording)) {
-            throw new Args.UsageException("Choose a different dump output file. This path is also an input to the "
+            throw new Args.UsageException("Choose a different snapshot output file. This path is also an input to the "
                     + "question [file=" + baseline.orElseThrow() + "].");
         }
     }
@@ -350,7 +351,7 @@ public final class Main {
      */
     private static Window window(final Args args, final Path recording) {
         final Window window = new Window(boundOrNull(args, "from"), boundOrNull(args, "to"));
-        // Found here, an empty or inverted window costs jfrq-live no dump and no cursor move.
+        // Found here, an empty or inverted window costs jfrq-live no snapshot and no cursor move.
         if (window.missesEveryFile()) {
             final Window.Bound empty = window.emptyEdgeOrNull();
             if (empty != null) {

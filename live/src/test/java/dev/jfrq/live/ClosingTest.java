@@ -17,7 +17,7 @@ class ClosingTest {
     /// A step that fails with an exception is suppressed into the failure that started the cleanup.
     @Test
     void aFailedStepIsSuppressedIntoThePrimary() {
-        final IOException primary = new IOException("the dump failed");
+        final IOException primary = new IOException("the snapshot failed");
         final IOException close = new IOException("close failed");
         Closing.after(primary, () -> {
             throw close;
@@ -33,7 +33,7 @@ class ClosingTest {
     /// An `Error` from a step is not dropped into the primary: it is thrown, and carries the primary.
     @Test
     void anErrorFromAStepWinsAndCarriesThePrimary() {
-        final IOException primary = new IOException("the dump failed");
+        final IOException primary = new IOException("the snapshot failed");
         final OutOfMemoryError oom = new OutOfMemoryError("close");
         final OutOfMemoryError thrown = assertThrows(OutOfMemoryError.class, () -> Closing.after(primary, () -> {
             throw oom;
@@ -43,7 +43,7 @@ class ClosingTest {
         assertArrayEquals(new Throwable[0], primary.getSuppressed());
     }
 
-    /// The chain the dump's cleanup keeps: the first failure, unless a later one is an `Error` and it is not.
+    /// The chain the snapshot's cleanup keeps: the first failure, unless a later one is an `Error` and it is not.
     @Test
     void theChainKeepsTheFirstFailureUnlessAnErrorFollows() {
         final IOException first = new IOException("first");

@@ -1,6 +1,6 @@
 # jfrq-live growth
 
-![The running JVM seals a chunk, jfrq-live takes a finished dump, and jfrq reads the file.](../images/jfrq-live.svg)
+![The running JVM seals a chunk, jfrq-live takes a finished snapshot, and jfrq reads the file.](../images/jfrq-live.svg)
 
 ## In one paragraph
 

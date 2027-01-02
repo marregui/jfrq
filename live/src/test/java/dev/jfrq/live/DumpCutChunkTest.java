@@ -36,9 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// A dump whose stream arrives with its first chunk cut short and whole chunks behind it: the cut chunk is damage,
-/// never a chunk, wherever the cut falls, so the dump holds no complete chunk ahead of its damage and is refused. The
-/// dumps are of this JVM's own recorder, through a stand-in for the connection that cuts the stream.
+/// A snapshot whose stream arrives with its first chunk cut short and whole chunks behind it: the cut chunk is damage,
+/// never a chunk, wherever the cut falls, so the snapshot holds no complete chunk ahead of its damage and is refused.
+/// The snapshots are of this JVM's own recorder, through a stand-in for the connection that cuts the stream.
 class DumpCutChunkTest {
 
     // The JFR 2.0 chunk header: the last constant pool's offset at byte 16, the metadata's at 24, flags at 67.

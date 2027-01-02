@@ -62,7 +62,8 @@ class WatchTest {
     @TempDir
     Path dir;
 
-    /// A short watch leaves every window's dump, answer and histogram, the samples and the summary, and ends by itself.
+    /// A short watch leaves every window's snapshot, answer and histogram, the samples and the summary, and ends by
+    /// itself.
     @Test
     void aWatchLeavesItsFilesAndEndsByItself() throws Exception {
         final String name = "watch-test-" + System.nanoTime();
@@ -120,8 +121,8 @@ class WatchTest {
         }
     }
 
-    /// A window whose cursor cannot be saved, the state directory not writable, is reported with no dump, and no file
-    /// is left under its name to be taken for its dump.
+    /// A window whose cursor cannot be saved, the state directory not writable, is reported with no snapshot, and no
+    /// file is left under its name to be taken for its snapshot.
     @Test
     void aWindowWhoseCursorCannotBeSavedLeavesNoDump() throws Exception {
         final String name = "watch-cursor-" + System.nanoTime();
@@ -139,7 +140,7 @@ class WatchTest {
                         state.toString(), "--out", out.toString());
             }
             final String summary = Files.readString(out.resolve("summary.txt"), StandardCharsets.UTF_8);
-            assertTrue(summary.contains("window 1 has no dump (the cursor could not be saved to "), summary);
+            assertTrue(summary.contains("window 1 has no snapshot (the cursor could not be saved to "), summary);
             final List<String> files = new ArrayList<>();
             try (final Stream<Path> list = Files.list(out)) {
                 list.forEach(p -> files.add(p.getFileName().toString()));
@@ -281,8 +282,8 @@ class WatchTest {
         }
     }
 
-    /// A step after the dump that fails (here the answer's file cannot be created) keeps the window: the cursor is past
-    /// its dump, so its row, its dump and the failure are in the summary, and the watch exits 1.
+    /// A step after the snapshot that fails (here the answer's file cannot be created) keeps the window: the cursor is
+    /// past its snapshot, so its row, its snapshot and the failure are in the summary, and the watch exits 1.
     @Test
     void aFailureAfterTheDumpKeepsTheWindow() throws Exception {
         final String name = "watch-after-" + System.nanoTime();
@@ -307,7 +308,7 @@ class WatchTest {
             assertEquals(1, status, text);
             final String summary = Files.readString(out.resolve("summary.txt"), StandardCharsets.UTF_8);
             assertTrue(summary.contains("Summary    1 window, "), summary);
-            assertTrue(summary.contains("window 1 failed after its dump ("), summary);
+            assertTrue(summary.contains("window 1 failed after its snapshot ("), summary);
             assertTrue(summary.contains(", with 1 of 1 windows failed"), summary);
             final List<String> files = new ArrayList<>();
             try (final Stream<Path> list = Files.list(out)) {
@@ -319,15 +320,15 @@ class WatchTest {
         }
     }
 
-    /// A window whose dump is refused (it holds no complete chunk) is a failed row with no dump, and the next window's
-    /// delta asks for the same start, so it covers the refused window's time.
+    /// A window whose snapshot is refused (it holds no complete chunk) is a failed row with no snapshot, and the next
+    /// window's delta asks for the same start, so it covers the refused window's time.
     @Test
     void aRefusedDumpLeavesItsTimeToTheNextWindow() throws Exception {
         final String name = "watch-refused-" + System.nanoTime();
         assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
         try {
             final AtomicReference<DumpCursorFailureTest.Cut> cut = new AtomicReference<>();
-            // Only the first window's dump is cut.
+            // Only the first window's snapshot is cut.
             cut.set(whole -> {
                 cut.set(DumpCursorFailureTest.WHOLE);
                 return DumpCursorFailureTest.HEADER_ONLY.apply(whole);
@@ -354,9 +355,9 @@ class WatchTest {
             final String text = bytes.toString(StandardCharsets.UTF_8);
             assertEquals(1, status, text);
             final String summary = Files.readString(out.resolve("summary.txt"), StandardCharsets.UTF_8);
-            assertTrue(summary.contains("window 1 has no dump ("), summary);
-            // The refusal names the window's file only as left as it was, never as the dump that held nothing.
-            assertTrue(summary.contains("the new dump holds no complete chunk"), summary);
+            assertTrue(summary.contains("window 1 has no snapshot ("), summary);
+            // The refusal names the window's file only as left as it was, never as the snapshot that held nothing.
+            assertTrue(summary.contains("the new snapshot holds no complete chunk"), summary);
             assertTrue(summary.contains(".jfr was left as it was"), summary);
             assertTrue(summary.contains("window 2's delta covers its time"), summary);
             final String begin = previousStop.plusMillis(1).toString();
@@ -366,17 +367,17 @@ class WatchTest {
         }
     }
 
-    /// A watch whose first window meets another process's first dump of the same JVM waits for it, and takes its window
-    /// from the cursor that dump left: the two windows abut, and nothing the recording kept is dumped twice.
+    /// A watch whose first window meets another process's first snapshot of the same JVM waits for it, and takes its
+    /// window from the cursor that snapshot left: the two windows abut, and nothing the recording kept is saved twice.
     @Test
     void aFirstWindowContinuesFromADumpThatWasAheadOfIt() throws Exception {
         final Path file = dir.resolve("theirs.jfr");
         final Contest contest = contest(file);
         assertTrue(contest.said().startsWith("stop "), contest.said());
         final Instant theirStop = Instant.parse(contest.said().substring("stop ".length()));
-        // The watch asked the recorder for what followed their dump, not for everything again.
+        // The watch asked the recorder for what followed their snapshot, not for everything again.
         assertEquals(List.of(theirStop.plusMillis(1).toString()), contest.starts(), contest.text());
-        assertTrue(contest.text().contains("(since the previous dump)"), contest.text());
+        assertTrue(contest.text().contains("(since the previous snapshot)"), contest.text());
         assertFalse(contest.text().contains("(everything the recording kept)"), contest.text());
         // The saved cursor is the watch's: its window began where theirs ended.
         final Cursor saved = Cursor.load(contest.state(), PID, DumpCursorFailureTest.START);
@@ -388,11 +389,11 @@ class WatchTest {
         assertTrue(theirs.endNanos() <= ours.startNanos(), theirs + "\n" + ours);
     }
 
-    /// The same meeting where the other dump cannot be put at its name: it does not count and leaves no cursor, so the
-    /// watch's first window is everything the recording holds.
+    /// The same meeting where the other snapshot cannot be put at its name: it does not count and leaves no cursor, so
+    /// the watch's first window is everything the recording holds.
     @Test
     void aFirstWindowIsEverythingWhenTheDumpAheadOfItWasNotPublished() throws Exception {
-        // A directory at the dump's name: the stream is whole, and the move into place is refused.
+        // A directory at the snapshot's name: the stream is whole, and the move into place is refused.
         final Contest contest = contest(Files.createDirectory(dir.resolve("theirs.jfr")));
         assertEquals("failed", contest.said());
         assertEquals(List.of("-"), contest.starts(), contest.text());
@@ -420,9 +421,11 @@ class WatchTest {
                     "--out", out.toString())).get(1, TimeUnit.MINUTES);
             assertEquals(1, watch.status(), watch.err());
             final String summary = Files.readString(out.resolve("summary.txt"), StandardCharsets.UTF_8);
-            assertTrue(summary.contains("window 1 has no dump (another jfrq-live still held the cursor lock"), summary);
+            assertTrue(summary.contains("window 1 has no snapshot ("
+                    + "another jfrq-live still held the cursor lock"), summary);
             // The watch went on: a later window was tried as well, and the time ran out as on any watch.
-            assertTrue(summary.contains("window 2 has no dump (another jfrq-live still held the cursor lock"), summary);
+            assertTrue(summary.contains("window 2 has no snapshot ("
+                    + "another jfrq-live still held the cursor lock"), summary);
             assertTrue(summary.contains(": the time was up, with "), summary);
             assertFalse(watch.out().contains("no longer answers"), watch.out());
         } finally {
@@ -431,19 +434,19 @@ class WatchTest {
         }
     }
 
-    /// A dump that got the lock late and then ran out of the watch's time is put down to the wait as well: this JVM is
-    /// healthy, and nothing says it did not answer.
+    /// A snapshot that got the lock late and then ran out of the watch's time is put down to the wait as well: this JVM
+    /// is healthy, and nothing says it did not answer.
     @Test
     void aDumpOutOfTimeAfterALockWaitDoesNotBlameTheJvm() throws Exception {
         final Path out = dir.resolve("late");
         final CountDownLatch never = new CountDownLatch(1);
-        // The dump holds the lock and is still reading when the time is up; its interrupt ends it.
+        // The snapshot holds the lock and is still reading when the time is up; its interrupt ends it.
         final FlightRecorderMXBean slow = DumpCursorFailureTest.recorder(new AtomicReference<>(whole -> {
             try {
                 assertFalse(never.await(1, TimeUnit.MINUTES));
             } catch (final InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new IOException("the dump was given up on", e);
+                throw new IOException("the snapshot was given up on", e);
             }
             return whole;
         }), Collections.synchronizedList(new ArrayList<>()));
@@ -485,7 +488,7 @@ class WatchTest {
             assertTrue(holder.waitFor(30, TimeUnit.SECONDS));
         }
         final String text = bytes.toString(StandardCharsets.UTF_8);
-        assertTrue(text.contains("window 1 has no dump (the dump was not finished after "), text);
+        assertTrue(text.contains("window 1 has no snapshot (the snapshot was not finished after "), text);
         assertTrue(text.contains(" of it spent waiting for another jfrq-live to release the cursor lock"), text);
         assertTrue(text.contains(": the time was up, with 1 of 1 windows failed"), text);
         assertFalse(text.contains("did not answer") || text.contains("no longer answers"), text);
@@ -497,7 +500,7 @@ class WatchTest {
     }
 
     /// Another process's first `full` to `file` holds the cursor lock, its cursor not written, when a watch of one
-    /// window reaches its dump; the other dump is released once the watch says it waits for the lock.
+    /// window reaches its snapshot; the other snapshot is released once the watch says it waits for the lock.
     private Contest contest(final Path file) throws Exception {
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Path out = dir.resolve("ours");
@@ -510,7 +513,7 @@ class WatchTest {
                     .redirectError(ProcessBuilder.Redirect.INHERIT).start();
             try (final BufferedReader said = new BufferedReader(new InputStreamReader(other.getInputStream(),
                          StandardCharsets.UTF_8))) {
-                assertEquals("dumping", line(said, other));
+                assertEquals("saving", line(said, other));
                 final List<String> starts = Collections.synchronizedList(new ArrayList<>());
                 final FlightRecorderMXBean recorder = DumpCursorFailureTest.recorder(
                         new AtomicReference<>(DumpCursorFailureTest.WHOLE), starts);

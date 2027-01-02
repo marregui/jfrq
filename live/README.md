@@ -1,6 +1,6 @@
 # jfrq-live
 
-Take a finished JFR dump from a running JVM and ask a `jfrq` question of it.
+Take a finished JFR snapshot from a running JVM and ask a `jfrq` question of it.
 The [live guide](../docs/LIVE.md) covers the target JVM requirements, the
 recording sequence, the cursor and the commands.
 
@@ -21,7 +21,7 @@ directory to your path to use the live guide's commands from another directory.
 ```
 Live.java      the command line: parsing, the commands, the span check
 Jvm.java       attach to the process, connect to its FlightRecorderMXBean
-Snapshot.java  one dump: clone, stop, stream the window, close
+Snapshot.java  one snapshot: clone, stop, stream the window, close
 Cursor.java    the per-JVM state file: next delta start, last window
 Window.java    optional start and exclusive end for chunk selection
 ```

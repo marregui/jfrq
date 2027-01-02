@@ -26,7 +26,7 @@ class WatchOutputTest {
     @TempDir
     Path dir;
 
-    /// An unwritable summary fails the otherwise successful watch and leaves its existing dump and samples.
+    /// An unwritable summary fails the otherwise successful watch and leaves its existing snapshot and samples.
     @Test
     void aDirectoryInPlaceOfTheSummaryFailsTheWatch() throws Exception {
         final String pid = Long.toString(ProcessHandle.current().pid());

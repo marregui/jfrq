@@ -66,7 +66,7 @@ that sticks out of the last chunk (a safepoint the final rotation ends a millise
 late) is clipped by the analyses like a wait that began before the recording.
 The span is not taken from `jdk.ActiveRecording`: a JVM usually runs a continuous
 recording next to an on-demand one, and the on-demand file carries `jdk.ActiveRecording`
-events for both. Anchored on the earliest recording start, a one-second dump took the
+events for both. Anchored on the earliest recording start, a one-second snapshot took the
 age of the continuous recording as its span, and every rate was divided by it.
 
 The headers also say whether the file is whole. A chunk whose declared size runs past
@@ -143,7 +143,7 @@ page always did, and lists only the threads that stalled, most stalled first, bo
 line's to say ([stalls.md, section 3](stalls.md#3-sampling-cadence-is-measured-not-assumed)). The same run is 93 lines.
 
 Times are UTC, and say so: the report header prints an ISO instant, `jfrq-live` its clock
-times as `12:23:21.688Z`, and a dump's default file name is stamped in UTC. A recording is
+times as `12:23:21.688Z`, and a snapshot's default file name is stamped in UTC. A recording is
 read on other machines and next to other tools' output, where a clock time without a
 zone is ambiguous.
 
@@ -163,9 +163,9 @@ zone is ambiguous.
 - **Still being written** (a live recording copied from under the JVM): refused. When
   complete chunks precede the open one, the message gives the size to truncate the file
   to; when the open chunk is the only one there is nothing to keep, and the message says
-  to dump the recording instead. The JDK parser would otherwise poll, without a timeout,
+  to save the recording instead. The JDK parser would otherwise poll, without a timeout,
   for the chunk to finish; see [section 1](#1-one-pass-several-sinks). Questioning a running JVM is what `jfrq-live`
-  is for ([LIVE.md](../LIVE.md)): it takes windowed dumps, which are finished files.
+  is for ([LIVE.md](../LIVE.md)): it takes windowed snapshots, which are finished files.
 - **Damaged inside a chunk** (the framing holds, the bytes within it do not): the JDK
   parser ends the stream quietly on an `IOException` (the data runs out, a size exceeds
   what is left, a constant pool entry does not parse), and the answer stands on the events
@@ -203,8 +203,8 @@ zone is ambiguous.
   complete chunk, cut inside the next header, and junk. The live-file refusal is tested
   on a copy of a real repository chunk taken while the JVM is writing it.
 - The two-recordings span and the safepoint-by-VM-operation cases are tested on
-  recordings made for them: an on-demand recording dumped while an older one runs, and
-  two hundred parked threads dumped with `SafepointEnd` disabled.
+  recordings made for them: an on-demand recording saved while an older one runs, and
+  two hundred parked threads recorded with `SafepointEnd` disabled.
 - `health`'s evacuation-failure finding needs a heap with no room left, which the test
   JVM does not have: the test starts a JVM of its own with a 48 MB heap held nearly full,
   records it, and checks the count of failed collections against the file's own `gcId`s.
@@ -407,7 +407,7 @@ parse within run-to-run variation for both (58 pause events against 277 thousand
 ```
 core/         the analyses, one pass over the file, no dependencies
 cli/          the jfrq command: argument parsing and text rendering
-live/         the jfrq-live command: dumps from a running JVM, the cursor, the span check; watch, histo, growth
+live/         the jfrq-live command: snapshots from a running JVM, the cursor, the span check; watch, histo, growth
 netty-demo/   the demo service and its scenarios
 docs/         README.md (the index), TUTORIAL.md, USAGE.md, RECORDING.md, LIVE.md, JSON.md;
               design/ holds the design: README.md and one file per command
@@ -420,4 +420,4 @@ config/       the Checkstyle rule set (unused imports only)
 
 - [Choose a command](../README.md#1-choose-a-question)
 - [Inspect the JSON contract](../JSON.md)
-- [Understand live dumps and the cursor](../LIVE.md)
+- [Understand live snapshots and the cursor](../LIVE.md)

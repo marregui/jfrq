@@ -28,7 +28,7 @@ Choose the command that answers your question, then check what its numbers rest 
 | Open a recording for the first time | [Quick start](../README.md#quick-start), then [`info`](commands/info.md). |
 | Diagnose an event loop on a known fixture | [Netty tutorial](TUTORIAL.md) for four reproducible conditions and the evidence each leaves. |
 | Capture a missing event or lower a threshold | [Recording guide](RECORDING.md) for JFR settings and recommended thresholds. |
-| Inspect a JVM that is still running | [Live guide](LIVE.md) for attaching, taking a dump or following successive windows. |
+| Inspect a JVM that is still running | [Live guide](LIVE.md) for attaching, taking a snapshot or following successive windows. |
 | Set a time window or choose an output format | [Usage reference](USAGE.md) for shared flags, argument forms and exit status. |
 | Automate a report | [JSON reference](JSON.md) for the schema, field units and compatibility. |
 | Work on the detectors | [Design notes](design/README.md) for the read pass and the evidence model of each command. |

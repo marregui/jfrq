@@ -1,6 +1,6 @@
 # jfrq-live start
 
-![The running JVM seals a chunk, jfrq-live takes a finished dump, and jfrq reads the file.](../images/jfrq-live.svg)
+![The running JVM seals a chunk, jfrq-live takes a finished snapshot, and jfrq reads the file.](../images/jfrq-live.svg)
 
 ## In one paragraph
 
@@ -34,11 +34,11 @@ Read the recording ID, then the settings line. The settings line lists the templ
 
 ## 4. What the numbers rest on
 
-The JVM supplies the recording state. A dump’s span comes from the finished chunk headers.
+The JVM supplies the recording state. A snapshot’s span comes from the finished chunk headers.
 
 ## 5. Limits
 
-A short retention bound can remove older data before you take a dump.
+A short retention bound can remove older data before you take a snapshot.
 
 ## Where next
 

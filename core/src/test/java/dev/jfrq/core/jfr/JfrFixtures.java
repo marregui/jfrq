@@ -52,7 +52,7 @@ public final class JfrFixtures {
 
     /**
      * Records {@code first}, then applies {@code change} to the running recording and records
-     * {@code second}: a file of at least two chunks whose settings differ between them. A dump of
+     * {@code second}: a file of at least two chunks whose settings differ between them. A snapshot of
      * a running recording ends its chunk, so the change lands in the next one.
      */
     public static Path recordTwoChunks(

@@ -1,10 +1,10 @@
 # jfrq-live delta
 
-![The running JVM seals a chunk, jfrq-live takes a finished dump, and jfrq reads the file.](../images/jfrq-live.svg)
+![The running JVM seals a chunk, jfrq-live takes a finished snapshot, and jfrq reads the file.](../images/jfrq-live.svg)
 
 ## In one paragraph
 
-Take a successive dump after a successful `full` or `delta`. Writes a dump from the saved cursor and advances the cursor after validation.
+Take a successive snapshot after a successful `full` or `delta`. Writes a snapshot from the saved cursor and advances the cursor after validation.
 
 ## 1. When to use it
 
@@ -24,15 +24,15 @@ Compare the requested window with the span of the finished chunks. Read the lock
 
 | Option | What it does |
 |---|---|
-| `--out FILE` | the dump file, replacing it (default <pid>-<command>-<HHmmss.SSS>Z.jfr here, UTC, never replaced) |
+| `--out FILE` | the snapshot file, replacing it (default <pid>-<command>-<HHmmss.SSS>Z.jfr here, UTC, never replaced) |
 | `--recording ID\|NAME` | which recording, when the JVM runs more than one; a name two recordings share is an error: use the id |
-| `--state DIR` | where cursors are kept (default ~/.jfrq/live); the cursor the dump reads and moves |
+| `--state DIR` | where cursors are kept (default ~/.jfrq/live); the cursor the snapshot reads and moves |
 | `--help` | Show help and exit. Short form: -h. |
 | `--version` | print the version and exit |
 
 ## 4. What the numbers rest on
 
-The JVM supplies the recording state. A dump’s span comes from the finished chunk headers.
+The JVM supplies the recording state. A snapshot’s span comes from the finished chunk headers.
 
 ## 5. Limits
 

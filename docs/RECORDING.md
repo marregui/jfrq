@@ -47,7 +47,7 @@ With `-XX:NativeMemoryTracking=summary`, health can show committed memory by cat
 
 ## 4. A JVM that is still running
 
-Ask a running JVM for a finished dump. Its active chunk is still being written. [The live guide](LIVE.md) covers starting a recording, choosing a bounded window and asking a question of the dump.
+Ask a running JVM for a finished snapshot. Its active chunk is still being written. [The live guide](LIVE.md) covers starting a recording, choosing a bounded window and asking a question of the snapshot.
 
 ## Where next
 
