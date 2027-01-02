@@ -7,9 +7,11 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -29,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// The filters and the line numbers of `hot`, `procs`, `waits` and `alloc`, on one recording made once for the
+/// The filters and the line numbers of `hot`, `procs`, `waits` and `alloc`, on one recording shared by the
 /// class: two threads of one family and a single thread spin, the single thread allocates two classes and
 /// starts a process, a starter thread starts three from three methods, and a waiter waits short and long.
 class FiltersTest {
@@ -39,6 +41,11 @@ class FiltersTest {
     private static final String PROBES = "probe-*-thread-*";
     /// A wait at least this long is long; the waiter's short waits are far below it, its long ones above.
     private static final Duration LONG_WAIT = Duration.ofMillis(20);
+    /// The threads whose samples the tests count, each of which spins 300 ms.
+    private static final Set<String> SAMPLED = Set.of("probe-1-thread-1", "probe-2-thread-1", SINGLE);
+    /// The JVM promises no sample to a thread, and on a machine at twice its load one of these had none. Each
+    /// recording takes about half a second: ten in a row without all three threads is a defect, not load.
+    private static final int MAX_RECORDINGS = 10;
 
     @TempDir
     static Path dir;
@@ -100,9 +107,37 @@ class FiltersTest {
     static final class Gate {
     }
 
+    /// Records until each of the [#SAMPLED] threads has a sample, so the tests count samples on a busy machine too.
     @BeforeAll
-    static void record() throws Exception {
-        recording = dir.resolve("filters.jfr");
+    static void recordUntilEveryThreadIsSampled() throws Exception {
+        Set<String> sampled = Set.of();
+        for (int i = 1; i <= MAX_RECORDINGS; i++) {
+            recording = dir.resolve("filters-" + i + ".jfr");
+            record();
+            sampled = sampledThreads();
+            if (sampled.containsAll(SAMPLED)) {
+                return;
+            }
+        }
+        throw new AssertionError("no recording sampled every thread [recordings=" + MAX_RECORDINGS + ", last="
+                + sampled + "]");
+    }
+
+    /// The names of the threads with an execution sample in the recording.
+    private static Set<String> sampledThreads() throws IOException {
+        final Set<String> names = new HashSet<>();
+        for (final RecordedEvent e : RecordingFile.readAllEvents(recording)) {
+            if (e.getEventType().getName().equals("jdk.ExecutionSample")) {
+                final RecordedThread thread = e.getThread("sampledThread");
+                if (thread != null && thread.getJavaName() != null) {
+                    names.add(thread.getJavaName());
+                }
+            }
+        }
+        return names;
+    }
+
+    private static void record() throws Exception {
         // A wait that times out inside the fixture's threads is recorded here and failed on below.
         final Queue<String> stuck = new ConcurrentLinkedQueue<>();
         try (final Recording r = new Recording()) {
