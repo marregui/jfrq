@@ -15,21 +15,11 @@ import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.Stack;
 import dev.jfrq.core.model.ThreadRef;
 
-/**
- * Field access on {@link RecordedEvent} with the JFR quirks handled in one place:
- * timestamps are exposed as epoch nanoseconds; missing values become {@code null} or a
- * sentinel rather than an exception. (The other quirk, sampler events naming their thread
- * {@code sampledThread} where every other event says {@code eventThread}, is resolved once
- * per event type by {@link Interner#thread(RecordedEvent)}.) No method keeps the event.
- *
- * <p>Fields are named by {@link Fields} tag. Whether the event's type has one is a bit of
- * a mask resolved once per type ({@link Interner#fields}), not a by-name scan per event.
- * The consumer API offers no access by index, so reading the value is still one by-name
- * scan ({@code getValue}); the typed getters ({@code getThread}, {@code getClass},
- * {@code getString}, {@code getStackTrace}) would scan twice, once to check the declared
- * type and once to read, so they are called only when {@code getValue} returns
- * {@code null} or an unexpected type, which keeps their result and their exceptions.
- */
+/// Reads the fields of an event, and answers with a fallback where its type lacks one (R43). No method keeps the
+/// event.
+///
+/// The JDK's `getThread`, `getClass`, `getString` and `getStackTrace` look a field up twice, `getValue` once: they are
+/// called only for a value that is `null` or of an unexpected type, which keeps their result and their exceptions (P3).
 public final class Events {
 
     private Events() {
@@ -53,10 +43,7 @@ public final class Events {
         return new Interval(start, Math.max(start, end));
     }
 
-    /**
-     * A thread-valued field such as {@link Fields#PREVIOUS_OWNER} resolved through the interner's
-     * identity cache, or {@code null}. The event's own thread is {@link Interner#thread(RecordedEvent)}.
-     */
+    /// A thread-valued field, or `null`. The event's own thread is [Interner#thread(RecordedEvent)].
     public static ThreadRef thread(@Transient final RecordedEvent e, final int field, final Interner interner) {
         if (!has(e, field, interner)) {
             return null;
@@ -66,7 +53,7 @@ public final class Events {
         return interner.thread(v instanceof RecordedThread t ? t : e.getThread(name));
     }
 
-    /** The event's stack, canonicalised through {@code interner}. */
+    /// The event's stack, or the empty one.
     public static Stack stack(@Transient final RecordedEvent e, final Interner interner) {
         if (!has(e, Fields.STACK_TRACE, interner)) {
             return interner.stack(null);
@@ -75,21 +62,14 @@ public final class Events {
         return interner.stack(v instanceof RecordedStackTrace t ? t : e.getStackTrace());
     }
 
-    /**
-     * Whether a {@code jdk.ThreadStart} is native code attaching its thread to the JVM: it names
-     * no starting thread and has no stack, given as {@code parent} and {@code stack}. False in a
-     * file without the {@code parentThread} field, which cannot tell: an older JDK's start is
-     * not an attach.
-     */
+    /// Whether a `jdk.ThreadStart` is native code that attaches its thread (R44). An older JDK's event has no
+    /// `parentThread` and cannot tell.
     public static boolean isAttach(@Transient final RecordedEvent e, final ThreadRef parent, final Stack stack,
                                    final Interner interner) {
         return has(e, Fields.PARENT_THREAD, interner) && parent == null && stack.isEmpty();
     }
 
-    /**
-     * The JVM name of a class-valued field ({@code [B}, {@code java.lang.Object}) resolved
-     * through the interner's identity cache, or {@code null}.
-     */
+    /// The JVM name of a class-valued field (`[B`, `java.lang.Object`), or `null`.
     public static String className(@Transient final RecordedEvent e, final int field, final Interner interner) {
         if (!has(e, field, interner)) {
             return null;
@@ -104,19 +84,21 @@ public final class Events {
         return has(e, field, interner) ? e.getLong(Fields.nameOf(field)) : fallback;
     }
 
-    /**
-     * A timespan field in nanoseconds, whatever unit the recording stores it in (GC pause sums
-     * are in ticks), or {@code fallback}. A span too long for a {@code long} of nanoseconds is
-     * {@link Long#MAX_VALUE}: {@code Thread.sleep(Long.MAX_VALUE)} records its {@code time} as
-     * {@code ChronoUnit.FOREVER}, which {@code toNanos} cannot hold.
-     */
+    /// A timespan in nanoseconds, whatever unit the file keeps it in (R43).
     public static long durationNanosOr(@Transient final RecordedEvent e, final int field, final long fallback,
             final Interner interner) {
         if (!has(e, field, interner)) {
             return fallback;
         }
         final Duration d = e.getDuration(Fields.nameOf(field));
-        return d.compareTo(LONGEST_NANOS) >= 0 ? Long.MAX_VALUE : d.toNanos();
+        if (d.getSeconds() == Long.MIN_VALUE) {
+            // How the JDK hands out a timespan that was written without a value.
+            return fallback;
+        }
+        if (d.compareTo(LONGEST_NANOS) >= 0) {
+            return Long.MAX_VALUE;
+        }
+        return d.compareTo(LONGEST_NANOS.negated()) <= 0 ? -Long.MAX_VALUE : d.toNanos();
     }
 
     private static final Duration LONGEST_NANOS = Duration.ofNanos(Long.MAX_VALUE);
@@ -142,7 +124,7 @@ public final class Events {
         return s == null ? fallback : s;
     }
 
-    /** Presence comes from the interner's per-type mask, not a by-name scan per event. */
+    /// Whether the event's type has the field, from a mask kept per type (P3).
     private static boolean has(@Transient final RecordedEvent e, final int field, final Interner interner) {
         return (interner.fields(e) & Fields.bit(field)) != 0;
     }

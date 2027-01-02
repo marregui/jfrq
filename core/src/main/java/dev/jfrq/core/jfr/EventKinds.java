@@ -7,18 +7,11 @@ import java.util.Set;
 
 import dev.jfrq.core.coll.ObjLongHashMap;
 
-/**
- * The event types the analyses read, as dense {@code int} tags (G-1.10). {@link JfrReader}
- * resolves a type's tag once per {@code EventType} object and hands it to every sink with
- * the event, so the per-event path switches on an {@code int} instead of matching the
- * type name (G-2.2).
- *
- * <p>Invariant other code depends on: the tags are dense, start at 0, are chained
- * {@code + 1}, and {@link #COUNT} is last; {@link #NAMES} is indexed by tag (G-1.9).
- */
+/// The event types the analyses read, as tags: the reader resolves a type once, and the sinks switch on an `int`. The
+/// tags are dense from 0 and [#COUNT] is last; the name table is indexed by them (R45).
 public final class EventKinds {
 
-    /** An event type no analysis reads; {@code jfrq info} still counts it. */
+    /// A type no analysis reads.
     public static final int UNKNOWN = -1;
 
     public static final int ACTIVE_SETTING = 0;
@@ -118,28 +111,24 @@ public final class EventKinds {
     private EventKinds() {
     }
 
-    /**
-     * Whether events of {@code kind} describe the recording rather than happen in it: the JVM
-     * writes them at a chunk's start or end (settings, GC and heap configuration, OS and JVM,
-     * the JVM's flags), so a window that starts inside a chunk still reads them. Asked once per
-     * event type.
-     */
+    /// Whether events of `kind` describe the recording rather than happen in it, so that a window does not leave them
+    /// out (R26, R45).
     public static boolean isContext(final int kind) {
         return kind == ACTIVE_SETTING || kind == GC_CONFIGURATION || kind == GC_HEAP_CONFIGURATION
                 || kind == OS_INFORMATION || kind == JVM_INFORMATION || kind == UNSIGNED_LONG_FLAG;
     }
 
-    /** The tag for a JFR event type name, or {@link #UNKNOWN}. */
+    /// The tag of an event type's name, or [#UNKNOWN].
     public static int kindOf(final String eventTypeName) {
         return (int) BY_NAME.get(eventTypeName);
     }
 
-    /** The JFR event type name of a tag. */
+    /// The name of a tag.
     public static String nameOf(final int kind) {
         return NAMES[kind];
     }
 
-    /** The names of the given tags, for {@link JfrReader.Sink#eventTypes()}. */
+    /// The names of the tags, for [JfrReader.Sink#eventTypes()].
     public static Set<String> names(final int... kinds) {
         final String[] names = new String[kinds.length];
         for (int i = 0; i < kinds.length; i++) {

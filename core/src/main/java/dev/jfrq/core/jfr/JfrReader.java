@@ -31,86 +31,39 @@ import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.util.Durations;
 
-/**
- * One streaming pass over a recording that feeds every event to the sinks interested in
- * its type and collects the {@link RecordingInfo} on the way.
- *
- * <p>The pass goes through {@link EventStream} rather than {@code RecordingFile} because
- * the stream parser <em>skips</em> event types nobody subscribed to at the byte level,
- * instead of materialising them. A profile recording is dominated by events no analysis
- * reads ({@code jdk.GCPhaseParallel} alone can be most of the file), so for a filtered
- * read this is the difference between parsing the file and parsing a tenth of it.
- * Event objects are reused between callbacks ({@code setReuse(true)}), so sinks copy what
- * they keep, and delivery is in file order rather than time order
- * ({@code setOrdered(false)}); every sink sorts what it keeps at the end.
- *
- * <p>Per event, the reader resolves the {@link EventType} object once (by identity; the
- * parser hands out one instance per type per chunk) to the type's name, its
- * {@link EventKinds} tag, its counter and the sinks that want it, so the per-event path
- * hashes no strings (G-2.2).
- *
- * <p>Before the pass, the chunk headers are read directly ({@link Chunks}). They give the
- * recording's data span independently of which events are subscribed, and they reveal a
- * truncated, damaged or still-being-written file, which the JDK parser would otherwise
- * turn into a silently empty answer. Complete chunks behind a damaged one are read from a
- * temporary copy without it, because the parser reads nothing after the damage, and a file
- * that joins recordings is read one recording at a time from such a copy, so each is read
- * with its own event type ids. Consequences for {@link RecordingInfo}: event counts and
- * threads cover the event types that were read; the span is the file's own, taken from
- * the headers alone, so every command reports the same span for the same file (an event
- * that sticks out of it, such as a safepoint the final chunk rotation ends, is clipped by
- * the analyses like one that began before the recording). A read with an "everything"
- * sink (as {@code jfrq info} does) sees the whole file.
- *
- * <p>Sinks fail apart on an event. An exception from one sink's {@code accept} ends that event for that
- * sink only: the sinks after it still get the event, it keeps getting the later ones, and its
- * {@code finish} still runs. What it had added to its own state before it threw stays, so its
- * figures may hold part of the event; {@link RecordingInfo#warnings} names each sink that
- * failed, with how many events and the first failure. {@link RecordingInfo#eventCounts} counts
- * the events handed to the sinks, those a sink failed on included. An event the reader itself
- * cannot read is in no count and reaches no sink, with a warning of its own. An {@link Error},
- * or an exception from any other method of a sink, ends the read: a sink that cannot start or
- * finish has no figures to give.
- */
+/// Reads a recording once and hands each event to the sinks that want it; the facts about the recording come back as a
+/// [RecordingInfo]. `CONTRACT.md` has the rules.
+///
+/// It reads through [EventStream], not `RecordingFile`, because the stream skips the types nobody asked for without
+/// building their events (P1). The stream hands out one event object again and again, in file order.
 public final class JfrReader {
 
     private static final String ACTIVE_SETTING = EventKinds.nameOf(EventKinds.ACTIVE_SETTING);
     private static final Target[] NO_TARGETS = new Target[0];
-    /** Consecutive chunks of one recording abut exactly; this only absorbs clock rounding. */
+    /// Chunks of one recording abut exactly; this absorbs the rounding of clocks (R23, R30).
     private static final long JOIN_TOLERANCE_NANOS = 1_000_000L;
 
-    /**
-     * A consumer of events of the types it names. An empty set means every event. The
-     * event object is the parser's flyweight, recycled after the call: a sink copies what
-     * it keeps and never retains the event.
-     */
+    /// Takes the events of the types it names, or every event when it names none (R24, R25). The event is the parser's
+    /// own object: a sink copies what it keeps.
     public interface Sink {
         Set<String> eventTypes();
 
         void accept(@Transient RecordedEvent event);
 
-        /**
-         * {@link #accept(RecordedEvent)} with the event type's {@link EventKinds} tag,
-         * resolved once per type rather than per event; sinks that dispatch on the type
-         * override this one and switch on the tag.
-         */
+        /// What the reader calls, with the type's [EventKinds] tag.
         default void accept(@Transient final RecordedEvent event, final int kind) {
             accept(event);
         }
 
-        /** Called before the first event with the interner to build stacks through. */
+        /// Called once, before the first event.
         default void begin(final Interner interner) {
         }
 
-        /**
-         * Called before the events of each run of the file, numbered from 0 in file order: a file
-         * that joins recordings of different JVMs is read one run at a time, so every event between
-         * two calls is the first call's run. A run the window does not reach is not announced.
-         */
+        /// Called before the events of each JVM run that is read, with its number in the file (R23, R24).
         default void run(final int run) {
         }
 
-        /** Called once after the last event, with the recording facts now known. */
+        /// Called once, after the last event.
         default void finish(final RecordingInfo info) {
         }
     }
@@ -118,38 +71,24 @@ public final class JfrReader {
     private JfrReader() {
     }
 
-    /**
-     * How long the last {@link #read} spent in the sinks' {@code finish()}, which is where
-     * every analysis happens; the rest of the read is parsing. Set per call, read by
-     * {@code --timing} right after it, so a program that reads two recordings concurrently
-     * gets one of the two numbers.
-     */
+    /// How long the last [#read] spent in `finish()`; the rest is parsing. Two concurrent reads overwrite it (P6).
     public static long analyseNanos() {
         return analyseNanos;
     }
 
     private static volatile long analyseNanos;
 
-    /**
-     * @throws IOException when the file is missing, is not a recording, holds no complete
-     *                     chunk, or ends in a chunk that is still being written. The last
-     *                     case is refused outright because the JDK parser does not fail on
-     *                     it: it waits for the chunk to finish, forever.
-     */
+    /// Reads the whole file.
+    ///
+    /// @throws IOException when it is no recording, holds no complete chunk, or is still being written (R2, R3, R21)
     public static RecordingInfo read(final Path file, final Sink... sinks) throws IOException {
         return read(file, Window.WHOLE, sinks);
     }
 
-    /**
-     * {@link #read(Path, Sink...)} of the part of the file {@code window} chooses, {@code [from, to)}:
-     * an event that overlaps it is delivered (the sinks clip it to {@link RecordingInfo#span}), a
-     * point event at {@code from} is in and one at {@code to} is out, and the events that describe
-     * the recording ({@link EventKinds#isContext}) are delivered wherever they lie. The selection is
-     * the reader's own: {@code EventStream.setEndTime} drops an event that starts inside the window
-     * and ends after it, and {@code setStartTime} drops the settings a chunk carries at its start.
-     *
-     * @throws Window.Outside when the window does not overlap the file
-     */
+    /// Reads the part of the file that `window` chooses. The choice is made here (R26): `EventStream.setEndTime` drops
+    /// an event that crosses the end, and `setStartTime` the settings at a chunk's start.
+    ///
+    /// @throws Window.Outside when the window misses the file
     public static RecordingInfo read(final Path file, final Window window, final Sink... sinks) throws IOException {
         final Chunks chunks = Chunks.scan(file);
         final List<String> warnings = new ArrayList<>();
@@ -164,12 +103,13 @@ public final class JfrReader {
                     + ") is not finished. " + advice + " or, to read the " + chunks.complete()
                     + " complete chunk(s), truncate the file to " + last.offset() + " bytes");
         }
-        final long length = Files.size(file);
+        final long length = scannedLength(chunks);
         if (chunks.complete() == 0) {
-            throw new IOException("recording holds no complete chunk: " + damage(chunks.damaged().getFirst(), length));
+            throw new IOException("recording holds no complete chunk: "
+                    + damage(chunks, chunks.damaged().getFirst(), length));
         }
         for (final Chunks.Damage d : chunks.damaged()) {
-            warnings.add(damage(d, length) + "; " + chunks.complete() + " complete chunk(s) were read");
+            warnings.add(damage(chunks, d, length) + "; " + chunks.complete() + " complete chunk(s) were read");
         }
         joins(chunks, warnings);
         final Interval fileSpan = new Interval(chunks.startNanos(), chunks.endNanos());
@@ -185,7 +125,9 @@ public final class JfrReader {
         for (final Sink s : sinks) {
             s.begin(pass.interner);
         }
-        final Path source = runs.size() == 1 && chunks.readableInPlace() ? file : Files.createTempFile("jfrq-", ".jfr");
+        // A file whose length changed since the scan is copied too, so that the pass reads what was scanned (R31).
+        final boolean inPlace = runs.size() == 1 && chunks.readableInPlace() && Files.size(file) == length;
+        final Path source = inPlace ? file : Files.createTempFile("jfrq-", ".jfr");
         if (source != file) {
             // A copy can be as large as the recording: gone even if the process is stopped mid-read.
             source.toFile().deleteOnExit();
@@ -228,25 +170,40 @@ public final class JfrReader {
         return info;
     }
 
-    /**
-     * What a damaged stretch of the file is and what it costs, in the terms a reader can
-     * check: byte offsets, and the time span its header declares when it has one.
-     */
-    private static String damage(final Chunks.Damage d, final long length) {
+    /// The length the file had when it was scanned, which chunks and damage cover (R1); it may have grown since (R11).
+    private static long scannedLength(final Chunks chunks) {
+        long length = 0;
+        for (final Chunks.Header h : chunks.headers()) {
+            length = Math.max(length, h.offset() + h.size());
+        }
+        for (final Chunks.Damage d : chunks.damaged()) {
+            length = Math.max(length, d.end());
+        }
+        return length;
+    }
+
+    /// A damaged stretch in words (R29).
+    private static String damage(final Chunks chunks, final Chunks.Damage d, final long length) {
         final boolean tail = d.end() == length;
         if (!d.hasHeader()) {
-            return tail ? "the file is truncated: it ends " + d.length() + " bytes into a chunk header at byte "
-                    + d.offset() + ", after the last complete chunk"
+            return tail && d.length() < Chunks.HEADER_SIZE ? "the file is truncated: it ends " + d.length()
+                    + " bytes into a chunk header at byte " + d.offset() + ", after the last complete chunk"
                     : "bytes " + d.offset() + " to " + d.end() + " are not a Flight Recorder chunk and were skipped";
         }
         final String chunk = "the chunk at byte " + d.offset() + ", recorded from "
                 + Instant.ofEpochSecond(0, d.startNanos()) + " for " + Durations.format(d.durationNanos());
-        return tail ? "the file is truncated: it ends inside " + chunk + ", whose events are missing"
-                : chunk + ", is cut off or damaged (bytes " + d.offset() + " to " + d.end()
-                        + ", then a complete chunk): its events are missing";
+        if (tail) {
+            return "the file is truncated: it ends inside " + chunk + ", whose events are missing";
+        }
+        boolean moreDamage = false;
+        for (final Chunks.Damage other : chunks.damaged()) {
+            moreDamage |= other.offset() == d.end();
+        }
+        return chunk + ", is cut off or damaged (bytes " + d.offset() + " to " + d.end() + ", then "
+                + (moreDamage ? "another damaged one" : "a complete chunk") + "): its events are missing";
     }
 
-    /** Starts run {@code run}: its threads are new to the interner, and every sink is told. */
+    /// Starts a run: its threads are new to the interner, and every sink is told.
     private static void announceRun(final Sink[] sinks, final Interner interner, final int run) {
         interner.run(run);
         for (final Sink s : sinks) {
@@ -254,7 +211,7 @@ public final class JfrReader {
         }
     }
 
-    /** The pass itself, over a file the parser can read from end to end. */
+    /// Passes over a file that the parser can read from end to end.
     private static void stream(final Path file, final Pass pass) throws IOException {
         try (final EventStream stream = EventStream.openFile(file)) {
             stream.setReuse(true);
@@ -281,15 +238,7 @@ public final class JfrReader {
         }
     }
 
-    /**
-     * The JVM starts each chunk of a recording where the previous one ended, so a chunk
-     * that starts elsewhere joins files from different recordings, runs or JVMs (JFR files
-     * concatenate): a hole with no data, or a chunk from before the previous one. Rates
-     * over the span and silences across the join are then not facts about one run. A
-     * damaged chunk in between counts as the previous one when its header declares a span
-     * (a stretch with no header says nothing about time, and the pair is not judged), and
-     * the time it covers is warned about on its own: the span includes it, no event does.
-     */
+    /// Warns of chunks that do not follow one another (R30).
     private static void joins(final Chunks chunks, final List<String> warnings) {
         final List<Chunks.Header> headers = chunks.headers();
         for (int i = 1, n = headers.size(); i < n; i++) {
@@ -297,7 +246,7 @@ public final class JfrReader {
             final Chunks.Header after = headers.get(i);
             final long start = after.startNanos();
             // A damaged chunk between two read ones is time the span covers and no event does.
-            final long missing = start - before.endNanos();
+            final long missing = nanosFrom(before.endNanos(), start);
             if (damagedBetween(chunks, before, after) && missing > JOIN_TOLERANCE_NANOS) {
                 warnings.add("chunk " + (i + 1) + " of " + n + " follows " + Durations.format(missing)
                         + " of damaged chunks whose events are missing, so rates over the span are diluted and a "
@@ -307,12 +256,13 @@ public final class JfrReader {
             if (previousEnd == Nulls.LONG_NULL) {
                 continue;
             }
-            if (start < previousEnd - JOIN_TOLERANCE_NANOS) {
-                warnings.add("chunk " + (i + 1) + " of " + n + " starts " + Durations.format(previousEnd - start)
+            final long gapNanos = nanosFrom(previousEnd, start);
+            if (gapNanos < -JOIN_TOLERANCE_NANOS) {
+                warnings.add("chunk " + (i + 1) + " of " + n + " starts " + Durations.format(-gapNanos)
                         + " before the previous one ends: the file joins recordings from different runs, so rates "
                         + "over the span and silences across the join describe no single run");
-            } else if (start > previousEnd + JOIN_TOLERANCE_NANOS) {
-                warnings.add("chunk " + (i + 1) + " of " + n + " starts " + Durations.format(start - previousEnd)
+            } else if (gapNanos > JOIN_TOLERANCE_NANOS) {
+                warnings.add("chunk " + (i + 1) + " of " + n + " starts " + Durations.format(gapNanos)
                         + " after the previous one ends: nothing was recorded in between (a restarted recording, "
                         + "or files from different runs joined), so rates over the span are diluted and a silence "
                         + "across the hole is not a stall");
@@ -320,21 +270,25 @@ public final class JfrReader {
         }
     }
 
-    /**
-     * The complete chunks cut into runs: a run ends where the next chunk does not start where it
-     * ends ({@link #joins}), so a file that joins recordings is read one recording at a time. The
-     * parser reads the type ids of a chunk's metadata only when its metadata id changes, and two
-     * JVMs can write the same metadata id over different type ids: read in one stream, the second
-     * run's {@code jdk.ActiveSetting} would name its types by the first run's ids. Two runs whose
-     * chunks abut within {@link #JOIN_TOLERANCE_NANOS} stay one run.
-     */
+    /// The time from `a` to `b`, negative when `b` is earlier, held at the largest `long` either way: a damaged header
+    /// can put two chunks centuries apart (R23).
+    private static long nanosFrom(final long a, final long b) {
+        try {
+            return Math.max(Math.subtractExact(b, a), -Long.MAX_VALUE);
+        } catch (final ArithmeticException _) {
+            return b > a ? Long.MAX_VALUE : -Long.MAX_VALUE;
+        }
+    }
+
+    /// The complete chunks cut into runs (R23). The parser reads a chunk's type ids only when its metadata id changes,
+    /// and two JVMs can write one id over different types, so they are not read in one stream.
     private static List<Chunks> runs(final Chunks chunks) {
         final List<Chunks> runs = new ArrayList<>(1);
         final List<Chunks.Header> headers = chunks.headers();
         int from = 0;
         for (int i = 1, n = headers.size(); i <= n; i++) {
-            if (i == n
-                    || Math.abs(headers.get(i).startNanos() - headers.get(i - 1).endNanos()) > JOIN_TOLERANCE_NANOS) {
+            if (i == n || Math.abs(nanosFrom(headers.get(i - 1).endNanos(), headers.get(i).startNanos()))
+                    > JOIN_TOLERANCE_NANOS) {
                 runs.add(new Chunks(headers.subList(from, i), List.of()));
                 from = i;
             }
@@ -342,10 +296,7 @@ public final class JfrReader {
         return runs;
     }
 
-    /**
-     * The chunk headers' start times when each starts at or after the one before it, as one
-     * recording's chunks do; {@code null} for a file joined out of time order.
-     */
+    /// The chunks' starts, or `null` when they do not ascend.
     private static long[] startsInTimeOrder(final Chunks chunks) {
         final List<Chunks.Header> headers = chunks.headers();
         final long[] starts = new long[headers.size()];
@@ -367,10 +318,7 @@ public final class JfrReader {
         return false;
     }
 
-    /**
-     * Where the chunk before {@code after} ends: {@code before}, or the last damaged chunk
-     * between the two; {@link Nulls#LONG_NULL} when the last stretch between them has no header.
-     */
+    /// The end of what lies before `after` in the file (R30), or [Nulls#LONG_NULL] when that is damage without a time.
     private static long previousEnd(final Chunks chunks, final Chunks.Header before, final Chunks.Header after) {
         long end = before.endNanos();
         for (final Chunks.Damage d : chunks.damaged()) {
@@ -381,20 +329,11 @@ public final class JfrReader {
         return end;
     }
 
-    /**
-     * One event type's settings as read, stamped where each starts to apply. A chunk writes every
-     * setting a moment after it starts (14 ms into a JDK 25 recording, longer on a loaded machine), and
-     * those describe it from its start, so the earliest settings of the type read from a chunk (also
-     * where the type was registered partway through it) are stamped with the chunk's start; a change
-     * written later in the chunk keeps its own time. A setting is unknown before the start of the first
-     * chunk that wrote it: where that is after {@code fileStartNanos} (a run that wrote none of the
-     * type's settings joined in front), a setting of value {@code null} at the file's start says so, and
-     * no later run's value is read back over that part; any other run that wrote none has its own
-     * ({@link Pass#unknownWhereUnwritten}).
-     *
-     * @param runChunkStarts         per run, its chunks' start times, ascending
-     * @param chunkFirstSettingNanos per run and chunk, the earliest time a setting of the type was read from it
-     */
+    /// Dates each chunk's opening settings to its start, and marks a setting unknown from the file's start to its
+    /// first value (R32).
+    ///
+    /// @param runChunkStarts per run, its chunks' starts, ascending
+    /// @param chunkFirstSettingNanos per run and chunk, the earliest time of a setting of the type read from it
     static List<RecordingInfo.Setting> stampedAtChunkStarts(
             final List<RecordingInfo.Setting> history,
             final long[][] runChunkStarts,
@@ -416,7 +355,7 @@ public final class JfrReader {
         return out;
     }
 
-    /** The start of the chunk a setting written at {@code atNanos} opened, else {@code atNanos}. */
+    /// The start of the chunk that a setting written at `atNanos` opened, else `atNanos`.
     private static long chunkStartIfOpening(
             final long atNanos,
             final long[][] runChunkStarts,
@@ -431,13 +370,13 @@ public final class JfrReader {
         return atNanos;
     }
 
-    /** The chunk {@code atNanos} falls in: the last that starts at or before it, the first before them all. */
+    /// The last chunk that starts at or before `atNanos`, or the first.
     private static int chunkAt(final long[] chunkStarts, final long atNanos) {
         final int i = Arrays.binarySearch(chunkStarts, atNanos);
         return i >= 0 ? i : Math.max(-i - 2, 0);
     }
 
-    /** A sink of the read, and the events it failed on: a damaged constant pool can hand a sink nulls. */
+    /// A sink, and the events it failed on: a damaged constant pool can hand it nulls (R27).
     private static final class Target {
         final Sink sink;
         long failures;
@@ -454,12 +393,12 @@ public final class JfrReader {
         }
     }
 
-    /** What the reader knows about one event type name: its tag, its count and its sinks. */
+    /// What is known of one event type.
     private static final class Dispatch {
         final String name;
         final int kind;
         final Target[] targets;
-        /** Delivered wherever it lies in time: it describes the recording ({@link EventKinds#isContext}). */
+        /// Delivered wherever it lies in time (R26).
         final boolean context;
         long count;
 
@@ -471,60 +410,43 @@ public final class JfrReader {
         }
     }
 
-    /** The state of one read: everything the per-event callback touches, allocated once. */
+    /// The state of one read.
     private static final class Pass implements Consumer<RecordedEvent> {
         final Interner interner = new Interner();
-        /** Sinks that want every event. */
+        /// The sinks that want every event.
         final Target[] all;
-        /** Event type names at least one sink asked for, in subscription order. */
+        /// The type names the sinks ask for.
         final ObjList<String> subscribed = new ObjList<>();
-        /** Event type id (per the metadata event) to name, for {@code jdk.ActiveSetting}; one run's at a time. */
+        /// Names by event type id, of the run being read.
         final LongObjHashMap<String> typeNames = new LongObjHashMap<>(512);
 
         private final ObjObjHashMap<String, ObjList<Target>> sinksByName = new ObjObjHashMap<>(64);
         private final ObjObjHashMap<String, Dispatch> byName = new ObjObjHashMap<>(256);
-        /** Bounded like the interner's identity caches: event types are per chunk. */
+        /// Bounded, as event types are new objects in each chunk.
         private final IdentityObjObjHashMap<EventType, Dispatch> byType = new IdentityObjObjHashMap<>(256);
         private final ObjObjHashMap<String, ObjObjHashMap<String, String>> settings = new ObjObjHashMap<>(256);
-        /**
-         * Every setting by event type, with when it was written; cut to its changes as chunks pass
-         * ({@link #setting}).
-         */
+        /// Every setting by event type, cut to its changes as chunks pass (P5).
         private final ObjObjHashMap<String, ObjList<RecordingInfo.Setting>> settingHistory = new ObjObjHashMap<>(64);
         private final ObjHashSet<ThreadRef> threads = new ObjHashSet<>(256);
-        /**
-         * {@code --from}/{@code --to} as nanoseconds; with {@code windowed} false the whole file is
-         * read, with no time test.
-         */
+        /// Whether `--from` or `--to` was given; without them no event's time is tested (R26).
         private final boolean windowed;
-        /**
-         * The chunks' start times when every chunk starts at or after the one before it, else
-         * {@code null}: where {@link #setting} may cut the history behind it.
-         */
+        /// The chunks' starts when they ascend, else `null`: the places behind which history can be cut.
         private final long[] chunkStartsOrNull;
-        /** The first chunk in {@link #chunkStartsOrNull} no setting has been read from yet. */
+        /// The first of those chunks that no setting was read from yet.
         private int nextChunk = 1;
-        /** Per run ({@link JfrReader#runs}), its chunks' start times, which ascend: the chunks of a run abut. */
+        /// Per run, its chunks' starts.
         private final long[][] runChunkStarts;
-        /**
-         * Per run, whether its chunks overlap {@code --from}/{@code --to}. A run outside the window is not
-         * read: it has no event there, and its settings and flags, which every chunk carries whatever the
-         * window, describe that run only.
-         */
+        /// Per run, whether it overlaps the window (R24).
         private final boolean[] reached;
-        /**
-         * Per event type, then per run and chunk, the earliest time a setting of the type was written at,
-         * {@link Long#MAX_VALUE} before any: the settings a chunk writes as it starts, or as the type is
-         * registered partway through it, which describe it from its start.
-         */
+        /// Per event type, run and chunk, the earliest time of a setting; `Long.MAX_VALUE` before any (R32).
         private final ObjObjHashMap<String, long[][]> firstSettingNanos = new ObjObjHashMap<>(64);
-        /** The run being read, an index into {@link #runChunkStarts}; set before each run's pass. */
+        /// The run being read.
         int run;
         private final long fromNanos;
         private final long toNanos;
-        /** Every sink of the read, in the order given. */
+        /// Every sink, in the order given.
         private final Target[] targets;
-        /** Events that failed before they were handed to any sink, and the first failure. */
+        /// The events that reached no sink (R28).
         private long unread;
         private Throwable firstUnread;
 
@@ -534,7 +456,7 @@ public final class JfrReader {
             }
         }
 
-        /** Adds to {@code warnings} what the failures of this pass leave out, and of whose figures. */
+        /// Adds the warnings of R28 and R27.
         void failures(final List<String> warnings) {
             if (unread > 0) {
                 warnings.add(unread + " event(s) could not be read and are missing from every count and figure;"
@@ -634,11 +556,7 @@ public final class JfrReader {
             }
         }
 
-        /**
-         * Whether {@code e} overlaps {@code [from, to)}: it starts before {@code to} and either ends
-         * after {@code from} or, a point event, is at or after it. Two {@code Instant}s per event, on
-         * a windowed read only.
-         */
+        /// Whether the event overlaps the window (R26).
         private boolean inWindow(@Transient final RecordedEvent e) {
             final long startNanos = Events.startNanos(e);
             if (startNanos >= toNanos) {
@@ -647,15 +565,9 @@ public final class JfrReader {
             return startNanos >= fromNanos || Events.endNanos(e) > fromNanos;
         }
 
-        /**
-         * Settings can change between chunks; the last chunk's values are kept by name, and every
-         * value is also kept with its time. Every chunk writes every setting again (752 per chunk in
-         * a JDK 25 recording), so when a chunk's first setting arrives, the history before that
-         * chunk's start is cut to its changes ({@link RecordingInfo#changesOnly}): in a file whose
-         * chunks start in time order nothing later can fall before it. Inside a chunk the settings
-         * arrive out of time order, and a file joined out of order has no such point, so there
-         * nothing is cut. Each chunk's earliest setting time is kept for {@link JfrReader#stampedAtChunkStarts}.
-         */
+        /// Keeps a setting with its time. When a chunk's first one arrives, the history before that chunk is cut to
+        /// its changes (P5): inside a chunk settings arrive out of time order, and a file joined out of order has no
+        /// such point.
         private void setting(@Transient final RecordedEvent e) {
             final String owner = typeNames.get(e.getLong("id"));
             if (owner == null) {
@@ -685,12 +597,12 @@ public final class JfrReader {
                     .add(new RecordingInfo.Setting(atNanos, name, value));
         }
 
-        /** Whether run {@code run} ({@link JfrReader#runs}) overlaps the window, and so is read. */
+        /// Whether the run is read (R24).
         boolean reaches(final int run) {
             return reached[run];
         }
 
-        /** A {@link #firstSettingNanos} entry for a type first seen: no setting read in any chunk. */
+        /// No setting read from any chunk.
         private long[][] noSettingYet() {
             final long[][] out = new long[runChunkStarts.length][];
             for (int r = 0; r < out.length; r++) {
@@ -700,11 +612,8 @@ public final class JfrReader {
             return out;
         }
 
-        /**
-         * {@code history} of {@code type} with every setting unknown from the start of each run whose first
-         * chunk did not write it: a run is read as it reads alone, so no value of another run, read before or
-         * after it in the file, earlier or later in time, is read over it.
-         */
+        /// `history` with each setting unknown from the start of a run whose first chunk wrote none (R32), so that no
+        /// other run's value is read over it.
         private List<RecordingInfo.Setting> unknownWhereUnwritten(final String type,
                 final List<RecordingInfo.Setting> history) {
             final long[][] firstNanos = firstSettingNanos.get(type);
@@ -723,7 +632,7 @@ public final class JfrReader {
             return out;
         }
 
-        /** Cuts every type's history before {@code boundaryNanos} to its changes; the rest is kept as read. */
+        /// Cuts every history before `boundaryNanos` to its changes.
         private void compactBefore(final long boundaryNanos) {
             for (int slot = 0, n = settingHistory.slots(); slot < n; slot++) {
                 if (!settingHistory.hasKeyAtSlot(slot)) {
@@ -746,7 +655,7 @@ public final class JfrReader {
             }
         }
 
-        /** First sight of an {@link EventType} object: one string hash, then identity. */
+        /// The first sight of an [EventType] object: one hash of its name, then identity (P2).
         private Dispatch resolve(final EventType type, int index) {
             final String name = type.getName();
             final int byNameIndex = byName.keyIndex(name);
@@ -800,7 +709,7 @@ public final class JfrReader {
             return out;
         }
 
-        /** Every setting by event type, stamped where it starts to apply ({@link JfrReader#stampedAtChunkStarts}). */
+        /// Every setting, dated to where it starts to apply (R32).
         Map<String, List<RecordingInfo.Setting>> settingHistory(final long fileStartNanos) {
             final Map<String, List<RecordingInfo.Setting>> out = new HashMap<>(settingHistory.size() * 2);
             for (int s = 0, n = settingHistory.slots(); s < n; s++) {

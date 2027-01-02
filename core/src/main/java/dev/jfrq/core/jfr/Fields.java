@@ -3,16 +3,8 @@
 
 package dev.jfrq.core.jfr;
 
-/**
- * The event fields the analyses read, as dense {@code int} tags (G-1.10), so that whether
- * an event type has a field is one bit of a mask resolved once per {@code EventType}
- * object ({@link dev.jfrq.core.model.Interner#fields}) instead of a by-name scan of the
- * type's descriptors on every event. {@link Events} takes these tags.
- *
- * <p>Invariant other code depends on: the tags are dense, start at 0, are chained
- * {@code + 1}, {@link #COUNT} is last and at most 64 (the mask is a {@code long});
- * {@link #NAMES} is indexed by tag (G-1.9).
- */
+/// The event fields the analyses read, as tags, so that whether a type has one is a bit of a mask
+/// ([dev.jfrq.core.model.Interner#fields]). The tags are dense from 0 and [#COUNT] is last, at most 64 (R45).
 public final class Fields {
 
     public static final int EVENT_THREAD = 0;
@@ -137,12 +129,12 @@ public final class Fields {
     private Fields() {
     }
 
-    /** The JFR field name of a tag. */
+    /// The name of a tag.
     public static String nameOf(final int field) {
         return NAMES[field];
     }
 
-    /** The bit of {@code field} in a presence mask. */
+    /// The bit of `field` in a presence mask.
     public static long bit(final int field) {
         return 1L << field;
     }

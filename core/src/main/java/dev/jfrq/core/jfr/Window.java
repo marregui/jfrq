@@ -13,26 +13,18 @@ import java.time.format.DateTimeParseException;
 import dev.jfrq.core.model.Interval;
 import dev.jfrq.core.util.Durations;
 
-/**
- * The stretch of a recording a question is asked of, {@code [from, to)}: what {@code --from}
- * and {@code --to} say, before the file they apply to is known. Each bound is an offset from
- * the recording's start ({@code +30s}), from its end ({@code -2m}), a time of day in UTC
- * ({@code 15:15}, {@code 15:15:30.5}) or an instant ({@code 2026-09-22T15:15:00Z}). A bound
- * left out ({@code null}) is the file's own; {@link #resolve} turns the window into
- * nanoseconds against one file's span.
- */
+/// The stretch of a recording that `--from` and `--to` ask for, before the file is known; a bound left out is `null`
+/// and means the file's own. [#resolve] sets it against a file.
 public record Window(Bound fromOrNull, Bound toOrNull) {
 
     private static final String SIGNED_FORM = "needs a finite offset with a unit, for example +30s or -2m";
 
-    /** The whole recording: no bound given. */
+    /// The whole recording.
     public static final Window WHOLE = new Window(null, null);
 
-    /**
-     * {@code +D}, {@code -D}, {@code HH:MM[:SS[.fff]]} or an ISO instant.
-     *
-     * @throws IllegalArgumentException with the forms it takes, for anything else
-     */
+    /// Reads a bound in one of its four forms (R15).
+    ///
+    /// @throws IllegalArgumentException for anything else, with the forms it takes
     public static Bound bound(final String text) {
         if (text.startsWith("+") || text.startsWith("-")) {
             final long nanos;
@@ -63,13 +55,8 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
         return fromOrNull == null && toOrNull == null;
     }
 
-    /**
-     * Whether the window holds nothing of any file: a bound that ends every file's window where
-     * it begins ({@code --to +0s}, {@code --from -0s}, an instant held at the far limit), or two
-     * bounds out of order on any file (two offsets from the same end, or two instants).
-     * {@code jfrq-live} asks before it takes a snapshot; a pair of another shape, or two times of
-     * day (a recording across midnight puts 00:05 after 23:55), is known only on a file.
-     */
+    /// Whether the window is known to hold nothing of any file (R20); false promises nothing. `jfrq-live` asks before
+    /// it takes a snapshot.
     public boolean missesEveryFile() {
         if (emptyEdgeOrNull() != null) {
             return true;
@@ -80,18 +67,12 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
         return switch (fromOrNull.kind()) {
             case FROM_START -> fromOrNull.offsetNanos() >= toOrNull.offsetNanos();
             case FROM_END -> fromOrNull.offsetNanos() <= toOrNull.offsetNanos();
-            // Two instants held at the same limit miss every file; that is not an order.
-            case INSTANT -> fromOrNull.epochNanos() >= toOrNull.epochNanos()
-                    && !(fromOrNull.epochNanos() == toOrNull.epochNanos()
-                    && (fromOrNull.epochNanos() == Long.MAX_VALUE || fromOrNull.epochNanos() == Long.MIN_VALUE));
+            case INSTANT -> fromOrNull.epochNanos() >= toOrNull.epochNanos();
             case TIME_OF_DAY -> false;
         };
     }
 
-    /**
-     * The bound that alone ends every file's window where it begins, or {@code null}: {@code --to +0s},
-     * {@code --from -0s}, an instant held at the far limit.
-     */
+    /// The bound that alone leaves nothing of any file, or `null` (R19).
     public Bound emptyEdgeOrNull() {
         if (toOrNull != null && (toOrNull.kind() == Kind.FROM_START && toOrNull.offsetNanos() == 0
                 || toOrNull.kind() == Kind.INSTANT && toOrNull.epochNanos() == Long.MIN_VALUE)) {
@@ -104,14 +85,10 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
         return null;
     }
 
-    /**
-     * This window on a file whose chunks span {@code file}, clipped to it. A bound past what a
-     * {@code long} of nanoseconds holds is taken as that limit, so it clips or misses the file
-     * as the instant it names would.
-     *
-     * @throws Outside when the window and the file do not overlap, the two bounds given are not
-     *                 in order, or a time of day falls on more than one day of the file
-     */
+    /// This window on a file that spans `file`, clipped to it (R18).
+    ///
+    /// @throws Outside when nothing of the file is in it, its bounds are out of order, or a time of day is ambiguous
+    ///     (R17)
     public Interval resolve(final Interval file, final String name) {
         final long startNanos = fromOrNull == null ? file.start() : at(fromOrNull, file, name);
         final long endNanos = toOrNull == null ? file.end() : at(toOrNull, file, name);
@@ -147,12 +124,7 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
         };
     }
 
-    /**
-     * {@code HH:MM} on the UTC day of the file it falls inside, {@code [start, end)}: a recording
-     * from 23:50 to 00:20 takes {@code 00:05} on its second day. When it falls inside none, the
-     * last day if it lands at or after the end there, else the first day, so the clip places it
-     * after or before the file.
-     */
+    /// The instant of a time of day, on the UTC day it falls inside the file (R17).
     private static long timeOfDay(final Bound b, final Interval file, final String name) {
         final LocalDate first = Instant.ofEpochSecond(0, file.start()).atZone(ZoneOffset.UTC).toLocalDate();
         final LocalDate last = Instant.ofEpochSecond(0, file.end()).atZone(ZoneOffset.UTC).toLocalDate();
@@ -182,7 +154,7 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
         }
     }
 
-    /** {@link Events#nanos}, held at the {@code long} limits for an instant past them (1677, 2262). */
+    /// [Events#nanos], held at the limits of a `long`, in 1677 and 2262 (R16).
     private static long saturatedNanos(final Instant at) {
         try {
             return Math.addExact(Math.multiplyExact(at.getEpochSecond(), 1_000_000_000L), at.getNano());
@@ -191,18 +163,14 @@ public record Window(Bound fromOrNull, Bound toOrNull) {
         }
     }
 
-    /**
-     * A window bound before it meets a file: {@code offsetNanos} for {@code +D} and {@code -D},
-     * {@code epochNanos} for an instant, {@code timeOfDayOrNull} for {@code HH:MM} (null for the
-     * other kinds).
-     */
+    /// One bound: `offsetNanos` of `+D` and `-D`, `epochNanos` of a timestamp, `timeOfDayOrNull` of a time of day.
     public record Bound(String text, Kind kind, long offsetNanos, long epochNanos, LocalTime timeOfDayOrNull) {
     }
 
-    /** How a bound names its instant. */
+    /// The form of a bound (R15).
     public enum Kind { FROM_START, FROM_END, TIME_OF_DAY, INSTANT }
 
-    /** The window cannot apply to a file: no overlap, bounds out of order, or an ambiguous time of day. */
+    /// The window does not apply to the file (R17, R18).
     public static final class Outside extends RuntimeException {
         @Serial
         private static final long serialVersionUID = 1L;

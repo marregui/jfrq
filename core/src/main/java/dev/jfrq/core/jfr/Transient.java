@@ -8,13 +8,8 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
-/**
- * Marks a parameter the callee does not keep a reference to (G-3.6). The JFR parser
- * recycles the {@code RecordedEvent} it hands out ({@code setReuse(true)}), so a sink
- * that needs anything from an event copies it out before returning; the annotation is
- * the written form of that contract. Source retention only: it documents, it does not
- * enforce.
- */
+/// Marks a parameter that the callee does not keep: the parser recycles the event it hands out (G-3.6). It documents
+/// and enforces nothing.
 @Retention(RetentionPolicy.SOURCE)
 @Target({ElementType.PARAMETER, ElementType.METHOD})
 public @interface Transient {

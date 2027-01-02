@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="480" viewBox="0 0 860 480"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">A window takes what overlaps it</title>
+  <desc id="description">Seven events against a window from from to to. Events that cross an edge, lie inside, or are points at from are read. Those that end at from, start at to, or are points at to are not.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker></defs>
+  <rect width="860" height="480" rx="10" fill="#151515"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · CONTRACT · JFR</text>
+  <text x="36" y="76" fill="#E8E8E8" font-size="30" font-weight="300">A window takes what overlaps it</text>
+  <path d="M36 96L824 96" stroke="#424850" fill="none"/>
+  <path d="M36 440L824 440" stroke="#424850" fill="none"/>
+  <text x="36" y="464" fill="#9AA0A6" font-size="13">R26. Events that describe the recording are read wherever they lie.</text>
+  <text x="824" y="464" fill="#AEB6C1" font-size="13" text-anchor="end">jfrq · dev.jfrq.core.jfr</text>
+  <rect x="300" y="120" width="340" height="270" fill="#6FAEE8" opacity="0.12"/>
+  <path d="M300 120V390M640 120V390" stroke="#6FAEE8"/>
+  <text x="300" y="114" fill="#6FAEE8" font-size="13" text-anchor="middle">from</text>
+  <text x="640" y="114" fill="#6FAEE8" font-size="13" text-anchor="middle">to</text>
+  <text x="770" y="114" fill="#9AA0A6" font-size="13" text-anchor="middle">read?</text>
+  <text x="36" y="151" fill="#E8E8E8" font-size="14" text-anchor="start">ends at from</text>
+  <rect x="190" y="139" width="110" height="14" fill="none" stroke="#D98E5F"/>
+  <text x="770" y="151" fill="#D98E5F" font-size="14" text-anchor="middle">no</text>
+  <text x="36" y="189" fill="#E8E8E8" font-size="14" text-anchor="start">crosses from</text>
+  <rect x="230" y="177" width="160" height="14" fill="none" stroke="#E7C55A"/>
+  <rect x="300" y="177" width="90" height="14" fill="#E7C55A"/>
+  <text x="770" y="189" fill="#E7C55A" font-size="14" text-anchor="middle">yes</text>
+  <text x="36" y="227" fill="#E8E8E8" font-size="14" text-anchor="start">inside</text>
+  <rect x="400" y="215" width="120" height="14" fill="none" stroke="#E7C55A"/>
+  <rect x="400" y="215" width="120" height="14" fill="#E7C55A"/>
+  <text x="770" y="227" fill="#E7C55A" font-size="14" text-anchor="middle">yes</text>
+  <text x="36" y="265" fill="#E8E8E8" font-size="14" text-anchor="start">crosses to</text>
+  <rect x="560" y="253" width="150" height="14" fill="none" stroke="#E7C55A"/>
+  <rect x="560" y="253" width="80" height="14" fill="#E7C55A"/>
+  <text x="770" y="265" fill="#E7C55A" font-size="14" text-anchor="middle">yes</text>
+  <text x="36" y="303" fill="#E8E8E8" font-size="14" text-anchor="start">starts at to</text>
+  <rect x="640" y="291" width="80" height="14" fill="none" stroke="#D98E5F"/>
+  <text x="770" y="303" fill="#D98E5F" font-size="14" text-anchor="middle">no</text>
+  <text x="36" y="341" fill="#E8E8E8" font-size="14" text-anchor="start">point at from</text>
+  <circle cx="300" cy="336" r="6" fill="#E7C55A" stroke="#E7C55A" stroke-width="2"/>
+  <text x="770" y="341" fill="#E7C55A" font-size="14" text-anchor="middle">yes</text>
+  <text x="36" y="379" fill="#E8E8E8" font-size="14" text-anchor="start">point at to</text>
+  <circle cx="640" cy="374" r="6" fill="#151515" stroke="#D98E5F" stroke-width="2"/>
+  <text x="770" y="379" fill="#D98E5F" font-size="14" text-anchor="middle">no</text>
+  <rect x="36" y="408" width="24" height="12" fill="#E7C55A"/>
+  <text x="68" y="419" fill="#9AA0A6" font-size="13" text-anchor="start">the part an analysis counts (R40)</text>
+  <rect x="330" y="408" width="24" height="12" fill="none" stroke="#E7C55A"/>
+  <text x="362" y="419" fill="#9AA0A6" font-size="13" text-anchor="start">delivered to the sink, cut by clip</text>
+</svg>

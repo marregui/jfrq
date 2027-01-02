@@ -56,14 +56,18 @@ handed to the sinks, those a sink failed on included. An event the reader itself
 is in no count and reaches no sink, and has its own warning. An `Error`, or an exception
 when a sink starts or finishes, ends the read: that sink has no figures to give.
 
+The rules of this pass, its chunks, windows and settings are in the
+[contract of `core.jfr`](../../core/src/main/java/dev/jfrq/core/jfr/CONTRACT.md).
+
 Before the pass, the chunk headers are read directly from the file (`Chunks`). A
 recording is a sequence of chunks, each with a 68-byte header that carries the chunk's
 size and exact time span, so the headers give the recording's *data span* (earliest chunk
 start to latest chunk end) without depending on which events were subscribed, on which
 settings were active, or on any other recording that happened to be running in the JVM.
-Nothing widens it, so every command reports the same span for the same file: an event
+Nothing widens it, so every command reports the same span for the same file. An event
 that sticks out of the last chunk (a safepoint the final rotation ends a millisecond
-late) is clipped by the analyses like a wait that began before the recording.
+late) counts whole, and the report says how much time lies outside; only a wait that began
+before the recording, or one that crosses an edge of a `--from`/`--to` window, is cut.
 The span is not taken from `jdk.ActiveRecording`: a JVM usually runs a continuous
 recording next to an on-demand one, and the on-demand file carries `jdk.ActiveRecording`
 events for both. Anchored on the earliest recording start, a one-second snapshot took the

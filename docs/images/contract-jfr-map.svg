@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="510" viewBox="0 0 860 510"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">From a file to events and facts</title>
+  <desc id="description">A file of four chunks with a damaged stretch. Chunks lists headers and damage. Abutting chunks form runs. One pass delivers the events inside the window to the sinks, and RecordingInfo is handed to each sink at the end.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker></defs>
+  <rect width="860" height="510" rx="10" fill="#151515"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · CONTRACT · JFR</text>
+  <text x="36" y="76" fill="#E8E8E8" font-size="30" font-weight="300">From a file to events and facts</text>
+  <path d="M36 96L824 96" stroke="#424850" fill="none"/>
+  <path d="M36 470L824 470" stroke="#424850" fill="none"/>
+  <text x="36" y="494" fill="#9AA0A6" font-size="13">Damage is left out of the pass and named in a warning.</text>
+  <text x="824" y="494" fill="#AEB6C1" font-size="13" text-anchor="end">jfrq · dev.jfrq.core.jfr</text>
+  <text x="36" y="134" fill="#9AA0A6" font-size="13" text-anchor="start">The file</text>
+  <rect x="130" y="114" width="120" height="34" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="190.0" y="136" fill="#6FAEE8" font-size="14" text-anchor="middle">chunk 1</text>
+  <rect x="250" y="114" width="120" height="34" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="310.0" y="136" fill="#6FAEE8" font-size="14" text-anchor="middle">chunk 2</text>
+  <rect x="370" y="114" width="90" height="34" rx="4" fill="#1B1D20" stroke="#D98E5F"/>
+  <text x="415.0" y="136" fill="#D98E5F" font-size="14" text-anchor="middle">damage</text>
+  <rect x="460" y="114" width="130" height="34" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="525.0" y="136" fill="#6FAEE8" font-size="14" text-anchor="middle">chunk 3</text>
+  <rect x="590" y="114" width="130" height="34" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="655.0" y="136" fill="#6FAEE8" font-size="14" text-anchor="middle">chunk 4</text>
+  <path d="M425 148V178" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="36" y="202" fill="#9AA0A6" font-size="13" text-anchor="start">Chunks</text>
+  <rect x="130" y="182" width="590" height="34" rx="4" fill="#1B1D20" stroke="#424850"/>
+  <text x="425" y="204" fill="#E8E8E8" font-size="14" text-anchor="middle">headers in file order, and the stretches that are no chunk</text>
+  <path d="M250 216V246" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M590 216V246" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="36" y="270" fill="#9AA0A6" font-size="13" text-anchor="start">Runs</text>
+  <rect x="130" y="250" width="240" height="34" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="250" y="272" fill="#6FAEE8" font-size="14" text-anchor="middle">run 0: chunks 1 and 2 abut</text>
+  <rect x="460" y="250" width="260" height="34" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="590" y="272" fill="#6FAEE8" font-size="14" text-anchor="middle">run 1: chunks 3 and 4 abut</text>
+  <path d="M250 284V314" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M590 284V314" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="36" y="338" fill="#9AA0A6" font-size="13" text-anchor="start">One pass</text>
+  <rect x="130" y="318" width="590" height="34" rx="4" fill="#1B1D20" stroke="#424850"/>
+  <text x="425" y="340" fill="#E8E8E8" font-size="14" text-anchor="middle">Window: the runs and events it overlaps, in file order</text>
+  <path d="M250 352V382" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M590 352V382" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="130" y="386" width="240" height="62" rx="4" fill="#1B1D20" stroke="#E7C55A"/>
+  <text x="250" y="412" fill="#E7C55A" font-size="15" text-anchor="middle">Sinks</text>
+  <text x="250" y="434" fill="#9AA0A6" font-size="13" text-anchor="middle">every event of the types they name</text>
+  <rect x="460" y="386" width="260" height="62" rx="4" fill="#1B1D20" stroke="#E7C55A"/>
+  <text x="590" y="412" fill="#E7C55A" font-size="15" text-anchor="middle">RecordingInfo</text>
+  <text x="590" y="434" fill="#9AA0A6" font-size="13" text-anchor="middle">span, settings, counts, warnings</text>
+  <path d="M460 417H376" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="418" y="408" fill="#9AA0A6" font-size="12" text-anchor="middle">finish</text>
+</svg>
