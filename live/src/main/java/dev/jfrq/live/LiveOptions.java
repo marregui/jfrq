@@ -61,16 +61,16 @@ final class LiveOptions {
     private static final String STAYS = "; the cursor whose last window the snapshot repeats, left where it is";
 
     private static final String QUESTION_AFTER = """
-            after --: a jfrq command and its options, run on the snapshot; the file is inserted
-            for you, and the question is checked for valid options before the
+            after --: a jfrq command and its options, run on the snapshot; the file is
+            inserted for you, and the question is checked for valid options before the
             snapshot. jfrq's own options apply there (--from, --to, --json, --html):
               jfrq-live 4242 delta -- stalls --thread 'event-loop-*'
               jfrq-live 4242 full --out t1.jfr
               jfrq-live 4242 delta --out t2.jfr -- alloc --baseline t1.jfr
 
-            every snapshot prints its actual span next to the window asked for: snapshots are
-            whole chunks, and a window the JVM has already discarded (max-age, max-size)
-            comes back shorter than asked.
+            every snapshot prints its actual span next to the window asked for: snapshots
+            are whole chunks, and a window the JVM has already discarded (max-age,
+            max-size) comes back shorter than asked.
             """;
 
     private static final String REPEATED_QUESTIONS = "Repeat --ask to run more than one question per window.\n";
