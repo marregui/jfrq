@@ -94,7 +94,8 @@ public final class Workload {
     private static void sleep(final long millis) {
         try {
             Thread.sleep(millis);
-        } catch (final InterruptedException _) {
+        } catch (final InterruptedException e) {
+            // Named, not `_`: CI runs this file with JDK 21 too, which has no unnamed variables.
             Thread.currentThread().interrupt();
         }
     }
