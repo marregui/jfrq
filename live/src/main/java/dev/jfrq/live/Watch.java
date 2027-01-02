@@ -242,7 +242,7 @@ final class Watch {
             looped.countDown();
             try {
                 Runtime.getRuntime().removeShutdownHook(hook);
-            } catch (final IllegalStateException e) {
+            } catch (final IllegalStateException _) {
                 // Shutting down: the hook writes the summary.
             }
         }
@@ -399,7 +399,7 @@ final class Watch {
             }
             try {
                 Thread.sleep(Math.min(ALIVE_CHECK_MILLIS, Math.max(1, leftNanos / 1_000_000)));
-            } catch (final InterruptedException e) {
+            } catch (final InterruptedException _) {
                 // Only the shutdown hook interrupts the loop, and it has set stopping first.
                 Thread.currentThread().interrupt();
                 return false;
@@ -650,7 +650,7 @@ final class Watch {
         try {
             Jvm.within(jvm::startTime, bound(SAMPLE_TIMEOUT), "a connection check");
             return true;
-        } catch (final IOException | UndeclaredThrowableException e) {
+        } catch (final IOException | UndeclaredThrowableException _) {
             return false;
         }
     }
@@ -666,7 +666,7 @@ final class Watch {
         try {
             final Jvm on = jvm;
             all = Jvm.within(() -> on.flightRecorder().getRecordings(), bound(SAMPLE_TIMEOUT), "the recordings' list");
-        } catch (final IOException | RuntimeException e) {
+        } catch (final IOException | RuntimeException _) {
             return;
         }
         for (final RecordingInfo r : all) {
@@ -710,7 +710,7 @@ final class Watch {
                 Live.line(err, "jfrq-live: the window in progress did not end in " + Durations.format(
                         Duration.ofMillis(STOP_WAIT_MILLIS)) + "; the summary is written without it");
             }
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
         finish("stopped");

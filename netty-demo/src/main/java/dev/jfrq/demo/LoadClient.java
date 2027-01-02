@@ -140,7 +140,7 @@ final class LoadClient {
         for (final Thread t : threads) {
             try {
                 t.join(2_000);
-            } catch (final InterruptedException e) {
+            } catch (final InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return;
             }

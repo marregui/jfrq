@@ -892,7 +892,7 @@ public final class HealthCollector implements JfrReader.Sink {
         try {
             feature = Integer.parseInt(parts[0]);
             update = parts.length > 2 ? Integer.parseInt(parts[2]) : 0;
-        } catch (final NumberFormatException e) {
+        } catch (final NumberFormatException _) {
             return false;
         }
         return switch (feature) {

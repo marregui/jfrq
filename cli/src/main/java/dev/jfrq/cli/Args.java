@@ -158,7 +158,7 @@ public final class Args {
                 throw valueError(name, "must be positive");
             }
             return n;
-        } catch (final NumberFormatException e) {
+        } catch (final NumberFormatException _) {
             throw valueError(name, "needs a whole number from 1 to " + Integer.MAX_VALUE + " [value=" + v + "]");
         }
     }

@@ -92,7 +92,7 @@ public final class Jvm implements Closeable {
         final Thread watch = Thread.ofVirtual().name("jfrq-live-attach-notice").start(() -> {
             try {
                 Thread.sleep(afterMillis);
-            } catch (final InterruptedException e) {
+            } catch (final InterruptedException _) {
                 return;
             }
             synchronized (settled) {

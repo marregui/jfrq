@@ -94,7 +94,7 @@ public final class Workload {
     private static void sleep(final long millis) {
         try {
             Thread.sleep(millis);
-        } catch (final InterruptedException e) {
+        } catch (final InterruptedException _) {
             Thread.currentThread().interrupt();
         }
     }

@@ -336,7 +336,7 @@ class WatchTest {
             final List<String> starts = Collections.synchronizedList(new ArrayList<>());
             final FlightRecorderMXBean recorder = SnapshotCursorFailureTest.recorder(cut, starts);
             final Instant previousStop = Instant.now().minusSeconds(10);
-            Cursor.load(dir, PID, SnapshotCursorFailureTest.START).advance(Window.EVERYTHING, previousStop);
+            Cursor.load(dir, PID, SnapshotCursorFailureTest.START_MILLIS).advance(Window.EVERYTHING, previousStop);
             final Path out = dir.resolve("r");
             final Args args = Args.parse(new String[] {"--every", "1s", "--for", "2s", "--recording", name, "--state",
                 dir.toString(), "--out", out.toString()}, Set.of("every", "for", "sample", "recording", "state", "out"),
@@ -380,7 +380,7 @@ class WatchTest {
         assertTrue(contest.text().contains("(since the previous snapshot)"), contest.text());
         assertFalse(contest.text().contains("(everything the recording kept)"), contest.text());
         // The saved cursor is the watch's: its window began where theirs ended.
-        final Cursor saved = Cursor.load(contest.state(), PID, SnapshotCursorFailureTest.START);
+        final Cursor saved = Cursor.load(contest.state(), PID, SnapshotCursorFailureTest.START_MILLIS);
         assertEquals(theirStop.plusMillis(1), saved.lastWindow().begin());
         assertEquals(saved.lastWindow().end().plusMillis(1), saved.next());
         // By the files' own headers: their last chunk ends no later than the watch's first begins.
@@ -398,7 +398,7 @@ class WatchTest {
         assertEquals("failed", contest.said());
         assertEquals(List.of("-"), contest.starts(), contest.text());
         assertTrue(contest.text().contains("(everything the recording kept)"), contest.text());
-        final Cursor saved = Cursor.load(contest.state(), PID, SnapshotCursorFailureTest.START);
+        final Cursor saved = Cursor.load(contest.state(), PID, SnapshotCursorFailureTest.START_MILLIS);
         assertEquals(Instant.ofEpochSecond(0, Chunks.scan(contest.window()).startNanos()), saved.lastWindow().begin());
         assertEquals(saved.lastWindow().end().plusMillis(1), saved.next());
     }

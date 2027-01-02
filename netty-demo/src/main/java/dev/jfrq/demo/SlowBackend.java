@@ -66,7 +66,7 @@ final class SlowBackend implements AutoCloseable {
                 out.write(("LOOKUP " + line + " after " + delay + "ms\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
             }
-        } catch (final IOException | InterruptedException ignored) {
+        } catch (final IOException | InterruptedException _) {
             // The client went away or the demo is shutting down; either way this connection is done.
         }
     }

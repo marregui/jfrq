@@ -84,7 +84,7 @@ final class LoopbackSockets extends RMISocketFactory {
                 return false;
             }
             return !bindsLoopback(port);
-        } catch (final IOException e) {
+        } catch (final IOException _) {
             return false;
         }
     }
@@ -95,7 +95,7 @@ final class LoopbackSockets extends RMISocketFactory {
             probe.setReuseAddress(true);
             probe.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
             return true;
-        } catch (final BindException e) {
+        } catch (final BindException _) {
             return false;
         }
     }

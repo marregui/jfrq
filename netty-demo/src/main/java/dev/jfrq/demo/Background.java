@@ -84,7 +84,7 @@ final class Background {
         final Thread t = new Thread(() -> {
             try {
                 task.run();
-            } catch (final InterruptedException stop) {
+            } catch (final InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
         }, name);

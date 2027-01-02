@@ -200,7 +200,7 @@ public final class Cursor {
             }
             try {
                 Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (final AtomicMoveNotSupportedException e) {
+            } catch (final AtomicMoveNotSupportedException _) {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (final IOException | RuntimeException | Error e) {

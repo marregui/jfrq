@@ -121,7 +121,7 @@ public record Snapshot(Path file, long bytes, Instant stop) {
         }
         try {
             Runtime.getRuntime().removeShutdownHook(hook);
-        } catch (final IllegalStateException e) {
+        } catch (final IllegalStateException _) {
             // The JVM is already shutting down and the hook is running: it cleans up too.
         }
         throwIfAny(cleanup.close(failure));
@@ -190,7 +190,7 @@ public record Snapshot(Path file, long bytes, Instant stop) {
     private static void rename(final Path from, final Path to) throws IOException {
         try {
             Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (final AtomicMoveNotSupportedException e) {
+        } catch (final AtomicMoveNotSupportedException _) {
             Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
         }
     }
@@ -434,7 +434,7 @@ public record Snapshot(Path file, long bytes, Instant stop) {
             if (part != null) {
                 try {
                     Files.deleteIfExists(part);
-                } catch (final IOException e) {
+                } catch (final IOException _) {
                     // The process is exiting; the file is a hidden .part beside the target.
                 }
             }
@@ -454,7 +454,7 @@ public record Snapshot(Path file, long bytes, Instant stop) {
                 while ((pending || cloning || placed != null) && left > 0) {
                     try {
                         wait(TimeUnit.NANOSECONDS.toMillis(left) + 1);
-                    } catch (final InterruptedException e) {
+                    } catch (final InterruptedException _) {
                         Thread.currentThread().interrupt();
                         break;
                     }

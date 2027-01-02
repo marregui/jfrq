@@ -265,7 +265,7 @@ public final class Live {
         }
         try {
             return Long.toString(Long.parseLong(text));
-        } catch (final NumberFormatException e) {
+        } catch (final NumberFormatException _) {
             throw new Args.UsageException("the first argument is the JVM's pid, not '" + text + "'");
         }
     }
@@ -825,7 +825,7 @@ public final class Live {
         long n;
         try {
             n = Long.parseLong(m.group(1));
-        } catch (final NumberFormatException e) {
+        } catch (final NumberFormatException _) {
             throw new Args.UsageException("--max-size: too large: " + text);
         }
         if (n > Long.MAX_VALUE / unit) {

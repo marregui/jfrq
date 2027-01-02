@@ -173,7 +173,7 @@ final class Snapshots {
         try {
             Files.createFile(file);
             return true;
-        } catch (final FileAlreadyExistsException e) {
+        } catch (final FileAlreadyExistsException _) {
             return false;
         }
     }

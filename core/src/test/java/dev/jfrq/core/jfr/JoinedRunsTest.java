@@ -121,7 +121,7 @@ class JoinedRunsTest {
                                 Thread.ofPlatform().name("joined-worker-" + i).start(() -> {
                                     try {
                                         Thread.sleep(2);
-                                    } catch (InterruptedException e) {
+                                    } catch (InterruptedException _) {
                                         Thread.currentThread().interrupt();
                                     }
                                 }).join();

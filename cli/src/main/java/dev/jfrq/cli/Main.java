@@ -887,7 +887,7 @@ public final class Main {
                         jvms.add(entry);
                     }
                 }
-            } catch (final IOException e) {
+            } catch (final IOException _) {
                 // Unreadable: the plain message stands.
                 return "";
             }
@@ -915,7 +915,7 @@ public final class Main {
             for (final Path f : files) {
                 n += CHUNK.matcher(f.getFileName().toString()).matches() ? 1 : 0;
             }
-        } catch (final IOException e) {
+        } catch (final IOException _) {
             // Unreadable: the plain message stands.
             return 0;
         }
@@ -964,7 +964,7 @@ public final class Main {
         if (Files.exists(a) && Files.exists(b)) {
             try {
                 return Files.isSameFile(a, b);
-            } catch (final IOException e) {
+            } catch (final IOException _) {
                 // Unreadable metadata: fall back to comparing the names.
             }
         }

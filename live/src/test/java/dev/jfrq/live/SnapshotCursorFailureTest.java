@@ -67,7 +67,7 @@ class SnapshotCursorFailureTest {
     private static final int HEADER_BYTES = 68;
     private static final String PID = Long.toString(ProcessHandle.current().pid());
     /// This JVM's start, which with the pid names its cursor.
-    static final long START = ManagementFactory.getRuntimeMXBean().getStartTime();
+    static final long START_MILLIS = ManagementFactory.getRuntimeMXBean().getStartTime();
     /// The whole stream, as the JVM sent it.
     static final Cut WHOLE = whole -> whole;
     /// The first chunk header only: a snapshot with no complete chunk.
@@ -136,7 +136,7 @@ class SnapshotCursorFailureTest {
         final List<String> starts = Collections.synchronizedList(new ArrayList<>());
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Instant previousStop = Instant.now().minusSeconds(10);
-        Cursor.load(state, PID, START).advance(Window.EVERYTHING, previousStop);
+        Cursor.load(state, PID, START_MILLIS).advance(Window.EVERYTHING, previousStop);
         final Path file = dir.resolve("failed.jfr");
         try (final Jvm jvm = inProcess(recorder(cut, starts));
              final Recording recording = new Recording();
@@ -145,7 +145,7 @@ class SnapshotCursorFailureTest {
             final RecordingInfo info = info(recording);
             assertThrows(IOException.class, () -> Snapshots.take(jvm, "delta", info, state, file, false, err));
             assertFalse(Files.exists(file));
-            assertEquals(previousStop.plusMillis(1), Cursor.load(state, PID, START).next());
+            assertEquals(previousStop.plusMillis(1), Cursor.load(state, PID, START_MILLIS).next());
             cut.set(WHOLE);
             final Snapshots.Taken retry = Snapshots.take(jvm, "delta", info, state, file, false, err);
             assertEquals(previousStop.plusMillis(1), retry.window().begin());
@@ -167,11 +167,11 @@ class SnapshotCursorFailureTest {
             final RecordingInfo info = info(recording);
             Snapshots.take(jvm, "full", info, state, file, true, err);
             final byte[] good = Files.readAllBytes(file);
-            final Instant next = Cursor.load(state, PID, START).next();
+            final Instant next = Cursor.load(state, PID, START_MILLIS).next();
             cut.set(HEADER_ONLY);
             assertThrows(IOException.class, () -> Snapshots.take(jvm, "delta", info, state, file, true, err));
             assertArrayEquals(good, Files.readAllBytes(file));
-            assertEquals(next, Cursor.load(state, PID, START).next());
+            assertEquals(next, Cursor.load(state, PID, START_MILLIS).next());
         }
     }
 
@@ -187,13 +187,13 @@ class SnapshotCursorFailureTest {
             final RecordingInfo info = info(recording);
             assertThrows(IOException.class, () -> Snapshots.take(jvm, "full", info, state, dir.resolve("f.jfr"), false,
                     err));
-            assertNull(Cursor.load(state, PID, START).next());
+            assertNull(Cursor.load(state, PID, START_MILLIS).next());
             assertFalse(Files.exists(dir.resolve("f.jfr")));
             final Instant previousStop = Instant.now().minusSeconds(10);
-            Cursor.load(state, PID, START).advance(Window.EVERYTHING, previousStop);
+            Cursor.load(state, PID, START_MILLIS).advance(Window.EVERYTHING, previousStop);
             assertThrows(IOException.class, () -> Snapshots.take(jvm, "again", info, state, dir.resolve("a.jfr"), false,
                     err));
-            final Cursor after = Cursor.load(state, PID, START);
+            final Cursor after = Cursor.load(state, PID, START_MILLIS);
             assertEquals(new Window(null, previousStop), after.lastWindow());
             assertEquals(previousStop.plusMillis(1), after.next());
             assertFalse(Files.exists(dir.resolve("a.jfr")));
@@ -211,7 +211,7 @@ class SnapshotCursorFailureTest {
             return Arrays.copyOf(whole, (int) (second.offset() + second.size() / 2));
         });
         final Path state = Files.createDirectory(dir.resolve("state"));
-        Cursor.load(state, PID, START).advance(Window.EVERYTHING, Instant.now().minusSeconds(10));
+        Cursor.load(state, PID, START_MILLIS).advance(Window.EVERYTHING, Instant.now().minusSeconds(10));
         try (final Jvm jvm = inProcess(recorder(cut, Collections.synchronizedList(new ArrayList<>())));
              final Recording recording = new Recording();
              final PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)) {
@@ -226,7 +226,7 @@ class SnapshotCursorFailureTest {
             assertTrue(taken.chunks().isTruncated());
             assertEquals(1, taken.chunks().complete());
             final Instant firstEnd = Instant.ofEpochSecond(0, taken.chunks().headers().getFirst().endNanos());
-            final Instant next = Cursor.load(state, PID, START).next();
+            final Instant next = Cursor.load(state, PID, START_MILLIS).next();
             assertEquals(firstEnd.plusMillis(1), next);
             assertNotEquals(taken.snapshot().stop().plusMillis(1), next);
         }
@@ -254,7 +254,7 @@ class SnapshotCursorFailureTest {
         });
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Instant previousStop = Instant.now().minusSeconds(10);
-        Cursor.load(state, PID, START).advance(Window.EVERYTHING, previousStop);
+        Cursor.load(state, PID, START_MILLIS).advance(Window.EVERYTHING, previousStop);
         final Path file = dir.resolve("late.jfr");
         try (final Jvm jvm = inProcess(recorder(cut, Collections.synchronizedList(new ArrayList<>())));
              final Recording recording = new Recording();
@@ -280,7 +280,7 @@ class SnapshotCursorFailureTest {
             release.countDown();
             awaitUnlocked(state, err);
         }
-        assertEquals(previousStop.plusMillis(1), Cursor.load(state, PID, START).next());
+        assertEquals(previousStop.plusMillis(1), Cursor.load(state, PID, START_MILLIS).next());
         assertFalse(Files.exists(file));
     }
 
@@ -291,7 +291,7 @@ class SnapshotCursorFailureTest {
         final AtomicReference<Cut> cut = new AtomicReference<>(WHOLE);
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Instant previousStop = Instant.now().minusSeconds(10);
-        Cursor.load(state, PID, START).advance(Window.EVERYTHING, previousStop);
+        Cursor.load(state, PID, START_MILLIS).advance(Window.EVERYTHING, previousStop);
         final Path file = dir.resolve("committed.jfr");
         try (final Jvm jvm = inProcess(recorder(cut, Collections.synchronizedList(new ArrayList<>())));
              final Recording recording = new Recording();
@@ -309,7 +309,7 @@ class SnapshotCursorFailureTest {
                             gate);
             }, Duration.ofMillis(1), "the window's snapshot", gate);
             assertEquals(previousStop.plusMillis(1), taken.window().begin());
-            assertEquals(taken.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START).next());
+            assertEquals(taken.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START_MILLIS).next());
             assertTrue(Files.exists(file));
             // The lock was free: the time its files took is not put down to another process.
             assertEquals(0, gate.lockWaitNanos());
@@ -326,7 +326,7 @@ class SnapshotCursorFailureTest {
                     Arrays.copyOfRange(whole, (int) headers.get(2).offset(), whole.length));
         });
         final Path state = Files.createDirectory(dir.resolve("state"));
-        Cursor.load(state, PID, START).advance(Window.EVERYTHING, Instant.now().minusSeconds(10));
+        Cursor.load(state, PID, START_MILLIS).advance(Window.EVERYTHING, Instant.now().minusSeconds(10));
         try (final Jvm jvm = inProcess(recorder(cut, Collections.synchronizedList(new ArrayList<>())));
              final Recording recording = new Recording();
              final PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)) {
@@ -340,7 +340,7 @@ class SnapshotCursorFailureTest {
             assertTrue(chunks.complete() >= 2, chunks.toString());
             assertTrue(chunks.headers().getLast().offset() > chunks.damaged().getFirst().offset());
             final Instant firstEnd = Instant.ofEpochSecond(0, chunks.headers().getFirst().endNanos());
-            assertEquals(firstEnd.plusMillis(1), Cursor.load(state, PID, START).next());
+            assertEquals(firstEnd.plusMillis(1), Cursor.load(state, PID, START_MILLIS).next());
         }
     }
 
@@ -355,7 +355,7 @@ class SnapshotCursorFailureTest {
         });
         final Path state = Files.createDirectory(dir.resolve("state"));
         final Instant previousStop = Instant.now().minusSeconds(10);
-        Cursor.load(state, PID, START).advance(Window.EVERYTHING, previousStop);
+        Cursor.load(state, PID, START_MILLIS).advance(Window.EVERYTHING, previousStop);
         final Path file = dir.resolve("refused.jfr");
         try (final Jvm jvm = inProcess(recorder(cut, Collections.synchronizedList(new ArrayList<>())));
              final Recording recording = new Recording();
@@ -367,7 +367,7 @@ class SnapshotCursorFailureTest {
             assertThrows(IOException.class, () -> Snapshots.take(jvm, "delta", info, state, file, false, err));
         }
         assertFalse(Files.exists(file));
-        assertEquals(previousStop.plusMillis(1), Cursor.load(state, PID, START).next());
+        assertEquals(previousStop.plusMillis(1), Cursor.load(state, PID, START_MILLIS).next());
     }
 
     /// A snapshot whose clone does not close leaves an earlier file at its name as it was, and the cursor where it was.
@@ -385,11 +385,11 @@ class SnapshotCursorFailureTest {
             final RecordingInfo info = info(recording);
             Snapshots.take(jvm, "full", info, state, file, true, err);
             final byte[] good = Files.readAllBytes(file);
-            final Instant next = Cursor.load(state, PID, START).next();
+            final Instant next = Cursor.load(state, PID, START_MILLIS).next();
             failClose.set(true);
             assertThrows(IOException.class, () -> Snapshots.take(jvm, "delta", info, state, file, true, err));
             assertArrayEquals(good, Files.readAllBytes(file));
-            assertEquals(next, Cursor.load(state, PID, START).next());
+            assertEquals(next, Cursor.load(state, PID, START_MILLIS).next());
         }
     }
 
@@ -405,7 +405,7 @@ class SnapshotCursorFailureTest {
             final LiveTest.Run full = LiveTest.run(dump("full", recording, state, file));
             assertEquals(0, full.status(), full.err());
             final byte[] earlier = Files.readAllBytes(file);
-            final Path cursor = Cursor.load(state, PID, START).file();
+            final Path cursor = Cursor.load(state, PID, START_MILLIS).file();
             final byte[] saved = Files.readAllBytes(cursor);
             final LiveTest.Run delta;
             try (final Closeable _ = readOnly(state)) {
@@ -448,7 +448,7 @@ class SnapshotCursorFailureTest {
             assertEquals("delta", retry.command());
             assertEquals(new Window(next, null), retry.window());
             assertEquals(List.of("-", next.toString(), next.toString()), starts);
-            assertEquals(retry.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START).next());
+            assertEquals(retry.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START_MILLIS).next());
             // An explicit full is still everything, whatever the cursor says.
             assertEquals(Window.EVERYTHING, Snapshots.take(jvm, "full", info, state, file, true, err).window());
             assertEquals("-", starts.getLast());
@@ -515,7 +515,7 @@ class SnapshotCursorFailureTest {
             final Snapshots.Taken taken = Snapshots.take(jvm, "full", info(recording), state, file, true, err);
             assertEquals(taken.snapshot().bytes(), Files.size(file));
             assertTrue(Chunks.scan(file).complete() > 0);
-            assertEquals(taken.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START).next());
+            assertEquals(taken.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START_MILLIS).next());
         }
         assertEquals(List.of("previous.jfr", "state"), names(dir));
     }
