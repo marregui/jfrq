@@ -350,11 +350,7 @@ class RecordingTest {
             // holder into the file's thread pool before it exits; without one, previousOwner is
             // occasionally left unresolved on a loaded machine.
             r.enable("jdk.ThreadSleep").withThreshold(Duration.ZERO);
-        }, () -> JfrFixtures.contend(lock, "holder-thread", "waiter-thread",
-                // The waiter reaches the monitor 20 ms in, so it waits nearly the whole hold.
-                // Held this long because a scheduler that wakes it 82 ms late — seen once on a
-                // loaded CI machine — must still leave the wait above the floor asserted below.
-                400));
+        }, () -> JfrFixtures.contend(lock, "holder-thread", "waiter-thread", 400));
 
         final ContentionCollector collector = new ContentionCollector();
         JfrReader.read(file, collector);
@@ -691,26 +687,7 @@ class RecordingTest {
             JfrFixtures.burn(500);
             TestLoop.idle(400);
             // Block this very thread on the lock while a holder sleeps inside it.
-            final CountDownLatch held = new CountDownLatch(1);
-            final Thread holder = new Thread(() -> {
-                synchronized (lock) {
-                    held.countDown();
-                    // This thread reaches the monitor 20 ms in, so it blocks for nearly the whole
-                    // hold. Held well past the floor asserted on it: a loaded scheduler that wakes
-                    // it late eats into the wait, and the block is what makes it BLOCKED_MONITOR.
-                    JfrFixtures.sleep(400);
-                }
-                JfrFixtures.sleep(JfrFixtures.HOLDER_TAIL_MILLIS);
-            }, "holder-thread");
-            holder.start();
-            JfrFixtures.await(held);
-            JfrFixtures.sleep(20);
-            synchronized (lock) {
-                lock.notifyAll();
-            }
-            // Not joined, for the reason JfrFixtures.contend gives: the holder has to outlive the
-            // recording or it is written as an unknown previous owner, and this stall is the one
-            // that names it.
+            JfrFixtures.blockOn(lock, "holder-thread", 400);
             TestLoop.idle(300);
         }));
     }

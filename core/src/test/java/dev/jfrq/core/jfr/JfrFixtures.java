@@ -8,6 +8,8 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import jdk.jfr.Recording;
 
@@ -97,31 +99,63 @@ public final class JfrFixtures {
 
     /**
      * Makes {@code waiter} block on {@code lock} for about {@code holdMillis} while
-     * {@code holder} holds it; returns once the waiter has been through the lock, which is
-     * after the holder released it. The holder is still running then, on purpose: see below.
+     * {@code holder} holds it, as {@link #blockOn} does; returns once the waiter has been
+     * through the lock.
      */
     public static void contend(final Object lock, final String holder, final String waiter, final long holdMillis) throws Exception {
+        onThread(waiter, () -> blockOn(lock, holder, holdMillis));
+    }
+
+    /**
+     * Blocks the calling thread on {@code lock} for about {@code holdMillis} while a thread named
+     * {@code holder} holds it. The hold is counted from the moment this thread is seen blocked, so
+     * a machine that runs it late still records the wait. The holder is still running on return,
+     * on purpose: see below.
+     */
+    static void blockOn(final Object lock, final String holder, final long holdMillis) {
+        final Thread waiter = Thread.currentThread();
         final CountDownLatch held = new CountDownLatch(1);
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
         final Thread h = new Thread(() -> {
             synchronized (lock) {
                 held.countDown();
-                sleep(holdMillis);
+                try {
+                    awaitBlocked(waiter);
+                    sleep(holdMillis);
+                } catch (final Throwable e) {
+                    failure.set(e);
+                }
             }
             sleep(HOLDER_TAIL_MILLIS);
         }, holder);
         h.start();
-        // The waiter only gets through the lock once the holder has released it, so joining it
-        // alone orders the whole exchange. The holder is deliberately not joined: JFR writes the
-        // thread constant pool when the recording stops, and a thread that has already exited is
-        // written as an unknown previous owner, which is the holder this fixture exists to name.
-        // Its tail sleep keeps it alive across the stop, and it ends on its own.
-        onThread(waiter, () -> {
-            await(held);
-            sleep(20); // let the holder settle inside the critical section
-            synchronized (lock) {
-                lock.notifyAll();
+        await(held);
+        // This thread only gets through the lock once the holder has released it, which orders the
+        // whole exchange. The holder is deliberately not joined: JFR writes the thread constant
+        // pool when the recording stops, and a thread that has already exited is written as an
+        // unknown previous owner, which is the holder this fixture exists to name. Its tail sleep
+        // keeps it alive across the stop, and it ends on its own.
+        synchronized (lock) {
+            lock.notifyAll();
+        }
+        if (failure.get() != null) {
+            throw new AssertionError("the holder failed [thread=" + holder + "]", failure.get());
+        }
+    }
+
+    /**
+     * Waits until {@code t} is blocked on a monitor, at most {@link #WAIT_LIMIT}. Nothing signals
+     * that state, so it is polled.
+     */
+    private static void awaitBlocked(final Thread t) {
+        final long startNanos = System.nanoTime();
+        while (t.getState() != Thread.State.BLOCKED) {
+            if (System.nanoTime() - startNanos > WAIT_LIMIT.toNanos()) {
+                throw new AssertionError("the waiter never blocked [thread=" + t.getName()
+                        + ", limit=" + WAIT_LIMIT + "]");
             }
-        });
+            LockSupport.parkNanos(1_000_000L);
+        }
     }
 
     /** Burns CPU on the calling thread for about {@code millis}; sampled as Java execution. */
