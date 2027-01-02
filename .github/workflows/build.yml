@@ -38,6 +38,12 @@ jobs:
         if: success() || failure()
         shell: bash
         run: java ci/TestReport.java ${{ runner.os != 'Windows' && '--no-skips' || '' }}
+      # Each CONTRACT.md links its rules to lines of code: a link that no longer points at its symbol fails.
+      - name: Contract links
+        if: runner.os == 'Linux'
+        run: |
+          python3 .claude/skills/package-contract/test_contract_lines.py
+          python3 .claude/skills/package-contract/contract_lines.py --check $(git ls-files '*CONTRACT.md')
       # The installed launchers on a live JVM: jfrq-live attaches, records, saves, and every
       # command answers on the snapshots.
       - name: Smoke test

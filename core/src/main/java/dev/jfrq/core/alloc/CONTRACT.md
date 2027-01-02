@@ -98,7 +98,7 @@ Terms used below:
 
 | Rule | | Code | Test |
 |---|---|---|---|
-| **R1** | One family answers. Samples do whenever the recording holds one of weight above 0, even if the filters leave none. Otherwise the two TLAB types do. `source` is `jdk.ObjectAllocationSample`, or the two TLAB names joined by ` + ` | [`startSamples:195`](AllocationCollector.java#L195) | [`allocationCollectorFallsBackToTlabEvents:446`](../../../../../../test/java/dev/jfrq/core/jfr/RecordingTest.java#L446) |
+| **R1** | One family answers. Samples do whenever the recording holds one of weight above 0, even if the filters leave none. Otherwise the two TLAB types do. `source` is `jdk.ObjectAllocationSample`, or the two TLAB names joined by ` + ` | [`startSamples:195`](AllocationCollector.java#L195) | [`allocationCollectorFallsBackToTlabEvents:442`](../../../../../../test/java/dev/jfrq/core/jfr/RecordingTest.java#L442) |
 | **R2** | The estimate is the sum of the weights, never a count of samples. An event of weight 0 or less has no effect at all: it does not count, does not date its thread, and does not choose the family (R1) | [`allocation:133`](AllocationCollector.java#L133) | [`aWeightlessEventLeftOutDoesNotDateItsThread:619`](../../../../../../test/java/dev/jfrq/core/alloc/AllocationTest.java#L619), [`aWeightlessSampleLeavesTheTlabEventsTheirTimes:56`](../../../../../../test/java/dev/jfrq/core/alloc/AllocationContractTest.java#L56), [`aWeightlessSampleLeftOutDoesNotChooseTheFamily:70`](../../../../../../test/java/dev/jfrq/core/alloc/AllocationContractTest.java#L70) |
 | **R3** | An event without a thread counts under `(no thread)` and is never a first sample. One without a class counts under `?`, one without a stack under the empty stack | [`arrive:171`](AllocationCollector.java#L171) | [`anEventWithoutThreadOrClassIsCountedUnderItsOwnName:81`](../../../../../../test/java/dev/jfrq/core/alloc/AllocationContractTest.java#L81) |
 | **R4** | The order of arrival does not change the result. Two exceptions: of two samples of one thread with the same time, the first to arrive is its first sample; of two `ThreadStart` of one thread, the last to arrive counts | [`arrive:171`](AllocationCollector.java#L171) | [`ofTwoSamplesOfOneTimeTheFirstToArriveIsLeftOut:93`](../../../../../../test/java/dev/jfrq/core/alloc/AllocationContractTest.java#L93) |
@@ -148,7 +148,7 @@ history below the bound stays in.
 |---|---|---|---|
 | **R15** | `--thread` keeps the events and counters of matching threads; an event without a thread is tested as `(no thread)`. An event it leaves out still dates its thread (R6), and every counter still feeds the bound (R9), so the filter never changes what is left out as history | [`arrive:171`](AllocationCollector.java#L171) | [`aThreadFilterKeepsOnlyTheMatchingThreadsEstimateAndCounters:323`](../../../../../../test/java/dev/jfrq/core/alloc/AllocationTest.java#L323), [`aThreadLeftOutStillDatesItsFirstSampleForTheCarrierBound:594`](../../../../../../test/java/dev/jfrq/core/alloc/AllocationTest.java#L594) |
 | **R16** | `--class` keeps the events of matching classes; an event without a class is tested as `?`. A sample it leaves out can still be its thread's first; the next one is then not taken out in its place, and neither `virtualFirsts` nor `carrierHistory` counts it. The bound of R9 still applies. The report has no counters, because a counter covers every class | [`keeps:231`](AllocationCollector.java#L231) | [`aClassFilterKeepsOnlyThoseClassesAndShowsNoCounter:346`](../../../../../../test/java/dev/jfrq/core/alloc/AllocationTest.java#L346) |
-| **R17** | An empty answer says whether the filters selected nothing or the recording holds nothing | [`noEvents:87`](AllocationReport.java#L87) | [`allocThreadKeepsThoseThreadsAlone:341`](../../../../../../../../cli/src/test/java/dev/jfrq/cli/FiltersTest.java#L341) |
+| **R17** | An empty answer says whether the filters selected nothing or the recording holds nothing | [`noEvents:87`](AllocationReport.java#L87) | [`allocThreadKeepsThoseThreadsAlone:376`](../../../../../../../../cli/src/test/java/dev/jfrq/cli/FiltersTest.java#L376) |
 
 ## 4. Rules: from estimate to answer
 
@@ -181,7 +181,7 @@ history below the bound stays in.
 
 | Rule | | Code | Test |
 |---|---|---|---|
-| **R33** | One collector reads one recording, on one thread. `report()` before `finish`, and `timeline()` without a bucket, throw `IllegalStateException`; so does `timeline()` before `finish` | [`report:463`](AllocationCollector.java#L463), [`timeline:470`](AllocationCollector.java#L470) | [`allocationCollectorAttributesBytesToTheAllocatingThread:389`](../../../../../../test/java/dev/jfrq/core/jfr/RecordingTest.java#L389) |
+| **R33** | One collector reads one recording, on one thread. `report()` before `finish`, and `timeline()` without a bucket, throw `IllegalStateException`; so does `timeline()` before `finish` | [`report:463`](AllocationCollector.java#L463), [`timeline:470`](AllocationCollector.java#L470) | [`allocationCollectorAttributesBytesToTheAllocatingThread:385`](../../../../../../test/java/dev/jfrq/core/jfr/RecordingTest.java#L385) |
 | **R34** | No rule changes what another one sees. Births (R6), stretches, the bound (R12, R9) and the estimate in a stretch (R13) are determined from the events as recorded, before R8 and R9 take anything out; R13 alone leaves out the samples of R5 | [`countedTime:290`](AllocationCollector.java#L290) | the cases of section 7 |
 
 ## 5. Interface
@@ -391,7 +391,7 @@ the report by hand, so R5 takes nothing out of them.
 
 Two cases run on real recordings: [`virtualThreadsDoNotReportTheirCarriersHistory:370`](../../../../../../test/java/dev/jfrq/core/alloc/AllocationTest.java#L370)
 (carriers allocate 1 GB before the recording, virtual threads 64 MB in it; their estimate is at most twice what the JVM
-counted) and [`allocationCollectorAttributesBytesToTheAllocatingThread:389`](../../../../../../test/java/dev/jfrq/core/jfr/RecordingTest.java#L389)
+counted) and [`allocationCollectorAttributesBytesToTheAllocatingThread:385`](../../../../../../test/java/dev/jfrq/core/jfr/RecordingTest.java#L385)
 (the error stays below 25 %).
 
 ## 8. Performance

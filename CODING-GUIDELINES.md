@@ -104,11 +104,11 @@ None.
 
 ## 8. Doc comments in main code
 
-`/** */`, except in `dev.jfrq.core.alloc`.
+`/** */`, except in a package that has a `CONTRACT.md`.
 
-Trial (Miguel, 2027-01-02), a departure from G-16.11: `dev.jfrq.core.alloc` uses `///`, kept short, and the package's
-behaviour is specified in a `CONTRACT.md` beside the source, whose rules the comments cite by id (`R9`). The contract
-comes first: a change of behaviour changes it, then the code. Javadoc checks the references in `///` comments as it
+Trial (Miguel, 2027-01-02), a departure from G-16.11: such a package uses `///`, kept short. Its behaviour is specified in
+the `CONTRACT.md` beside the source, whose rules the comments cite by id (`R9`). The contract comes first: a change of
+behaviour changes it, then the code. The skill `.claude/skills/package-contract` says how one is written and proved. Javadoc checks the references in `///` comments as it
 does `{@link}`. Afterwards every package follows, or this one goes back.
 
 ## 9. Nullability annotations
