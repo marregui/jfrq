@@ -162,7 +162,7 @@ public record Snapshot(Path file, long bytes, Instant stop) {
             stream = fr.openStream(clone, options);
         } catch (final IOException e) {
             // "No recording data available": no chunk overlaps the window.
-            throw new IOException("the recording holds no data in the window " + Dumps.describe(window)
+            throw new IOException("the recording holds no data in the window " + Snapshots.describe(window)
                     + " (" + e.getMessage() + ")", e);
         }
         cleanup.stream(stream);

@@ -34,7 +34,7 @@ import dev.jfrq.core.util.Durations;
  * {@link Live} and by {@link Watch}: which recording, where the cursors are, the snapshot with
  * its cursor move, the span check, and the histogram written and counted.
  */
-final class Dumps {
+final class Snapshots {
 
     /**
      * Every time jfrq-live prints is UTC and says so, as jfrq's own header does: a snapshot is read
@@ -60,7 +60,7 @@ final class Dumps {
      */
     static final String CONTINUE = "continue";
 
-    private Dumps() {
+    private Snapshots() {
     }
 
     /** {@code 14:03:07.121Z .. 14:05:12.004Z}, with "start" and "now" for the open ends. */

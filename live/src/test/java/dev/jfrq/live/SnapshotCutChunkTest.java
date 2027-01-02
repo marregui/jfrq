@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// A snapshot whose stream arrives with its first chunk cut short and whole chunks behind it: the cut chunk is damage,
 /// never a chunk, wherever the cut falls, so the snapshot holds no complete chunk ahead of its damage and is refused.
 /// The snapshots are of this JVM's own recorder, through a stand-in for the connection that cuts the stream.
-class DumpCutChunkTest {
+class SnapshotCutChunkTest {
 
     // The JFR 2.0 chunk header: the last constant pool's offset at byte 16, the metadata's at 24, flags at 67.
     private static final int HEADER_BYTES = 68;
@@ -69,12 +69,12 @@ class DumpCutChunkTest {
             endChunk();
             final RecordingInfo info = ManagementFactory.getPlatformMXBean(FlightRecorderMXBean.class)
                     .getRecordings().stream().filter(r -> r.getId() == recording.getId()).findFirst().orElseThrow();
-            Dumps.take(jvm, "full", info, state, file, false, err);
+            Snapshots.take(jvm, "full", info, state, file, false, err);
             final byte[] earlierFile = Files.readAllBytes(file);
             final byte[] earlierCursor = Files.readAllBytes(cursor);
             endChunk();
             cutting.set(true);
-            assertThrows(IOException.class, () -> Dumps.take(jvm, "full", info, state, file, true, err));
+            assertThrows(IOException.class, () -> Snapshots.take(jvm, "full", info, state, file, true, err));
             assertTrue(cutAt.get() > 0, "no cut around the middle of the first chunk looks whole by its offsets");
             assertArrayEquals(earlierFile, Files.readAllBytes(file), "cut at " + cutAt.get());
             assertArrayEquals(earlierCursor, Files.readAllBytes(cursor), "cut at " + cutAt.get());

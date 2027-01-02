@@ -168,20 +168,21 @@ public final class Live {
                 throw new Args.UsageException("nothing after --: name the jfrq command to run on the snapshot");
             }
             if (command.equals("watch")) {
-                Dumps.refuseLinkedState(Dumps.stateDir(args), pid);
+                Snapshots.refuseLinkedState(Snapshots.stateDir(args), pid);
                 return new Watch(plan(pid, args, asks), out, err).run();
             }
             // Everything that can be checked without the JVM is checked before attaching: a typo
             // costs no attach, no snapshot and no cursor move.
             final Path file = dumps ? dumpFile(args, pid, command) : null;
             if (dumps) {
-                Dumps.refuseStateFile("--out", file, Dumps.stateDir(args), pid);
+                Snapshots.refuseStateFile("--out", file, Snapshots.stateDir(args), pid);
             } else if (command.equals("histo") && args.option("out").isPresent()) {
-                Dumps.refuseStateFile("--out", Path.of(args.option("out").orElseThrow()), Dumps.stateDir(args), pid);
+                Snapshots.refuseStateFile("--out", Path.of(args.option("out").orElseThrow()),
+                        Snapshots.stateDir(args), pid);
             }
             if (question.length > 0) {
                 Main.check(question, file);
-                Dumps.refuseQuestion(question, Dumps.stateDir(args), pid);
+                Snapshots.refuseQuestion(question, Snapshots.stateDir(args), pid);
             }
             final List<String> notes = new ArrayList<>();
             final Map<String, String> limits = command.equals("start") || command.equals("bound")
@@ -461,7 +462,7 @@ public final class Live {
                 + DIR_STAMP.format(Instant.now())));
         for (final String[] q : asks) {
             Main.check(q, dir.resolve("w01.jfr"));
-            Dumps.refuseQuestion(q, Dumps.stateDir(args), pid);
+            Snapshots.refuseQuestion(q, Snapshots.stateDir(args), pid);
         }
         if (Files.isDirectory(dir)) {
             try (final Stream<Path> entries = Files.list(dir)) {
@@ -479,20 +480,20 @@ public final class Live {
     private int histo(final Jvm jvm, final Args args) throws IOException {
         final Optional<String> to = args.option("out");
         if (to.isEmpty()) {
-            out.print(jvm.classHistogram(Dumps.HISTO_TIMEOUT));
+            out.print(jvm.classHistogram(Snapshots.HISTO_TIMEOUT));
             return 0;
         }
         final Path file = Path.of(to.orElseThrow());
-        final Path state = Dumps.stateDir(args);
+        final Path state = Snapshots.stateDir(args);
         if (!Files.isDirectory(state) || !Files.isWritable(state)) {
             // No file can be written into a state directory that is missing or read-only, so the
             // histogram cannot land on a cursor there: it needs neither the lock nor a writable state.
-            Dumps.histogram(jvm, Dumps.HISTO_TIMEOUT, file, out);
+            Snapshots.histogram(jvm, Snapshots.HISTO_TIMEOUT, file, out);
             return 0;
         }
-        try (final Closeable _ = Dumps.claim(file, state, jvm.pid(), err, Cursor.NO_LIMIT_NANOS, _ -> {
+        try (final Closeable _ = Snapshots.claim(file, state, jvm.pid(), err, Cursor.NO_LIMIT_NANOS, _ -> {
         })) {
-            Dumps.histogram(jvm, Dumps.HISTO_TIMEOUT, file, out);
+            Snapshots.histogram(jvm, Snapshots.HISTO_TIMEOUT, file, out);
         }
         return 0;
     }
@@ -531,7 +532,7 @@ public final class Live {
 
     private int status(final Jvm jvm, final Args args) throws IOException {
         // Picked before anything is printed: a recording the JVM does not have is a failure with nothing on stdout.
-        final List<RecordingInfo> recordings = args.option("recording").isPresent() ? List.of(Dumps.pick(jvm, args))
+        final List<RecordingInfo> recordings = args.option("recording").isPresent() ? List.of(Snapshots.pick(jvm, args))
                 : jvm.flightRecorder().getRecordings();
         line(out, jvmLine(jvm));
         if (recordings.isEmpty()) {
@@ -541,7 +542,7 @@ public final class Live {
         for (final RecordingInfo r : recordings) {
             line(out, recordingLine(r));
         }
-        line(out, cursorLine(Cursor.load(Dumps.stateDir(args), jvm.pid(), jvm.startTime())));
+        line(out, cursorLine(Cursor.load(Snapshots.stateDir(args), jvm.pid(), jvm.startTime())));
         return 0;
     }
 
@@ -569,7 +570,7 @@ public final class Live {
         line(out, settingsLine(settings, sets));
         // What the recording ended up with, not what was asked: --max-age 0 or infinity is no bound either.
         if (started.getMaxAge() == 0 && started.getMaxSize() == 0) {
-            line(out, Dumps.unboundedWarning(jvm));
+            line(out, Snapshots.unboundedWarning(jvm));
         }
         return 0;
     }
@@ -694,7 +695,7 @@ public final class Live {
     private int bound(final Jvm jvm, final Args args, final Map<String, String> limits, final List<String> notes)
             throws IOException {
         final FlightRecorderMXBean fr = jvm.flightRecorder();
-        final RecordingInfo r = Dumps.pick(jvm, args);
+        final RecordingInfo r = Snapshots.pick(jvm, args);
         fr.setRecordingOptions(r.getId(), limits);
         line(out, recordingLine(recording(fr, r.getId())));
         for (final String note : notes) {
@@ -710,7 +711,7 @@ public final class Live {
      */
     private int stop(final Jvm jvm, final Args args) throws IOException {
         final FlightRecorderMXBean fr = jvm.flightRecorder();
-        final RecordingInfo r = Dumps.pick(jvm, args);
+        final RecordingInfo r = Snapshots.pick(jvm, args);
         final boolean running = "RUNNING".equals(r.getState());
         if (running) {
             fr.stopRecording(r.getId());
@@ -741,20 +742,20 @@ public final class Live {
 
     private int dump(final Jvm jvm, final String command, final Args args, final String[] question, final Path file)
             throws IOException {
-        final RecordingInfo r = Dumps.pick(jvm, args);
+        final RecordingInfo r = Snapshots.pick(jvm, args);
         // A named --out is the caller's to replace; a default name never replaces an earlier snapshot.
         final boolean replace = args.option("out").isPresent();
-        final Dumps.Taken taken = Dumps.take(jvm, command, r, Dumps.stateDir(args), file, replace, err);
+        final Snapshots.Taken taken = Snapshots.take(jvm, command, r, Snapshots.stateDir(args), file, replace, err);
         // A question that answers in JSON owns standard output: a program reads it whole, so
         // what the snapshot itself says goes to standard error instead of ahead of the document.
         final PrintStream to = question.length > 0 && Main.answersInJson(question) ? err : out;
-        Dumps.check(taken.snapshot(), taken.chunks(), taken.window(), command, r, jvm, to);
+        Snapshots.check(taken.snapshot(), taken.chunks(), taken.window(), command, r, jvm, to);
         line(to, cursorLine(taken.cursor()));
         if (question.length == 0) {
             return 0;
         }
         line(to, "");
-        Dumps.refuseQuestion(question, Dumps.stateDir(args), jvm.pid());
+        Snapshots.refuseQuestion(question, Snapshots.stateDir(args), jvm.pid());
         return Main.run(questionOn(question, file), out, err);
     }
 
@@ -846,14 +847,14 @@ public final class Live {
         // The pid, not RuntimeMXBean.getName(): see Jvm.attach for what asking for the name costs.
         // The host it would add is always this machine, since the command takes a local pid.
         return String.format(Locale.ROOT, "JVM        %s, started %s, %s", jvm.pid(),
-                Dumps.DATE_TIME.format(Instant.ofEpochMilli(jvm.startTime())), jvm.vmVersion());
+                Snapshots.DATE_TIME.format(Instant.ofEpochMilli(jvm.startTime())), jvm.vmVersion());
     }
 
     private static String recordingLine(final RecordingInfo r) {
         final String since = r.getStartTime() == 0 ? "not started"
-                : "since " + Dumps.TIME.format(Instant.ofEpochMilli(r.getStartTime()));
+                : "since " + Snapshots.TIME.format(Instant.ofEpochMilli(r.getStartTime()));
         return String.format(Locale.ROOT, "Recording  %-3d %-16s %-8s %s, %s, %s", r.getId(), r.getName(), r.getState(),
-                since, Dumps.bounds(r), r.isToDisk() ? "to disk" : "in memory");
+                since, Snapshots.bounds(r), r.isToDisk() ? "to disk" : "in memory");
     }
 
     private static String cursorLine(final Cursor c) {
@@ -861,6 +862,6 @@ public final class Live {
             return "Cursor     none: 'full' sets it (" + c.file() + ")";
         }
         return String.format(Locale.ROOT, "Cursor     next delta from %s; last window %s (%s)",
-                Dumps.TIME.format(c.next()), Dumps.describe(c.lastWindow()), c.file());
+                Snapshots.TIME.format(c.next()), Snapshots.describe(c.lastWindow()), c.file());
     }
 }

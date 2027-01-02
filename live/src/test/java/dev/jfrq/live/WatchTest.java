@@ -135,7 +135,7 @@ class WatchTest {
             }
             final Path out = dir.resolve("w");
             final LiveTest.Run watch;
-            try (final Closeable _ = DumpCursorFailureTest.readOnly(state)) {
+            try (final Closeable _ = SnapshotCursorFailureTest.readOnly(state)) {
                 watch = LiveTest.run(PID, "watch", "--every", "1s", "--for", "1s", "--recording", name, "--state",
                         state.toString(), "--out", out.toString());
             }
@@ -327,16 +327,16 @@ class WatchTest {
         final String name = "watch-refused-" + System.nanoTime();
         assertEquals(0, LiveTest.run(PID, "start", "--name", name).status());
         try {
-            final AtomicReference<DumpCursorFailureTest.Cut> cut = new AtomicReference<>();
+            final AtomicReference<SnapshotCursorFailureTest.Cut> cut = new AtomicReference<>();
             // Only the first window's snapshot is cut.
             cut.set(whole -> {
-                cut.set(DumpCursorFailureTest.WHOLE);
-                return DumpCursorFailureTest.HEADER_ONLY.apply(whole);
+                cut.set(SnapshotCursorFailureTest.WHOLE);
+                return SnapshotCursorFailureTest.HEADER_ONLY.apply(whole);
             });
             final List<String> starts = Collections.synchronizedList(new ArrayList<>());
-            final FlightRecorderMXBean recorder = DumpCursorFailureTest.recorder(cut, starts);
+            final FlightRecorderMXBean recorder = SnapshotCursorFailureTest.recorder(cut, starts);
             final Instant previousStop = Instant.now().minusSeconds(10);
-            Cursor.load(dir, PID, DumpCursorFailureTest.START).advance(Window.EVERYTHING, previousStop);
+            Cursor.load(dir, PID, SnapshotCursorFailureTest.START).advance(Window.EVERYTHING, previousStop);
             final Path out = dir.resolve("r");
             final Args args = Args.parse(new String[] {"--every", "1s", "--for", "2s", "--recording", name, "--state",
                 dir.toString(), "--out", out.toString()}, Set.of("every", "for", "sample", "recording", "state", "out"),
@@ -346,7 +346,7 @@ class WatchTest {
             try (final PrintStream stream = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
                 status = new Watch(Live.plan(PID, args, List.of()), stream, stream, (_, _) -> {
                     try {
-                        return DumpCursorFailureTest.inProcess(recorder);
+                        return SnapshotCursorFailureTest.inProcess(recorder);
                     } catch (final ReflectiveOperationException e) {
                         throw new IOException(e);
                     }
@@ -380,7 +380,7 @@ class WatchTest {
         assertTrue(contest.text().contains("(since the previous snapshot)"), contest.text());
         assertFalse(contest.text().contains("(everything the recording kept)"), contest.text());
         // The saved cursor is the watch's: its window began where theirs ended.
-        final Cursor saved = Cursor.load(contest.state(), PID, DumpCursorFailureTest.START);
+        final Cursor saved = Cursor.load(contest.state(), PID, SnapshotCursorFailureTest.START);
         assertEquals(theirStop.plusMillis(1), saved.lastWindow().begin());
         assertEquals(saved.lastWindow().end().plusMillis(1), saved.next());
         // By the files' own headers: their last chunk ends no later than the watch's first begins.
@@ -398,7 +398,7 @@ class WatchTest {
         assertEquals("failed", contest.said());
         assertEquals(List.of("-"), contest.starts(), contest.text());
         assertTrue(contest.text().contains("(everything the recording kept)"), contest.text());
-        final Cursor saved = Cursor.load(contest.state(), PID, DumpCursorFailureTest.START);
+        final Cursor saved = Cursor.load(contest.state(), PID, SnapshotCursorFailureTest.START);
         assertEquals(Instant.ofEpochSecond(0, Chunks.scan(contest.window()).startNanos()), saved.lastWindow().begin());
         assertEquals(saved.lastWindow().end().plusMillis(1), saved.next());
     }
@@ -441,7 +441,7 @@ class WatchTest {
         final Path out = dir.resolve("late");
         final CountDownLatch never = new CountDownLatch(1);
         // The snapshot holds the lock and is still reading when the time is up; its interrupt ends it.
-        final FlightRecorderMXBean slow = DumpCursorFailureTest.recorder(new AtomicReference<>(whole -> {
+        final FlightRecorderMXBean slow = SnapshotCursorFailureTest.recorder(new AtomicReference<>(whole -> {
             try {
                 assertFalse(never.await(1, TimeUnit.MINUTES));
             } catch (final InterruptedException e) {
@@ -466,7 +466,7 @@ class WatchTest {
             // The lock is waited for up to 20 s after --for, far over the wait below: a slow machine does not reach it.
             final Watch watch = new Watch(Live.plan(PID, args, List.of()), stream, stream, (_, _) -> {
                 try {
-                    return DumpCursorFailureTest.inProcess(slow);
+                    return SnapshotCursorFailureTest.inProcess(slow);
                 } catch (final ReflectiveOperationException e) {
                     throw new IOException(e);
                 }
@@ -508,15 +508,15 @@ class WatchTest {
             recording.setName("watch-contest-" + System.nanoTime());
             recording.start();
             final Process other = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(), "-cp",
-                    System.getProperty("java.class.path"), CompetingDump.class.getName(), PID,
+                    System.getProperty("java.class.path"), CompetingSnapshot.class.getName(), PID,
                     Long.toString(recording.getId()), state.toString(), file.toString())
                     .redirectError(ProcessBuilder.Redirect.INHERIT).start();
             try (final BufferedReader said = new BufferedReader(new InputStreamReader(other.getInputStream(),
                          StandardCharsets.UTF_8))) {
                 assertEquals("saving", line(said, other));
                 final List<String> starts = Collections.synchronizedList(new ArrayList<>());
-                final FlightRecorderMXBean recorder = DumpCursorFailureTest.recorder(
-                        new AtomicReference<>(DumpCursorFailureTest.WHOLE), starts);
+                final FlightRecorderMXBean recorder = SnapshotCursorFailureTest.recorder(
+                        new AtomicReference<>(SnapshotCursorFailureTest.WHOLE), starts);
                 final Args args = Args.parse(new String[] {"--every", "1m", "--for", "1s", "--recording",
                     recording.getName(), "--state", state.toString(), "--out", out.toString()}, Set.of("every", "for",
                     "sample", "recording", "state", "out"), Set.of("histo"));
@@ -524,7 +524,7 @@ class WatchTest {
                 try (final PrintStream stream = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
                     final Watch watch = new Watch(Live.plan(PID, args, List.of()), stream, stream, (_, _) -> {
                         try {
-                            return DumpCursorFailureTest.inProcess(recorder);
+                            return SnapshotCursorFailureTest.inProcess(recorder);
                         } catch (final ReflectiveOperationException e) {
                             throw new IOException(e);
                         }

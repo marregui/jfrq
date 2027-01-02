@@ -16,14 +16,15 @@ import javax.management.remote.JMXConnector;
 import jdk.management.jfr.FlightRecorderMXBean;
 import jdk.management.jfr.RecordingInfo;
 
-/// A second `jfrq-live` process taking the first snapshot of a JVM: a `full` by the same code, `Dumps.take`, held
-/// inside the snapshot, its cursor lock taken and its cursor not moved, until standard input brings a line or ends.
+/// A second `jfrq-live` process taking the first snapshot of a JVM: a `full` by the same code, `Snapshots.take`,
+/// held inside the snapshot, its cursor lock taken and its cursor not moved, until standard input brings a line or
+/// ends.
 ///
 /// Standard output is the protocol: `saving` once the snapshot is held, then `stop <instant>` when it counted, or
 /// `failed` when it did not.
-final class CompetingDump {
+final class CompetingSnapshot {
 
-    private CompetingDump() {
+    private CompetingSnapshot() {
     }
 
     /// `argv`: the JVM's pid, the recording's id, the state directory, the snapshot's file.
@@ -34,7 +35,7 @@ final class CompetingDump {
                     .filter(r -> r.getId() == id).findFirst().orElseThrow();
             final Instant stop;
             try {
-                stop = Dumps.take(jvm, "full", recording, Path.of(argv[2]), Path.of(argv[3]), true, System.err)
+                stop = Snapshots.take(jvm, "full", recording, Path.of(argv[2]), Path.of(argv[3]), true, System.err)
                         .snapshot().stop();
             } catch (final IOException e) {
                 e.printStackTrace();

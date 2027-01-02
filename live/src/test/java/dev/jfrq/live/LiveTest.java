@@ -292,7 +292,7 @@ class LiveTest {
         final String home = System.getProperty("user.home");
         final Path live = Files.createDirectories(dir.resolve("ro-home/.jfrq/live"));
         final Path out = dir.resolve("histo.txt");
-        try (final Closeable _ = DumpCursorFailureTest.readOnly(live)) {
+        try (final Closeable _ = SnapshotCursorFailureTest.readOnly(live)) {
             System.setProperty("user.home", dir.resolve("ro-home").toString());
             final Run r = run(PID, "histo", "--out", out.toString());
             assertEquals(0, r.status(), r.err());
@@ -371,24 +371,24 @@ class LiveTest {
         final Instant begin = Instant.parse("2026-09-24T10:00:00Z");
         final Instant end = begin.plusSeconds(60);
         final Window window = new Window(begin, null);
-        assertEquals(List.of(), Dumps.span(window, begin, end, begin.minusSeconds(600).toEpochMilli(),
+        assertEquals(List.of(), Snapshots.span(window, begin, end, begin.minusSeconds(600).toEpochMilli(),
                 "max-age 5m00s"));
         // An 'again' of a full snapshot whose first chunks have aged out since.
-        final List<String> aged = Dumps.span(window, begin.plusSeconds(20), end, begin.minusSeconds(600).toEpochMilli(),
-                "max-age 5m00s");
+        final List<String> aged = Snapshots.span(window, begin.plusSeconds(20), end,
+                begin.minusSeconds(600).toEpochMilli(), "max-age 5m00s");
         assertEquals(1, aged.size());
         assertTrue(aged.getFirst().contains("20.0 s after the window: the JVM had already discarded that data (max-age 5m00s)"),
                 aged.getFirst());
         // A delta whose cursor predates the recording: it was stopped and started again.
-        final List<String> restarted = Dumps.span(window, begin.plusSeconds(20), end,
+        final List<String> restarted = Snapshots.span(window, begin.plusSeconds(20), end,
                 begin.plusSeconds(19).toEpochMilli(), "no bound");
         assertEquals(1, restarted.size());
         assertTrue(restarted.getFirst().contains("the recording started at " + TIME.format(begin.plusSeconds(19))),
                 restarted.getFirst());
         assertFalse(restarted.getFirst().contains("discarded"), restarted.getFirst());
-        assertTrue(Dumps.span(window, begin.minusSeconds(5), end, 0, "no bound").getFirst()
+        assertTrue(Snapshots.span(window, begin.minusSeconds(5), end, 0, "no bound").getFirst()
                 .contains("before the window"));
-        assertTrue(Dumps.span(new Window(begin, end.minusSeconds(5)), begin, end, 0, "no bound").getFirst()
+        assertTrue(Snapshots.span(new Window(begin, end.minusSeconds(5)), begin, end, 0, "no bound").getFirst()
                 .contains("after the window: the JVM hands over whole chunks"));
     }
 

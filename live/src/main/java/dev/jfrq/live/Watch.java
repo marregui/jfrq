@@ -175,7 +175,7 @@ final class Watch {
         this.out = out;
         this.err = err;
         this.attach = attach;
-        this.stateDir = Dumps.stateDir(plan.args());
+        this.stateDir = Snapshots.stateDir(plan.args());
     }
 
     /** How a watch connects to its JVM, at the start and again when it stops answering. */
@@ -189,7 +189,7 @@ final class Watch {
         // A JVM that cannot be watched at all is a failure of the command, with no summary to write.
         final Jvm attached = attach.attach(plan.pid(), err);
         try {
-            recording = Dumps.pick(attached, plan.args());
+            recording = Snapshots.pick(attached, plan.args());
             tsv = Files.newBufferedWriter(plan.dir().resolve("samples.tsv"), StandardCharsets.UTF_8);
             tsv.write(TSV_HEADER + "\n");
         } catch (final IOException | RuntimeException | Error e) {
@@ -443,7 +443,7 @@ final class Watch {
             cpuPct = 100.0 * (s.processCpuNanos() - previous.processCpuNanos()) / (s.atNanos() - previous.atNanos());
         }
         previous = s;
-        final String line = String.join("\t", Dumps.DATE_TIME.format(Instant.now()),
+        final String line = String.join("\t", Snapshots.DATE_TIME.format(Instant.now()),
                 Double.isNaN(cpuPct) ? "" : pct(cpuPct), Double.isNaN(systemPct) ? "" : pct(systemPct),
                 Long.toString(s.heapUsedBytes()),
                 Long.toString(s.heapCommittedBytes()), Long.toString(s.threads()), cell(s.openFds()),
@@ -473,7 +473,7 @@ final class Watch {
      */
     private int answer(final String[] question, final Path file, final PrintStream to) throws IOException {
         try {
-            Dumps.refuseQuestion(question, stateDir, plan.pid());
+            Snapshots.refuseQuestion(question, stateDir, plan.pid());
         } catch (final Args.UsageException e) {
             Live.line(to, "jfrq-live: " + e.getMessage());
             return 2;
@@ -488,7 +488,7 @@ final class Watch {
     private void histogram(final String base) throws CutShort {
         final Path file = plan.dir().resolve(base + ".histo.txt");
         try {
-            Dumps.histogram(jvm, bound(Dumps.HISTO_TIMEOUT), file, out);
+            Snapshots.histogram(jvm, bound(Snapshots.HISTO_TIMEOUT), file, out);
         } catch (final IOException | RuntimeException e) {
             final Failure why = recover("a class histogram", e);
             if (!why.jvmExited()) {
@@ -509,7 +509,7 @@ final class Watch {
         Live.line(out, "");
         Live.line(out, String.format(Locale.ROOT, "Watch %d/%d  %sZ .. %sZ", index, plan.windows(), CLOCK.format(begin),
                 CLOCK.format(end)));
-        final Dumps.Taken taken;
+        final Snapshots.Taken taken;
         final Jvm.Gate gate = new Jvm.Gate();
         try {
             final Jvm on = jvm;
@@ -521,8 +521,8 @@ final class Watch {
             // Another process's snapshot costs this window at most, not the samples and windows after it, and is given
             // up on while there is time left to see that the JVM still answers.
             final long lockWaitNanos = Math.clamp(untilEnd().minus(SAMPLE_TIMEOUT).toNanos(), 0, plan.everyNanos());
-            taken = Jvm.within(() -> Dumps.take(on, Dumps.CONTINUE, of, stateDir, file, true, err, lockWaitNanos,
-                    gate), untilEnd(), "the window's snapshot", gate);
+            taken = Jvm.within(() -> Snapshots.take(on, Snapshots.CONTINUE, of, stateDir, file, true, err,
+                    lockWaitNanos, gate), untilEnd(), "the window's snapshot", gate);
         } catch (final IOException | RuntimeException e) {
             final Failure why;
             try {
@@ -547,7 +547,7 @@ final class Watch {
         final List<Answer> answers = new ArrayList<>();
         Failure failure = null;
         try {
-            Dumps.check(taken.snapshot(), taken.chunks(), taken.window(), taken.command(), recording, jvm, out);
+            Snapshots.check(taken.snapshot(), taken.chunks(), taken.window(), taken.command(), recording, jvm, out);
             if (plan.histo()) {
                 histogram(base);
             }
@@ -635,7 +635,8 @@ final class Watch {
             synchronized (this) {
                 jvm = again;
             }
-            recording = Jvm.within(() -> Dumps.pick(again, plan.args()), bound(SAMPLE_TIMEOUT), "the recordings' list");
+            recording = Jvm.within(() -> Snapshots.pick(again, plan.args()), bound(SAMPLE_TIMEOUT),
+                    "the recordings' list");
         } catch (final IOException | RuntimeException a) {
             throw new CutShort("JVM " + plan.pid() + " did not answer " + what + " and could not be connected to "
                     + "again: " + Live.failure(a), a);

@@ -61,7 +61,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// A snapshot that fails, or delivers less than its window, moves the cursor only past what it delivered, and never
 /// replaces an earlier file with a refused one. The snapshots are of this JVM's own recorder, through a stand-in for
 /// the connection that cuts or holds the stream.
-class DumpCursorFailureTest {
+class SnapshotCursorFailureTest {
 
     // The JFR 2.0 chunk header alone has no readable events.
     private static final int HEADER_BYTES = 68;
@@ -143,11 +143,11 @@ class DumpCursorFailureTest {
              final PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)) {
             recording.start();
             final RecordingInfo info = info(recording);
-            assertThrows(IOException.class, () -> Dumps.take(jvm, "delta", info, state, file, false, err));
+            assertThrows(IOException.class, () -> Snapshots.take(jvm, "delta", info, state, file, false, err));
             assertFalse(Files.exists(file));
             assertEquals(previousStop.plusMillis(1), Cursor.load(state, PID, START).next());
             cut.set(WHOLE);
-            final Dumps.Taken retry = Dumps.take(jvm, "delta", info, state, file, false, err);
+            final Snapshots.Taken retry = Snapshots.take(jvm, "delta", info, state, file, false, err);
             assertEquals(previousStop.plusMillis(1), retry.window().begin());
             assertTrue(retry.chunks().complete() > 0);
         }
@@ -165,11 +165,11 @@ class DumpCursorFailureTest {
              final PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)) {
             recording.start();
             final RecordingInfo info = info(recording);
-            Dumps.take(jvm, "full", info, state, file, true, err);
+            Snapshots.take(jvm, "full", info, state, file, true, err);
             final byte[] good = Files.readAllBytes(file);
             final Instant next = Cursor.load(state, PID, START).next();
             cut.set(HEADER_ONLY);
-            assertThrows(IOException.class, () -> Dumps.take(jvm, "delta", info, state, file, true, err));
+            assertThrows(IOException.class, () -> Snapshots.take(jvm, "delta", info, state, file, true, err));
             assertArrayEquals(good, Files.readAllBytes(file));
             assertEquals(next, Cursor.load(state, PID, START).next());
         }
@@ -185,13 +185,13 @@ class DumpCursorFailureTest {
              final PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)) {
             recording.start();
             final RecordingInfo info = info(recording);
-            assertThrows(IOException.class, () -> Dumps.take(jvm, "full", info, state, dir.resolve("f.jfr"), false,
+            assertThrows(IOException.class, () -> Snapshots.take(jvm, "full", info, state, dir.resolve("f.jfr"), false,
                     err));
             assertNull(Cursor.load(state, PID, START).next());
             assertFalse(Files.exists(dir.resolve("f.jfr")));
             final Instant previousStop = Instant.now().minusSeconds(10);
             Cursor.load(state, PID, START).advance(Window.EVERYTHING, previousStop);
-            assertThrows(IOException.class, () -> Dumps.take(jvm, "again", info, state, dir.resolve("a.jfr"), false,
+            assertThrows(IOException.class, () -> Snapshots.take(jvm, "again", info, state, dir.resolve("a.jfr"), false,
                     err));
             final Cursor after = Cursor.load(state, PID, START);
             assertEquals(new Window(null, previousStop), after.lastWindow());
@@ -221,8 +221,8 @@ class DumpCursorFailureTest {
                 rotate.start();
                 rotate.stop();
             }
-            final Dumps.Taken taken = Dumps.take(jvm, "delta", info(recording), state, dir.resolve("cut.jfr"), false,
-                    err);
+            final Snapshots.Taken taken = Snapshots.take(jvm, "delta", info(recording), state, dir.resolve("cut.jfr"),
+                    false, err);
             assertTrue(taken.chunks().isTruncated());
             assertEquals(1, taken.chunks().complete());
             final Instant firstEnd = Instant.ofEpochSecond(0, taken.chunks().headers().getFirst().endNanos());
@@ -265,7 +265,7 @@ class DumpCursorFailureTest {
             final AtomicReference<Throwable> thrown = new AtomicReference<>();
             final Thread caller = Thread.ofVirtual().name("test caller of the window's snapshot").start(() -> {
                 try {
-                    Jvm.within(() -> Dumps.take(jvm, "delta", info, state, file, false, err, Cursor.NO_LIMIT_NANOS,
+                    Jvm.within(() -> Snapshots.take(jvm, "delta", info, state, file, false, err, Cursor.NO_LIMIT_NANOS,
                             gate),
                             Duration.ofMinutes(1), "the window's snapshot", gate);
                 } catch (final IOException | RuntimeException e) {
@@ -303,9 +303,9 @@ class DumpCursorFailureTest {
             // snapshot and its cursor save then run while the caller waits for them.
             assertTrue(gate.commit());
             final Thread caller = Thread.currentThread();
-            final Dumps.Taken taken = Jvm.within(() -> {
+            final Snapshots.Taken taken = Jvm.within(() -> {
                 awaitUntimedWait(caller);
-                return Dumps.take(jvm, "delta", info, state, file, false, err, Cursor.NO_LIMIT_NANOS,
+                return Snapshots.take(jvm, "delta", info, state, file, false, err, Cursor.NO_LIMIT_NANOS,
                             gate);
             }, Duration.ofMillis(1), "the window's snapshot", gate);
             assertEquals(previousStop.plusMillis(1), taken.window().begin());
@@ -333,8 +333,8 @@ class DumpCursorFailureTest {
             recording.start();
             endChunk();
             endChunk();
-            final Dumps.Taken taken = Dumps.take(jvm, "delta", info(recording), state, dir.resolve("damaged.jfr"),
-                    false, err);
+            final Snapshots.Taken taken = Snapshots.take(jvm, "delta", info(recording), state,
+                    dir.resolve("damaged.jfr"), false, err);
             final Chunks chunks = taken.chunks();
             assertEquals(1, chunks.damaged().size());
             assertTrue(chunks.complete() >= 2, chunks.toString());
@@ -364,7 +364,7 @@ class DumpCursorFailureTest {
             endChunk();
             endChunk();
             final RecordingInfo info = info(recording);
-            assertThrows(IOException.class, () -> Dumps.take(jvm, "delta", info, state, file, false, err));
+            assertThrows(IOException.class, () -> Snapshots.take(jvm, "delta", info, state, file, false, err));
         }
         assertFalse(Files.exists(file));
         assertEquals(previousStop.plusMillis(1), Cursor.load(state, PID, START).next());
@@ -383,11 +383,11 @@ class DumpCursorFailureTest {
              final PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)) {
             recording.start();
             final RecordingInfo info = info(recording);
-            Dumps.take(jvm, "full", info, state, file, true, err);
+            Snapshots.take(jvm, "full", info, state, file, true, err);
             final byte[] good = Files.readAllBytes(file);
             final Instant next = Cursor.load(state, PID, START).next();
             failClose.set(true);
-            assertThrows(IOException.class, () -> Dumps.take(jvm, "delta", info, state, file, true, err));
+            assertThrows(IOException.class, () -> Snapshots.take(jvm, "delta", info, state, file, true, err));
             assertArrayEquals(good, Files.readAllBytes(file));
             assertEquals(next, Cursor.load(state, PID, START).next());
         }
@@ -432,24 +432,25 @@ class DumpCursorFailureTest {
              final PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)) {
             recording.start();
             final RecordingInfo info = info(recording);
-            final Dumps.Taken first = Dumps.take(jvm, Dumps.CONTINUE, info, state, file, true, err);
+            final Snapshots.Taken first = Snapshots.take(jvm, Snapshots.CONTINUE, info, state, file, true, err);
             assertEquals("full", first.command());
             assertEquals(Window.EVERYTHING, first.window());
             final Instant next = first.snapshot().stop().plusMillis(1);
             final byte[] earlier = Files.readAllBytes(file);
             final byte[] saved = Files.readAllBytes(first.cursor().file());
             try (final Closeable _ = readOnly(state)) {
-                assertThrows(IOException.class, () -> Dumps.take(jvm, Dumps.CONTINUE, info, state, file, true, err));
+                assertThrows(IOException.class,
+                        () -> Snapshots.take(jvm, Snapshots.CONTINUE, info, state, file, true, err));
             }
             assertArrayEquals(earlier, Files.readAllBytes(file));
             assertArrayEquals(saved, Files.readAllBytes(first.cursor().file()));
-            final Dumps.Taken retry = Dumps.take(jvm, Dumps.CONTINUE, info, state, file, true, err);
+            final Snapshots.Taken retry = Snapshots.take(jvm, Snapshots.CONTINUE, info, state, file, true, err);
             assertEquals("delta", retry.command());
             assertEquals(new Window(next, null), retry.window());
             assertEquals(List.of("-", next.toString(), next.toString()), starts);
             assertEquals(retry.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START).next());
             // An explicit full is still everything, whatever the cursor says.
-            assertEquals(Window.EVERYTHING, Dumps.take(jvm, "full", info, state, file, true, err).window());
+            assertEquals(Window.EVERYTHING, Snapshots.take(jvm, "full", info, state, file, true, err).window());
             assertEquals("-", starts.getLast());
         }
         assertEquals(List.of("state", "window.jfr"), names(dir));
@@ -511,7 +512,7 @@ class DumpCursorFailureTest {
              final Recording recording = new Recording();
              final PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)) {
             recording.start();
-            final Dumps.Taken taken = Dumps.take(jvm, "full", info(recording), state, file, true, err);
+            final Snapshots.Taken taken = Snapshots.take(jvm, "full", info(recording), state, file, true, err);
             assertEquals(taken.snapshot().bytes(), Files.size(file));
             assertTrue(Chunks.scan(file).complete() > 0);
             assertEquals(taken.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START).next());
