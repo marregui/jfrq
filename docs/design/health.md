@@ -6,7 +6,7 @@
 
 `health` uses JFR events and JVM statistics to report GC pauses, heap readings, VM operations and throwables. Each finding names the evidence that triggered it.
 
-Part of the [design](README.md). What `health` reads from the JVM's own reporting, what it calls a finding, and what the recording cannot show.
+Part of the [design](README.md). What `health` reads from the JVM's own reporting, what it calls a finding, and what the recording cannot show. The exact rules are in the [contract of `core.health`](../../core/src/main/java/dev/jfrq/core/health/CONTRACT.md).
 
 The other commands answer a question about a problem already seen. A four-minute window
 of a soak test held 2,829 throwables, a collection forced by a humongous allocation, and
@@ -57,8 +57,8 @@ recorded only the last, which `java.nio` constructs in Java. So the finding repo
 direct-memory exhaustion, with its message, and says what it cannot see; there is no
 stack-overflow finding, since it could only report a `new StackOverflowError()` in
 application code. The heap's warning is an evacuation failure instead: G1 found no room
-to copy live objects and left them in place. It is counted once per collection (`gcId`),
-because one collection can report it more than once. In a 48 MB heap held nearly full, 379 of 779 failed collections
+to copy live objects and left them in place. It is counted once per collection (`gcId`,
+which starts again in each JVM of a joined file), because one collection can report it more than once. In a 48 MB heap held nearly full, 379 of 779 failed collections
 reported it twice.
 
 A cause is counted once per trigger. G1 reports its concurrent marking cycle (`G1Old`)

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="430" viewBox="0 0 860 430"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">Where a pause is placed</title>
+  <desc id="description">Collection A spans 2 to 14 and has phase pauses 4 to 7 and 11 to 13. Collection B spans 6 to 26 with a figure of 9 and takes 7 to 11 and 13 to 18. Collection C spans 14 to 17, which is paused already, and adds nothing. Together 14 are paused.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker></defs>
+  <rect width="860" height="430" rx="10" fill="#151515"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · CONTRACT · HEALTH</text>
+  <text x="36" y="76" fill="#E8E8E8" font-size="30" font-weight="300">Where a pause is placed</text>
+  <path d="M36 96L824 96" stroke="#424850" fill="none"/>
+  <path d="M36 390L824 390" stroke="#424850" fill="none"/>
+  <text x="36" y="414" fill="#9AA0A6" font-size="13">R9 and R11. The line has one pause at a time, so any cut into buckets adds up to the same.</text>
+  <text x="824" y="414" fill="#AEB6C1" font-size="13" text-anchor="end">jfrq · dev.jfrq.core.health</text>
+  <text x="36" y="134" fill="#9AA0A6" font-size="13" text-anchor="start">time</text>
+  <text x="180" y="134" fill="#9AA0A6" font-size="12" text-anchor="middle">0</text>
+  <path d="M180 142V372" stroke="#424850" stroke-dasharray="2 5"/>
+  <text x="260" y="134" fill="#9AA0A6" font-size="12" text-anchor="middle">5</text>
+  <path d="M260 142V372" stroke="#424850" stroke-dasharray="2 5"/>
+  <text x="340" y="134" fill="#9AA0A6" font-size="12" text-anchor="middle">10</text>
+  <path d="M340 142V372" stroke="#424850" stroke-dasharray="2 5"/>
+  <text x="420" y="134" fill="#9AA0A6" font-size="12" text-anchor="middle">15</text>
+  <path d="M420 142V372" stroke="#424850" stroke-dasharray="2 5"/>
+  <text x="500" y="134" fill="#9AA0A6" font-size="12" text-anchor="middle">20</text>
+  <path d="M500 142V372" stroke="#424850" stroke-dasharray="2 5"/>
+  <text x="580" y="134" fill="#9AA0A6" font-size="12" text-anchor="middle">25</text>
+  <path d="M580 142V372" stroke="#424850" stroke-dasharray="2 5"/>
+  <text x="660" y="134" fill="#9AA0A6" font-size="12" text-anchor="middle">30</text>
+  <path d="M660 142V372" stroke="#424850" stroke-dasharray="2 5"/>
+  <text x="740" y="134" fill="#9AA0A6" font-size="12" text-anchor="middle">35</text>
+  <path d="M740 142V372" stroke="#424850" stroke-dasharray="2 5"/>
+  <text x="820" y="134" fill="#9AA0A6" font-size="12" text-anchor="middle">40</text>
+  <path d="M820 142V372" stroke="#424850" stroke-dasharray="2 5"/>
+  <text x="36" y="177" fill="#E8E8E8" font-size="14" text-anchor="start">A</text>
+  <rect x="212" y="161" width="192" height="22" fill="none" stroke="#9AA0A6"/>
+  <text x="824" y="177" fill="#9AA0A6" font-size="13" text-anchor="end"></text>
+  <rect x="244" y="161" width="48" height="22" fill="#E7C55A"/>
+  <rect x="356" y="161" width="32" height="22" fill="#E7C55A"/>
+  <text x="420" y="177" fill="#9AA0A6" font-size="13" text-anchor="start">phased: its two phase pauses, where they were</text>
+  <text x="36" y="231" fill="#E8E8E8" font-size="14" text-anchor="start">B, figure 9</text>
+  <rect x="276" y="215" width="320" height="22" fill="none" stroke="#9AA0A6"/>
+  <text x="824" y="231" fill="#9AA0A6" font-size="13" text-anchor="end"></text>
+  <rect x="292" y="215" width="64" height="22" fill="#6FAEE8"/>
+  <rect x="388" y="215" width="80" height="22" fill="#6FAEE8"/>
+  <text x="612" y="231" fill="#9AA0A6" font-size="13" text-anchor="start">estimated: 9 free, earliest first</text>
+  <text x="36" y="285" fill="#E8E8E8" font-size="14" text-anchor="start">C, figure 2</text>
+  <rect x="404" y="269" width="48" height="22" fill="none" stroke="#9AA0A6"/>
+  <text x="824" y="285" fill="#9AA0A6" font-size="13" text-anchor="end"></text>
+  <text x="468" y="285" fill="#9AA0A6" font-size="13" text-anchor="start">estimated: its span is paused already, adds 0</text>
+  <text x="36" y="345" fill="#E8E8E8" font-size="14" text-anchor="start">placed</text>
+  <rect x="244" y="329" width="48" height="22" fill="#E7C55A"/>
+  <rect x="292" y="329" width="64" height="22" fill="#6FAEE8"/>
+  <rect x="356" y="329" width="32" height="22" fill="#E7C55A"/>
+  <rect x="388" y="329" width="80" height="22" fill="#6FAEE8"/>
+  <text x="484" y="345" fill="#E8E8E8" font-size="14" text-anchor="start">5 + 9 = 14 paused</text>
+</svg>

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="416" viewBox="0 0 860 416"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">The time a CPU reading covers</title>
+  <desc id="description">Threads a and b. Their readings share the instants 1, 4 and 7 s, which are evaluations. The readings at 1 s have no start and are left out. b starts again at 2 s, so its reading at 4 s covers 2 s. It ends at 8 s, and that reading covers 1 s.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker></defs>
+  <rect width="860" height="416" rx="10" fill="#151515"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · CONTRACT · HEALTH</text>
+  <text x="36" y="76" fill="#E8E8E8" font-size="30" font-weight="300">The time a CPU reading covers</text>
+  <path d="M36 96L824 96" stroke="#424850" fill="none"/>
+  <path d="M36 376L824 376" stroke="#424850" fill="none"/>
+  <text x="36" y="400" fill="#9AA0A6" font-size="13">R33 and R34. A reading is a share over its time, so the time decides what it weighs.</text>
+  <text x="824" y="400" fill="#AEB6C1" font-size="13" text-anchor="end">jfrq · dev.jfrq.core.health</text>
+  <path d="M196 142V300" stroke="#6FAEE8"/>
+  <text x="196" y="132" fill="#6FAEE8" font-size="13" text-anchor="middle">1 s</text>
+  <path d="M394 142V300" stroke="#6FAEE8"/>
+  <text x="394" y="132" fill="#6FAEE8" font-size="13" text-anchor="middle">4 s</text>
+  <path d="M592 142V300" stroke="#6FAEE8"/>
+  <text x="592" y="132" fill="#6FAEE8" font-size="13" text-anchor="middle">7 s</text>
+  <text x="36" y="181" fill="#E8E8E8" font-size="14" text-anchor="start">thread a</text>
+  <text x="36" y="241" fill="#E8E8E8" font-size="14" text-anchor="start">thread b</text>
+  <rect x="196" y="166" width="198" height="20" fill="#E7C55A" opacity="0.35"/>
+  <circle cx="394" cy="176" r="6" fill="#E7C55A"/>
+  <text x="295.0" y="180" fill="#E8E8E8" font-size="12" text-anchor="middle">3 s</text>
+  <rect x="394" y="166" width="198" height="20" fill="#E7C55A" opacity="0.35"/>
+  <circle cx="592" cy="176" r="6" fill="#E7C55A"/>
+  <text x="493.0" y="180" fill="#E8E8E8" font-size="12" text-anchor="middle">3 s</text>
+  <rect x="394" y="226" width="198" height="20" fill="#E7C55A" opacity="0.35"/>
+  <circle cx="592" cy="236" r="6" fill="#E7C55A"/>
+  <text x="493.0" y="240" fill="#E8E8E8" font-size="12" text-anchor="middle">3 s</text>
+  <rect x="592" y="226" width="66" height="20" fill="#E7C55A" opacity="0.35"/>
+  <circle cx="658" cy="236" r="6" fill="#E7C55A"/>
+  <text x="625.0" y="240" fill="#E8E8E8" font-size="12" text-anchor="middle">1 s</text>
+  <rect x="262" y="226" width="132" height="20" fill="#E7C55A" opacity="0.35"/>
+  <circle cx="394" cy="236" r="6" fill="#E7C55A"/>
+  <text x="328.0" y="240" fill="#E8E8E8" font-size="12" text-anchor="middle">2 s</text>
+  <circle cx="196" cy="176" r="6" fill="#151515" stroke="#D98E5F" stroke-width="2"/>
+  <text x="184" y="204" fill="#D98E5F" font-size="12" text-anchor="middle">no start: left out</text>
+  <path d="M262 222V250" stroke="#E8E8E8" stroke-width="2"/>
+  <text x="262" y="270" fill="#9AA0A6" font-size="12" text-anchor="middle">starts</text>
+  <text x="672" y="241" fill="#9AA0A6" font-size="12" text-anchor="start">ends</text>
+  <circle cx="196" cy="236" r="6" fill="#151515" stroke="#D98E5F" stroke-width="2"/>
+  <text x="196" y="256" fill="#D98E5F" font-size="11" text-anchor="middle">b, earlier life</text>
+  <text x="36" y="328" fill="#9AA0A6" font-size="13" text-anchor="start">Blue: an evaluation, an instant that two readings share. A reading covers the time since the latest of</text>
+  <text x="36" y="348" fill="#9AA0A6" font-size="13" text-anchor="start">its thread&#x27;s start, its thread&#x27;s reading before it, and the evaluation before it.</text>
+</svg>

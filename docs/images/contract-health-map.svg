@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="486" viewBox="0 0 860 486"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">From events to one report</title>
+  <desc id="description">Five groups of events go into flat lists and tables, one append or probe per event. GC ids, totals and CPU instants stay inside their run. When the read ends the collector builds one HealthReport.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker></defs>
+  <rect width="860" height="486" rx="10" fill="#151515"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · CONTRACT · HEALTH</text>
+  <text x="36" y="76" fill="#E8E8E8" font-size="30" font-weight="300">From events to one report</text>
+  <path d="M36 96L824 96" stroke="#424850" fill="none"/>
+  <path d="M36 446L824 446" stroke="#424850" fill="none"/>
+  <text x="36" y="470" fill="#9AA0A6" font-size="13">A finding is a condition the JVM reports about itself. A trend is never one.</text>
+  <text x="824" y="470" fill="#AEB6C1" font-size="13" text-anchor="end">jfrq · dev.jfrq.core.health</text>
+  <text x="36" y="136" fill="#9AA0A6" font-size="14" text-anchor="start">24 event types of one recording, run by run</text>
+  <rect x="36" y="152" width="250" height="44" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="50" y="171" fill="#6FAEE8" font-size="14" text-anchor="start">Collections</text>
+  <text x="50" y="188" fill="#9AA0A6" font-size="12" text-anchor="start">pauses, heap after GC, goals</text>
+  <path d="M286 174H350" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="206" width="250" height="44" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="50" y="225" fill="#6FAEE8" font-size="14" text-anchor="start">Once a second</text>
+  <text x="50" y="242" fill="#9AA0A6" font-size="12" text-anchor="start">CPU, memory, threads, totals</text>
+  <path d="M286 228H350" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="260" width="250" height="44" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="50" y="279" fill="#6FAEE8" font-size="14" text-anchor="start">CPU per thread</text>
+  <text x="50" y="296" fill="#9AA0A6" font-size="12" text-anchor="start">readings, starts</text>
+  <path d="M286 282H350" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="314" width="250" height="44" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="50" y="333" fill="#6FAEE8" font-size="14" text-anchor="start">Throwables</text>
+  <text x="50" y="350" fill="#9AA0A6" font-size="12" text-anchor="start">class, stack, message</text>
+  <path d="M286 336H350" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="368" width="250" height="44" rx="4" fill="#1B1D20" stroke="#6FAEE8"/>
+  <text x="50" y="387" fill="#6FAEE8" font-size="14" text-anchor="start">The rest</text>
+  <text x="50" y="404" fill="#9AA0A6" font-size="12" text-anchor="start">large allocations, VM operations</text>
+  <path d="M286 390H350" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="354" y="152" width="190" height="260" rx="4" fill="#1B1D20" stroke="#424850"/>
+  <text x="449" y="186" fill="#E8E8E8" font-size="16" text-anchor="middle">flat lists</text>
+  <text x="449" y="208" fill="#E8E8E8" font-size="16" text-anchor="middle">and tables</text>
+  <text x="449" y="240" fill="#9AA0A6" font-size="12" text-anchor="middle">one append or probe</text>
+  <text x="449" y="256" fill="#9AA0A6" font-size="12" text-anchor="middle">per event</text>
+  <text x="449" y="300" fill="#D98E5F" font-size="12" text-anchor="middle">GC ids, totals and</text>
+  <text x="449" y="316" fill="#D98E5F" font-size="12" text-anchor="middle">CPU instants stay</text>
+  <text x="449" y="332" fill="#D98E5F" font-size="12" text-anchor="middle">inside their run</text>
+  <path d="M544 282H600" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="572" y="272" fill="#9AA0A6" font-size="12" text-anchor="middle">finish</text>
+  <rect x="604" y="152" width="220" height="260" rx="4" fill="#1B1D20" stroke="#E7C55A"/>
+  <text x="714" y="180" fill="#E7C55A" font-size="16" text-anchor="middle">HealthReport</text>
+  <text x="620" y="210" fill="#E8E8E8" font-size="13" text-anchor="start">findings, by rank</text>
+  <text x="620" y="235" fill="#E8E8E8" font-size="13" text-anchor="start">pause time and goals</text>
+  <text x="620" y="260" fill="#E8E8E8" font-size="13" text-anchor="start">trends and floors</text>
+  <text x="620" y="285" fill="#E8E8E8" font-size="13" text-anchor="start">the threads&#x27; CPU</text>
+  <text x="620" y="310" fill="#E8E8E8" font-size="13" text-anchor="start">throwables by class and site</text>
+  <text x="620" y="335" fill="#E8E8E8" font-size="13" text-anchor="start">humongous sites, operations</text>
+  <text x="620" y="360" fill="#E8E8E8" font-size="13" text-anchor="start">heap after each collection</text>
+  <text x="620" y="385" fill="#E8E8E8" font-size="13" text-anchor="start">what is missing, and why</text>
+</svg>
