@@ -18,7 +18,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
-ANY_LINK = re.compile(r"\[([^\]\n]*)\]\(([^)#\s]+\.java)#([^)]*)\)")
+ANY_LINK = re.compile(r"\[(`[^`\n]*`|[^\[\]\n]*)\]\(([^)#\s]+\.java)#([^)]*)\)")
 SYMBOL = re.compile(r"`([\w.]+)(?::\d+)?`")
 LINE = re.compile(r"L(\d+)")
 OTHER = re.compile(r"\]\((?!http)([^)#\s]+)(?:#[^)]*)?\)")

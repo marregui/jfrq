@@ -107,12 +107,13 @@ class ContractLinesTest(unittest.TestCase):
 
     def test_every_fault_is_named(self) -> None:
         """A missing symbol, a link of another form, a missing path, and rules without a definition."""
-        text = "[`gone`](Words.java#L1) [add](Words.java#L1-L2) [x](no.svg) R7 P2\n"
+        text = "[`gone`](Words.java#L1) [add](Words.java#L1-L2) [`int[]`](Words.java#L6) [x](no.svg) R7 P2\n"
         self.contract.write_text(text, encoding="utf-8")
         self.assertEqual(
             [
                 "not found: gone in Words.java",
                 "not of the form [`symbol:n`](File.java#Ln): [add](Words.java#L1-L2)",
+                "not of the form [`symbol:n`](File.java#Ln): [`int[]`](Words.java#L6)",
                 "no such path: no.svg",
                 "Words.java cites R1, not in the contract",
                 "the contract cites P2 without defining it",
@@ -122,9 +123,9 @@ class ContractLinesTest(unittest.TestCase):
         )
 
     def test_a_blind_copy_names_no_code(self) -> None:
-        """--blind leaves the rule and drops the link."""
-        self.contract.write_text(RULES, encoding="utf-8")
-        self.assertEqual((0, "| **R1** | Adds | (code) |\n\n"), self.run_main("--blind"))
+        """--blind leaves the rule, with the interval in it, and drops the link."""
+        self.contract.write_text(RULES.replace("Adds", "In [a, b)"), encoding="utf-8")
+        self.assertEqual((0, "| **R1** | In [a, b) | (code) |\n\n"), self.run_main("--blind"))
 
 
 if __name__ == "__main__":

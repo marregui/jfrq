@@ -44,6 +44,8 @@ These are design decisions; changing them is a design change, not a local edit.
 - G-1.8: the analysis input is records (`Sample`, `Block`, `Wait`, `Pause`) with an `Interval` each, allocated per
   event. The analysis API and the pure-logic tests are built on them; flattening them needs a new timeline
   representation and a new test fixture.
+- G-1.6, the last element of an empty list: `LongList.getLast()` answers the no-entry value and `ObjList.getLast()` throws
+  `IndexOutOfBoundsException`, as their callers expect (`core/coll/CONTRACT.md`, S4).
 - G-2.3/G-2.4: report objects (`AllocationReport`, `ContentionReport`, `StallReport`) and the text and HTML writers
   use `java.util` collections, `Optional`, `String.format` and `StringBuilder`. That is final reporting; the sink
   protocol would not change the output or its cost.
@@ -83,8 +85,7 @@ Not applied yet. These are not waived: findings against them are still reported;
 - G-7.13 (12 `volatile` fields that do not name their threads), G-7.14 (2 unnamed thread sources), G-13.5 (test-only
   methods without `@TestOnly`), G-14.13 (time values without their unit, about 100 by sample), G-16.3 (29 unused
   variables not `_`), G-16.10 (5 `var` with a factory on the right, in tests): as touched.
-- Defects found by the v2.0.0 audit (2026-10-30), to fix: G-1.7 (`LongList`, `ObjList` growth clamps instead of
-  failing, past about 2^31 elements), G-13.6 (`jfrq-live --set` accepts a bare `0` that the JDK drops), G-15.1 (no
+- Defects found by the v2.0.0 audit (2026-10-30), to fix: G-13.6 (`jfrq-live --set` accepts a bare `0` that the JDK drops), G-15.1 (no
   timeout on JMX calls in `live`), G-15.9 (the cursor file has no version), G-15.10 and G-16.13/G-16.4 (`Main.readAll`:
   one unbounded virtual thread per file, parsing on it, and a failed read discards the others' results).
 - G-1.5: `Hashes.spread(long)` folds without a multiply.

@@ -72,7 +72,9 @@ How to write it:
 - Write down what the code should do. When it does something else, that is a defect: correct it here first, then in
   the code, with a test that failed before.
 - Pictures follow the style of `docs/images/contract-alloc-*.svg`. Render each one and look at it.
-- Every rule gets a test at its edges, in `<Package>ContractTest`, unless an existing test holds it.
+- Every rule gets a test at its edges, in `<Package>ContractTest`, unless an existing test holds it. A test may define
+  events of its own under a `jdk.` name to reach an exact edge; it unregisters them, or they change the settings that other
+  tests record.
 
 A link names its symbol: `` [`add:41`](LongList.java#L41) ``, `Type.member` for a nested type, `Type.Type` for a constructor.
 The tool cannot tell two overloads apart once one stands where the other was: look at those links after moving code.
@@ -106,13 +108,16 @@ links, which name today's private methods: `contract_lines.py --blind <contract>
 
 - Where speed decides, and time allows, up to three writers with different designs, each design named in its task.
   Otherwise one. A large package is split between writers by classes that do not know each other.
-- The writer reports every guess: the rule, what it assumed, what the contract should say. **The guesses are the
+- A class that is not rebuilt but is needed to compile stays in the copy, without its comments.
+- The writer reports every guess: the rule, what it assumed, what the contract should say. Ask for names, ties and the order
+  of sums too: those guesses are made without noticing. **The guesses are the
   result**; the code is the proof.
 - The rebuild is judged by the tests it never saw, the model and the recordings.
 
 ## 4. Compare and correct
 
-Always in this order: the contract, then the model and the tests, then the code.
+Always in this order: the contract, then the model and the tests, then the code. **Run the new tests against the old code**
+before you correct it: the contract calls a defect proved only when its test failed there.
 
 Choose between today's code and the rebuilds as the contract defines "best": correct; within its limits; cheapest, where
 10 % counts as equal; then the fewest lines. **When the rebuild is not clearly better, today's code stays**, with its
@@ -133,8 +138,9 @@ contract. Name the classes that were not rebuilt.
 ## 6. Merge
 
 1. Commit on your branch. One line says what a user of the package gains; corrected defects are named.
-2. Merge the current `main` of the main checkout into your branch. Two packages can land in the same minutes.
-3. Run the full build again if that merge brought anything, and always the check of **every** contract, because tests of one
+2. Rebase your branch on the current `main` of the main checkout: two packages can land in the same minutes. A merge commit
+   would publish the path of the checkout in its message.
+3. Run the full build again if that brought anything, and always the check of **every** contract, because tests of one
    package are linked from others:
 
    ```sh
