@@ -58,7 +58,7 @@
 <text x="350" y="385" fill="#E7C55A" font-size="15" font-family="Menlo, Consolas, monospace">timeline</text>
 <text x="486" y="385" fill="#CBD0D6" font-size="15">CPU samples, GC, allocation and lock waits</text>
 <path d="M36 393H824" stroke="#3B3D40"/>
-<text x="42" y="420" fill="#E8E8E8" font-size="15">Start with a finished recording, or take a dump with <tspan fill="#E7C55A" font-family="Menlo, Consolas, monospace">jfrq-live</tspan>.</text>
+<text x="42" y="420" fill="#E8E8E8" font-size="15">Start with a finished recording, or ask a running JVM with <tspan fill="#E7C55A" font-family="Menlo, Consolas, monospace">jfrq-live</tspan>.</text>
 <rect x="36" y="453" width="12" height="12" rx="2" fill="#E7C55A"/>
 <text x="56" y="464" fill="#CBD0D6" font-size="13">Command</text>
 <rect x="152" y="453" width="12" height="12" rx="2" fill="#AEB6C1"/>
