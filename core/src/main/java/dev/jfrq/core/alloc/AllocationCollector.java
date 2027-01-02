@@ -10,9 +10,11 @@ import java.util.Set;
 import java.util.function.Predicate;
 import jdk.jfr.consumer.RecordedEvent;
 
+import dev.jfrq.core.alloc.AllocationReport.Dropped;
+import dev.jfrq.core.alloc.AllocationReport.Support;
 import dev.jfrq.core.coll.LongList;
 import dev.jfrq.core.coll.Nulls;
-import dev.jfrq.core.coll.ObjHashSet;
+import dev.jfrq.core.coll.ObjList;
 import dev.jfrq.core.coll.ObjLongHashMap;
 import dev.jfrq.core.coll.ObjObjHashMap;
 import dev.jfrq.core.jfr.Absent;
@@ -21,7 +23,6 @@ import dev.jfrq.core.jfr.Events;
 import dev.jfrq.core.jfr.Fields;
 import dev.jfrq.core.jfr.JfrReader;
 import dev.jfrq.core.jfr.RecordingInfo;
-import dev.jfrq.core.jfr.ThreadFilter;
 import dev.jfrq.core.jfr.Transient;
 import dev.jfrq.core.model.Interner;
 import dev.jfrq.core.model.Stack;
@@ -29,151 +30,75 @@ import dev.jfrq.core.model.ThreadRef;
 import dev.jfrq.core.report.Series;
 import dev.jfrq.core.util.ClassNames;
 import dev.jfrq.core.util.Glob;
+import dev.jfrq.core.util.TestOnly;
 
-/**
- * Aggregates allocation events into an {@link AllocationReport}.
- *
- * <p>Two families of events can carry the estimate:
- * <ul>
- *   <li>{@code jdk.ObjectAllocationSample} (JDK 16+): throttled samples whose {@code weight}
- *       field is the number of bytes the sample stands for. Summing weights, never counting
- *       samples, gives the estimate.</li>
- *   <li>{@code jdk.ObjectAllocationInNewTLAB} / {@code OutsideTLAB} (older recordings, or
- *       profiles that enable them explicitly): one event per new TLAB, weighted by the TLAB
- *       size, plus one per large allocation, weighted by its size.</li>
- * </ul>
- * When both are present the sampled family is used, because it is the one the JDK tunes.
- *
- * <p>One sample per thread is discarded: the first. Its weight is the bytes the thread
- * allocated since it was <em>last sampled</em>, and for a thread that was never sampled
- * before, or not since an earlier recording hours ago, that is its lifetime allocation.
- * Left in, a main thread that allocated 100 MB at start-up and nothing during a one-minute
- * recording is reported as allocating 100 MB in that minute. Dropping the sample loses at
- * most the bytes between the previous sample and this one, which for a thread sampled at
- * hundreds of times a second is nothing, and for a thread sampled once is unknowable.
- * A platform thread born in the file keeps its first sample: its lifetime began inside the
- * recording, so the weight is all in the window, and dropping it lost most of what
- * short-lived pool threads allocated. Born means a {@code jdk.ThreadStart} no later than the
- * thread's first counter reading and first sample: the JVM that starts a recording writes one
- * for {@code main} seconds after main was sampled and counted ({@link #bornInFile}).
- *
- * <p>A virtual thread loses its first sample too, and the report says how many and how
- * heavy they were ({@link AllocationReport.Dropped}). The JVM counts allocation per
- * carrier, so a sample taken on a virtual thread is weighted by what its carrier allocated
- * since the carrier was last sampled, whichever virtual threads it ran meanwhile, and a
- * carrier never sampled before carries everything it allocated since it started: 3.35 GB
- * for 67 MB allocated inside the recording, on a JVM that had been running virtual threads
- * before it. The event names the virtual thread, not the carrier, so that sample cannot
- * be told apart from an honest one; dropping every virtual thread's first sample removes
- * it whenever it lands on one, at the price of most virtual-thread allocation (a virtual
- * thread is typically sampled once or never). A virtual thread that resumed on a carrier not
- * yet sampled carries that carrier's history on a later sample; such a sample is left out too
- * when it weighs more than every thread's counter grew by in the recording, which allocation
- * inside the recording cannot (one carrier's history: 3.89 GB on a sample, 259 MB counted).
- * A later sample under that bound is kept, so the estimate is still not a floor.
- *
- * <p>Independently of either, {@code jdk.ThreadAllocationStatistics} (written at every
- * chunk boundary by the JDK's own settings) carries each thread's exact allocation
- * counter. The difference between its last counter and its first is what the thread
- * allocated in between, and a thread that started in the file had a counter of zero at its
- * {@code jdk.ThreadStart}; the report shows that next to the estimate, so a reader knows how
- * far the sampling is from the truth for the threads that matter. The estimate it is set
- * against is the samples inside that same stretch, which is why each platform thread's
- * samples are kept with their times (per {@link #TLAB_BUCKET_NANOS} for the TLAB events): set
- * against the whole file, a pool thread started after the first chunk had its early
- * allocation in the estimate and not in the counter, which read as an estimate 28 % high on
- * a file whose samples were right. A thread that started and ended
- * between two counter events is never counted.
- *
- * <p>{@code --thread} keeps only the matching threads' events and counters, while every thread's
- * counter still bounds a carrier's history. {@code --class} keeps only the matching classes'
- * events; the counters cannot be split by class, so under it the report carries none.
- *
- * <p>The aggregation runs on primitive-valued maps and the counters on a flat list
- * (G-1.3, G-1.8); the {@code java.util} maps the report exposes are built once at the end.
- */
+/// Adds up the allocation events of one recording, as `CONTRACT.md` beside this file specifies; `R9` in a comment is
+/// its rule R9.
+///
+/// Each pair of thread and class, and of thread and stack, has one entry in a flat list, added to as events arrive.
+/// The totals per thread, class and stack are sums of those entries, so an event touches no others. What a rule can
+/// decide only at the end is kept per sample, and [#finish] takes history back out of the entries.
 public final class AllocationCollector implements JfrReader.Sink {
 
     public static final String SAMPLE = EventKinds.nameOf(EventKinds.OBJECT_ALLOCATION_SAMPLE);
     public static final String IN_TLAB = EventKinds.nameOf(EventKinds.OBJECT_ALLOCATION_IN_NEW_TLAB);
     public static final String OUTSIDE_TLAB = EventKinds.nameOf(EventKinds.OBJECT_ALLOCATION_OUTSIDE_TLAB);
     public static final String THREAD_STATISTICS = EventKinds.nameOf(EventKinds.THREAD_ALLOCATION_STATISTICS);
-
     public static final String THREAD_START = EventKinds.nameOf(EventKinds.THREAD_START);
 
-    private static final Set<String> TYPES = Set.of(SAMPLE, IN_TLAB, OUTSIDE_TLAB, THREAD_STATISTICS, THREAD_START);
-
-    /**
-     * Per thread, at a stride of six: the smallest and largest counter seen, how often, when
-     * the first and the last were read, and when the thread started ({@code Nulls.LONG_NULL}
-     * when that is not in the file).
-     */
-    private static final int COUNTER_STRIDE = 6;
-    private static final int COUNTER_MIN = 0;
-    private static final int COUNTER_MAX = 1;
-    private static final int COUNTER_SEEN = 2;
-    private static final int COUNTER_FIRST_TIME = 3;
-    private static final int COUNTER_LAST_TIME = 4;
-    private static final int COUNTER_STARTED = 5;
-
-    /**
-     * The resolution the TLAB events' estimate over a counter's stretch is kept at: a thread's
-     * weight per 100 ms, one entry per bucket it allocated in, so the cost follows threads and
-     * time rather than events, which unthrottled run to millions a minute. A bucket counts when
-     * its middle is inside the stretch, so each end of a stretch is off by at most 50 ms of
-     * allocation. The samples are throttled (300 a second in {@code profile}) and keep their
-     * own times: a short recording's stretch starts milliseconds into it.
-     */
+    /// Fine against a stretch of seconds, and twenty longs a second for a thread that never stops (R14).
     static final long TLAB_BUCKET_NANOS = 100_000_000L;
 
-    /** What {@link #counted} returns when no thread has a counter's stretch: a sum of growths is never negative. */
-    private static final long NOT_COUNTED = -1;
+    /// How far apart two moments of reading every thread's counter are at least, and how late the first may be: it
+    /// follows the first samples of a recording by a few milliseconds (R9).
+    private static final long FIRST_READING_NANOS = 100_000_000L;
+    private static final long NO_TIMELINE = -1L;
+    private static final String NO_CLASS = "?";
+    private static final ThreadRef NO_THREAD = new ThreadRef(-1, Absent.NO_THREAD);
 
-    /** The bucket width that asks for no {@link #timeline}: a width is never negative. */
-    private static final long NO_TIMELINE = -1;
+    /// The record of a thread whose first sample is not in the estimate, or that has none.
+    private static final int NO_RECORD = -1;
+    private static final long KEPT = 1;
+    private static final long LEFT_OUT = 0;
 
-    /** {@code null} when {@code --thread} keeps every thread, so no event pays a probe for it. */
-    private final ThreadFilter threads;
-    /** Whether a sample or TLAB event that names no thread passes {@code --thread}, decided once. */
-    private final boolean noThreadPasses;
-    private final boolean classFiltered;
-    private final Accumulator sampled;
-    /** TLAB events each stand for one buffer, so the first one carries no history. */
-    private final Accumulator tlab;
-    private final ObjLongHashMap<ThreadRef> counterSlot = new ObjLongHashMap<>(256);
-    private final LongList counters = new LongList(256 * COUNTER_STRIDE);
+    /// An entry of [#entries]: what one pair allocated, and the index in [#threads] of its thread.
+    private static final int BYTES = 0;
+    private static final int SAMPLES = 1;
+    private static final int THREAD = 2;
+
+    private final Predicate<String> threadNames;
+    /// `null` keeps every class: it is tested for every event, where an `Optional` has no place.
+    private final Glob classNames;
     private final long timelineBucketNanos;
-    private Interner interner = new Interner();
+    private final ObjLongHashMap<String> classVerdicts = new ObjLongHashMap<>();
+    private final ObjObjHashMap<ThreadRef, Counter> counters = new ObjObjHashMap<>(256);
+
+    // The family that answers so far (R1): a field added here is reset in startSamples too.
+    private final ObjObjHashMap<ThreadRef, ThreadEntries> threadsByRef = new ObjObjHashMap<>(256);
+    private final ObjList<ThreadEntries> threads = new ObjList<>(256);
+    private final LongList entries = new LongList(4096);
+    private final Column timesNanos = new Column();
+    private final Column weights = new Column();
+    /// The class entry of a sample in the high half, its stack entry in the low one. TLAB events have none.
+    private final Column places = new Column();
+    private boolean isSampled;
+    private boolean isFilteredOut;
+    private long events;
+
+    private Interner interner;
+    private boolean isCounterRead;
     private AllocationReport report;
     private Series timeline;
 
-    /**
-     * @param threads which threads' allocation is estimated and counted, by name ({@code --thread}); an
-     *                event that names no thread is tested as {@link Absent#NO_THREAD}
-     * @param classes which allocated classes are estimated, by JVM name or as printed ({@code byte[]})
-     *                ({@code --class}); empty keeps all. The counters cover every class, so under it the
-     *                report has none ({@link AllocationReport#NOT_BY_CLASS})
-     */
     public AllocationCollector(final Predicate<String> threads, final Optional<Glob> classes) {
         this(threads, classes, NO_TIMELINE);
     }
 
-    /**
-     * As {@link #AllocationCollector(Predicate, Optional)}, also keeping the estimate's bytes per
-     * bucket of time ({@link #timeline}).
-     *
-     * @param timelineBucketNanos the bucket asked for, as {@link Series#over} takes it
-     *                            ({@link Series#AUTO} for {@code auto})
-     */
     public AllocationCollector(final Predicate<String> threads, final Optional<Glob> classes,
             final long timelineBucketNanos) {
-        this.threads = threads instanceof final Glob g && g.isAny() ? null : new ThreadFilter(threads);
-        this.noThreadPasses = threads.test(Absent.NO_THREAD);
-        this.classFiltered = classes.isPresent();
+        this.threadNames = threads;
+        this.classNames = classes.orElse(null);
         this.timelineBucketNanos = timelineBucketNanos;
-        final boolean timeline = timelineBucketNanos != NO_TIMELINE;
-        this.sampled = new Accumulator(true, 1, classes.orElse(null), timeline);
-        this.tlab = new Accumulator(false, TLAB_BUCKET_NANOS, classes.orElse(null), timeline);
     }
 
     @Override
@@ -183,7 +108,7 @@ public final class AllocationCollector implements JfrReader.Sink {
 
     @Override
     public Set<String> eventTypes() {
-        return TYPES;
+        return Set.of(SAMPLE, IN_TLAB, OUTSIDE_TLAB, THREAD_STATISTICS, THREAD_START);
     }
 
     @Override
@@ -194,239 +119,347 @@ public final class AllocationCollector implements JfrReader.Sink {
     @Override
     public void accept(@Transient final RecordedEvent e, final int kind) {
         switch (kind) {
-            case EventKinds.OBJECT_ALLOCATION_SAMPLE -> {
-                // Samples answer whenever there are any: the TLAB events' times are not needed.
-                if (tlab.timed) {
-                    tlab.untimed();
-                }
-                add(sampled, e, Fields.WEIGHT);
-            }
-            case EventKinds.OBJECT_ALLOCATION_IN_NEW_TLAB -> add(tlab, e, Fields.TLAB_SIZE);
-            case EventKinds.OBJECT_ALLOCATION_OUTSIDE_TLAB -> add(tlab, e, Fields.ALLOCATION_SIZE);
-            case EventKinds.THREAD_ALLOCATION_STATISTICS -> counter(e);
-            case EventKinds.THREAD_START -> started(e);
+            case EventKinds.OBJECT_ALLOCATION_SAMPLE -> allocation(e, Fields.WEIGHT, true);
+            case EventKinds.OBJECT_ALLOCATION_IN_NEW_TLAB -> allocation(e, Fields.TLAB_SIZE, false);
+            case EventKinds.OBJECT_ALLOCATION_OUTSIDE_TLAB -> allocation(e, Fields.ALLOCATION_SIZE, false);
+            case EventKinds.THREAD_ALLOCATION_STATISTICS -> counter(Events.thread(e, Fields.THREAD, interner),
+                    Events.startNanos(e), Events.longOr(e, Fields.ALLOCATED, Nulls.LONG_NULL, interner));
+            case EventKinds.THREAD_START -> started(interner.thread(e), Events.startNanos(e));
             default -> {
             }
         }
     }
 
-    /**
-     * A {@code jdk.ObjectAllocationSample} whose fields are already read: what
-     * {@link #accept(RecordedEvent, int)} does after {@link Events}, for tests that build the
-     * samples by hand. {@code cls} may be {@code null}.
-     */
-    void sample(final ThreadRef thread, final long time, final long weight, final String cls, final Stack site) {
-        if (passes(sampled, thread, time, weight)) {
-            sampled.add(thread, time, weight, cls, site);
-        }
-    }
-
-    /** A {@code jdk.ObjectAllocationInNewTLAB} whose fields are already read, for tests. */
-    void tlab(final ThreadRef thread, final long time, final long size, final String cls, final Stack site) {
-        if (passes(tlab, thread, time, size)) {
-            tlab.add(thread, time, size, cls, site);
-        }
-    }
-
-    /**
-     * One sample or TLAB event, its size in {@code sizeField}: the thread is tested first, so a
-     * thread {@code --thread} leaves out costs one probe and its class and stack are not read.
-     */
-    private void add(final Accumulator into, @Transient final RecordedEvent e, final int sizeField) {
-        final ThreadRef thread = interner.thread(e);
-        final long bytes = Events.longOr(e, sizeField, 0, interner);
-        if (bytes <= 0) {
+    private void allocation(@Transient final RecordedEvent e, final int weightField, final boolean isSample) {
+        if (isSampled && !isSample) {
             return;
         }
-        if (threads != null && !passes(into, thread, Events.startNanos(e), bytes)) {
+        final long weight = Events.longOr(e, weightField, 0, interner);
+        if (weight <= 0) {
             return;
         }
-        // The timestamp costs an Instant: the counters are set against the samples of their own stretch.
-        into.add(thread, into.timed ? Events.startNanos(e) : Nulls.LONG_NULL, bytes,
-                Events.className(e, Fields.OBJECT_CLASS, interner), Events.stack(e, interner));
+        final long timeNanos = Events.startNanos(e);
+        final ThreadEntries thread = arrive(interner.thread(e), timeNanos, isSample);
+        if (thread.passes) {
+            add(thread, timeNanos, weight, Events.className(e, Fields.OBJECT_CLASS, interner),
+                    Events.stack(e, interner));
+        }
     }
 
-    /**
-     * Whether {@code --thread} keeps {@code thread}'s events. One it leaves out still says the family
-     * had some, and still dates its thread's earliest event: whether a thread was born in the file,
-     * and so how far every thread's counter bounds a carrier's history, is the same with or without
-     * the filter.
-     */
-    private boolean passes(final Accumulator into, final ThreadRef thread, final long timeNanos, final long bytes) {
-        if (thread == null ? noThreadPasses : threads == null || threads.passes(thread)) {
-            return true;
-        }
-        into.leftOut = true;
-        // Dated only as the estimate would have taken it: an event of no weight is never a first sample.
-        if (thread != null && bytes > 0) {
-            into.leftOutAt(thread, timeNanos);
-        }
-        return false;
+    @TestOnly
+    void sample(final ThreadRef thread, final long timeNanos, final long weight, final String cls, final Stack site) {
+        allocation(thread, timeNanos, weight, cls, site, true);
     }
 
-    /**
-     * The counter only grows, so the smallest value seen is the first reading and the largest
-     * the last, and their times say which stretch the difference covers.
-     */
-    private void counter(@Transient final RecordedEvent e) {
-        final ThreadRef thread = Events.thread(e, Fields.THREAD, interner);
-        if (thread == null) {
+    @TestOnly
+    void tlab(final ThreadRef thread, final long timeNanos, final long size, final String cls, final Stack site) {
+        allocation(thread, timeNanos, size, cls, site, false);
+    }
+
+    private void allocation(final ThreadRef ref, final long timeNanos, final long weight, final String cls,
+            final Stack site, final boolean isSample) {
+        if (weight <= 0 || isSampled && !isSample) {
             return;
         }
-        final long allocated = Events.longOr(e, Fields.ALLOCATED, -1, interner);
+        final ThreadEntries thread = arrive(ref, timeNanos, isSample);
+        if (thread.passes) {
+            add(thread, timeNanos, weight, cls, site);
+        }
+    }
+
+    /// Dates the thread of an event, before any filter (R15, R16). Its class and stack are read only if it passes (P1).
+    private ThreadEntries arrive(final ThreadRef ref, final long timeNanos, final boolean isSample) {
+        if (isSample && !isSampled) {
+            startSamples();
+        }
+        final ThreadRef key = ref == null ? NO_THREAD : ref;
+        final int index = threadsByRef.keyIndex(key);
+        final ThreadEntries thread;
+        if (index < 0) {
+            thread = threadsByRef.valueAtQuick(index);
+        } else {
+            thread = new ThreadEntries(key, threads.size(), threadNames.test(key.name()));
+            threads.add(thread);
+            threadsByRef.putAt(index, key, thread);
+        }
+        if (ref != null && (thread.firstNanos == Nulls.LONG_NULL || timeNanos < thread.firstNanos)) {
+            thread.firstNanos = timeNanos;
+            // The record this event gets if the filters keep it.
+            thread.firstRecord = thread.passes ? weights.size() : NO_RECORD;
+        }
+        isFilteredOut |= !thread.passes;
+        return thread;
+    }
+
+    /// The first sample ends the TLAB family: what it added up is no part of the answer (R1).
+    private void startSamples() {
+        isSampled = true;
+        isFilteredOut = false;
+        events = 0;
+        threadsByRef.clear();
+        threads.clear();
+        entries.clear();
+        timesNanos.clear();
+        weights.clear();
+    }
+
+    private void add(final ThreadEntries thread, final long timeNanos, final long weight, final String cls,
+            final Stack site) {
+        final String className = cls == null ? NO_CLASS : cls;
+        if (classNames != null && !keeps(className)) {
+            isFilteredOut = true;
+            if (thread.firstRecord == weights.size()) {
+                thread.firstRecord = NO_RECORD;
+            }
+            return;
+        }
+        events++;
+        final int classEntry = addTo(thread.classes, className, thread.index, weight);
+        final int stackEntry = addTo(thread.stacks, site == null ? Stack.EMPTY : site, thread.index, weight);
+        if (isSampled) {
+            places.add((long) classEntry << Integer.SIZE | stackEntry);
+        } else if (!thread.isVirtual) {
+            thread.addToBucket(Math.floorDiv(timeNanos, TLAB_BUCKET_NANOS), weight);
+        }
+        if (isSampled || timelineBucketNanos != NO_TIMELINE) {
+            timesNanos.add(timeNanos);
+            weights.add(weight);
+        }
+    }
+
+    /// The pattern runs once per class, not once per event.
+    private boolean keeps(final String className) {
+        final int index = classVerdicts.keyIndex(className);
+        if (index < 0) {
+            return classVerdicts.valueAtQuick(index) == KEPT;
+        }
+        final boolean isKept = classNames.test(className) || classNames.test(ClassNames.pretty(className));
+        classVerdicts.putAt(index, className, isKept ? KEPT : LEFT_OUT);
+        return isKept;
+    }
+
+    private <K> int addTo(final ObjLongHashMap<K> entryOf, final K key, final int thread, final long weight) {
+        final int index = entryOf.keyIndex(key);
+        if (index < 0) {
+            final int entry = (int) entryOf.valueAtQuick(index);
+            entries.setQuick(entry + BYTES, entries.getQuick(entry + BYTES) + weight);
+            entries.setQuick(entry + SAMPLES, entries.getQuick(entry + SAMPLES) + 1);
+            return entry;
+        }
+        final int entry = entries.size();
+        entryOf.putAt(index, key, entry);
+        entries.add(weight);
+        entries.add(1);
+        entries.add(thread);
+        return entry;
+    }
+
+    void counter(final ThreadRef thread, final long timeNanos, final long allocated) {
         if (allocated < 0) {
             return;
         }
-        counter(thread, Events.startNanos(e), allocated);
-    }
-
-    /** A counter reading whose fields are already read, for tests that build them by hand. */
-    void counter(final ThreadRef thread, final long time, final long allocated) {
-        final int base = counterSlot(thread);
-        // A thread that stopped allocating reads the same value again: the stretch still runs
-        // from the earliest reading of the smallest value to the latest of the largest.
-        final long min = counters.getQuick(base + COUNTER_MIN);
-        if (allocated < min || allocated == min && time < counters.getQuick(base + COUNTER_FIRST_TIME)) {
-            counters.setQuick(base + COUNTER_MIN, allocated);
-            counters.setQuick(base + COUNTER_FIRST_TIME, time);
-        }
-        final long max = counters.getQuick(base + COUNTER_MAX);
-        if (allocated > max || allocated == max && time > counters.getQuick(base + COUNTER_LAST_TIME)) {
-            counters.setQuick(base + COUNTER_MAX, allocated);
-            counters.setQuick(base + COUNTER_LAST_TIME, time);
-        }
-        counters.setQuick(base + COUNTER_SEEN, counters.getQuick(base + COUNTER_SEEN) + 1);
-    }
-
-    /** A thread that started in the file: its counter was zero then. */
-    private void started(@Transient final RecordedEvent e) {
-        final ThreadRef thread = interner.thread(e);
+        isCounterRead = true;
         if (thread != null && !thread.isVirtual()) {
-            started(thread, Events.startNanos(e));
+            counterOf(thread).read(timeNanos, allocated);
         }
     }
 
-    /** A {@code jdk.ThreadStart} whose fields are already read, for tests that build them by hand. */
-    void started(final ThreadRef thread, final long time) {
-        counters.setQuick(counterSlot(thread) + COUNTER_STARTED, time);
+    void started(final ThreadRef thread, final long timeNanos) {
+        if (thread != null && !thread.isVirtual()) {
+            counterOf(thread).startNanos = timeNanos;
+        }
     }
 
-    private int counterSlot(final ThreadRef thread) {
-        final int index = counterSlot.keyIndex(thread);
-        if (index < 0) {
-            return (int) counterSlot.valueAtQuick(index);
-        }
-        final int base = counters.size();
-        counters.add(Long.MAX_VALUE);
-        counters.add(Long.MIN_VALUE);
-        counters.add(0);
-        counters.add(Nulls.LONG_NULL);
-        counters.add(Nulls.LONG_NULL);
-        counters.add(Nulls.LONG_NULL);
-        counterSlot.putAt(index, thread, base);
-        return base;
+    private Counter counterOf(final ThreadRef thread) {
+        final int index = counters.keyIndex(thread);
+        return index < 0 ? counters.valueAtQuick(index) : counters.putAt(index, thread, new Counter());
     }
 
     @Override
     public void finish(final RecordingInfo info) {
-        // A recording with sampled events is answered from them even if every thread had only one, or the
-        // filters left none: the TLAB events would answer a different question.
-        final boolean fromSamples = sampled.events > 0 || sampled.leftOut;
-        final Accumulator chosen = fromSamples ? sampled : tlab;
-        final String source = fromSamples ? SAMPLE : IN_TLAB + " + " + OUTSIDE_TLAB;
-        final ObjHashSet<ThreadRef> born = bornInFile(chosen);
-        final Map<String, Long> counted = new HashMap<>();
-        final Map<String, Long> estimated = new HashMap<>();
-        // Every thread's counter bounds a carrier's history, whichever threads the report keeps.
-        final long bound = counted(chosen, born, counted, estimated);
-        if (bound != NOT_COUNTED) {
-            sampled.dropHeavierThan(bound);
-        }
-        sampled.dropFirsts(born);
-        if (classFiltered) {
-            counted.clear();
-            estimated.clear();
-        }
-        report = new AllocationReport(info, source, chosen.total, chosen.samples, chosen.events, counted,
-                toMap(chosen.byThread), toMap(chosen.byClass), toMap(chosen.bySite), toMaps(chosen.classByThread),
-                toMaps(chosen.siteByThread), new AllocationReport.Support(toMap(chosen.countByThread),
-                toMap(chosen.countByClass), toMap(chosen.countBySite), toMap(chosen.virtualBytesByThread),
-                toMap(chosen.virtualBytesByClass), toMap(chosen.virtualBytesBySite)),
-                new AllocationReport.Dropped(chosen.virtualFirsts, chosen.virtualFirstBytes),
-                new AllocationReport.Dropped(chosen.carrierHistories, chosen.carrierHistoryBytes), estimated,
-                classFiltered, chosen.leftOut);
-        if (timelineBucketNanos != NO_TIMELINE) {
-            final Series.Builder builder = Series.over(info.span(), timelineBucketNanos);
-            final LongList times = chosen.times;
-            for (int i = 0, n = times == null ? 0 : times.size(); i < n; i += 2) {
-                builder.point(times.getQuick(i), times.getQuick(i + 1));
+        final CountedTime counted = countedTime(info.span().start());
+        final Dropped virtualFirsts = isSampled ? dropFirsts() : Dropped.NONE;
+        final Series.Builder series =
+                timelineBucketNanos == NO_TIMELINE ? null : Series.over(info.span(), timelineBucketNanos);
+        final Dropped carrierHistory = replay(counted, series);
+        timeline = series == null ? null : series.build();
+        report = publish(info, virtualFirsts, carrierHistory);
+    }
+
+    /// Ends every stretch before anything is taken out (R34).
+    private CountedTime countedTime(final long spanStartNanos) {
+        long fromNanos = Long.MAX_VALUE;
+        long toNanos = Long.MIN_VALUE;
+        for (int slot = 0, n = counters.slots(); slot < n; slot++) {
+            if (!counters.hasKeyAtSlot(slot)) {
+                continue;
             }
-            timeline = builder.build();
+            final Counter counter = counters.valueAtSlot(slot);
+            final ThreadEntries thread = threadsByRef.get(counters.keyAtSlot(slot));
+            counter.close(thread == null ? Nulls.LONG_NULL : thread.firstNanos);
+            if (thread != null) {
+                thread.counter = counter;
+            }
+            // The readings, not the stretches: one thread's birth says nothing about when the carriers were counted.
+            if (counter.readings > 0) {
+                fromNanos = Math.min(fromNanos, counter.firstReadingNanos);
+                toNanos = Math.max(toNanos, counter.highestNanos);
+            }
+        }
+        long bound = 0;
+        boolean isCounted = false;
+        for (int slot = 0, n = counters.slots(); slot < n; slot++) {
+            final Counter counter = counters.valueAtSlot(slot);
+            if (counter == null || counter.readings == 0) {
+                continue;
+            }
+            // Every live thread is read at once, so one missing from the first reading had allocated nothing then.
+            final boolean isLate = counter.firstReadingNanos - fromNanos > FIRST_READING_NANOS;
+            if (isLate || counter.hasStretch) {
+                isCounted = true;
+                bound += isLate ? counter.highest : counter.growth();
+            }
+        }
+        if (!isCounted) {
+            return new CountedTime(0, Long.MAX_VALUE, Long.MIN_VALUE);
+        }
+        final boolean isFromStart = fromNanos <= spanStartNanos + FIRST_READING_NANOS;
+        return new CountedTime(bound, isFromStart ? Long.MIN_VALUE : fromNanos, toNanos);
+    }
+
+    /// Takes out the first sample of every thread not born in the file (R5, R6, R8).
+    private Dropped dropFirsts() {
+        long samples = 0;
+        long bytes = 0;
+        for (int i = 0, n = threads.size(); i < n; i++) {
+            final ThreadEntries thread = threads.getQuick(i);
+            final boolean isBorn = thread.counter != null && thread.counter.isBorn;
+            if (thread.firstRecord != NO_RECORD && !isBorn) {
+                final long weight = takeOut(thread.firstRecord);
+                if (thread.isVirtual) {
+                    samples++;
+                    bytes += weight;
+                }
+            }
+        }
+        return new Dropped(samples, bytes);
+    }
+
+    /// Goes through the events once more, now that the stretches are known: takes carrier history out (R9), adds up
+    /// what fell in the stretches (R13) and fills the timeline (R27).
+    private Dropped replay(final CountedTime counted, final Series.Builder series) {
+        long samples = 0;
+        long bytes = 0;
+        for (int i = 0, n = weights.size(); i < n; i++) {
+            final long weight = weights.getQuick(i);
+            final long timeNanos = timesNanos.getQuick(i);
+            if (weight == 0) {
+                continue;
+            }
+            if (isSampled) {
+                final int classEntry = (int) (places.getQuick(i) >>> Integer.SIZE);
+                final ThreadEntries thread = threads.getQuick((int) entries.getQuick(classEntry + THREAD));
+                if (thread.isVirtual && counted.isHistory(timeNanos, weight)) {
+                    samples++;
+                    bytes += takeOut(i);
+                    continue;
+                }
+                if (thread.counter != null) {
+                    thread.counter.addIfInside(timeNanos, weight);
+                }
+            }
+            if (series != null) {
+                series.point(timeNanos, weight);
+            }
+        }
+        if (!isSampled) {
+            for (int i = 0, n = threads.size(); i < n; i++) {
+                threads.getQuick(i).addBucketsInside();
+            }
+        }
+        return new Dropped(samples, bytes);
+    }
+
+    private long takeOut(final int record) {
+        final long weight = weights.getQuick(record);
+        final long place = places.getQuick(record);
+        takeFrom((int) (place >>> Integer.SIZE), weight);
+        takeFrom((int) place, weight);
+        weights.setQuick(record, 0);
+        return weight;
+    }
+
+    private void takeFrom(final int entry, final long weight) {
+        entries.setQuick(entry + BYTES, entries.getQuick(entry + BYTES) - weight);
+        entries.setQuick(entry + SAMPLES, entries.getQuick(entry + SAMPLES) - 1);
+    }
+
+    private AllocationReport publish(final RecordingInfo info, final Dropped virtualFirsts,
+            final Dropped carrierHistory) {
+        final Totals<String> byThread = new Totals<>();
+        final Totals<String> byClass = new Totals<>();
+        final Totals<Stack> bySite = new Totals<>();
+        final Map<String, Map<String, Long>> classByThread = new HashMap<>();
+        final Map<String, Map<Stack, Long>> siteByThread = new HashMap<>();
+        for (int i = 0, n = threads.size(); i < n; i++) {
+            final ThreadEntries thread = threads.getQuick(i);
+            final boolean isMarked = isSampled && thread.isVirtual;
+            publish(thread.name, thread.classes, isMarked, byClass, classByThread, byThread);
+            publish(thread.name, thread.stacks, isMarked, bySite, siteByThread, null);
+        }
+        final Map<String, Long> growth = new HashMap<>();
+        final Map<String, Long> estimatedWhileCounted = new HashMap<>();
+        // A counter covers every class (R16).
+        for (int slot = 0, n = classNames != null ? 0 : counters.slots(); slot < n; slot++) {
+            final Counter counter = counters.valueAtSlot(slot);
+            if (counter != null && counter.hasStretch && threadNames.test(counters.keyAtSlot(slot).name())) {
+                final String name = counters.keyAtSlot(slot).name();
+                growth.merge(name, counter.growth(), Long::sum);
+                estimatedWhileCounted.merge(name, counter.insideBytes, Long::sum);
+            }
+        }
+        final Support support = new Support(byThread.column(Totals.SAMPLES), byClass.column(Totals.SAMPLES),
+                bySite.column(Totals.SAMPLES), byThread.column(Totals.VIRTUAL_BYTES),
+                byClass.column(Totals.VIRTUAL_BYTES), bySite.column(Totals.VIRTUAL_BYTES));
+        return new AllocationReport(info, isSampled ? SAMPLE : IN_TLAB + " + " + OUTSIDE_TLAB,
+                byThread.sum(Totals.BYTES), byThread.sum(Totals.SAMPLES), events, growth,
+                byThread.column(Totals.BYTES), byClass.column(Totals.BYTES), bySite.column(Totals.BYTES),
+                classByThread, siteByThread, support, virtualFirsts, carrierHistory, estimatedWhileCounted,
+                classNames != null, isFilteredOut, isCounterRead);
+    }
+
+    /// Adds one thread's entries to the totals of their keys, and to `byThread` unless it is `null`. An entry with
+    /// nothing left gives no row (R5).
+    private <K> void publish(final String name, final ObjLongHashMap<K> entryOf, final boolean isMarked,
+            final Totals<K> byKey, final Map<String, Map<K, Long>> keyByThread, final Totals<String> byThread) {
+        Map<K, Long> ofThread = keyByThread.get(name);
+        long threadBytes = 0;
+        long threadSamples = 0;
+        for (int slot = 0, n = entryOf.slots(); slot < n; slot++) {
+            if (!entryOf.hasKeyAtSlot(slot)) {
+                continue;
+            }
+            final int entry = (int) entryOf.valueAtSlot(slot);
+            final long samples = entries.getQuick(entry + SAMPLES);
+            if (samples == 0) {
+                continue;
+            }
+            final K key = entryOf.keyAtSlot(slot);
+            final long bytes = entries.getQuick(entry + BYTES);
+            if (ofThread == null) {
+                ofThread = HashMap.newHashMap(entryOf.size());
+                keyByThread.put(name, ofThread);
+            }
+            ofThread.merge(key, bytes, Long::sum);
+            byKey.add(key, bytes, samples, isMarked);
+            threadBytes += bytes;
+            threadSamples += samples;
+        }
+        if (byThread != null && threadSamples > 0) {
+            byThread.add(name, threadBytes, threadSamples, isMarked);
         }
     }
 
-    /**
-     * The platform threads whose life began in the file: a {@code jdk.ThreadStart} no later than
-     * the thread's first counter reading and its first sample. The JVM that starts a recording
-     * writes one for {@code main} seconds after main has been running, sampled and counted; taken
-     * at its word, main's start-up allocation was kept as the recording's and its counter ran
-     * from zero over a stretch that ends before it begins.
-     */
-    private ObjHashSet<ThreadRef> bornInFile(final Accumulator chosen) {
-        final ObjHashSet<ThreadRef> born = new ObjHashSet<>(64);
-        for (int s = 0, n = counterSlot.slots(); s < n; s++) {
-            if (!counterSlot.hasKeyAtSlot(s)) {
-                continue;
-            }
-            final ThreadRef thread = counterSlot.keyAtSlot(s);
-            final int base = (int) counterSlot.valueAtSlot(s);
-            final long started = counters.getQuick(base + COUNTER_STARTED);
-            final long firstReading = counters.getQuick(base + COUNTER_FIRST_TIME);
-            if (started != Nulls.LONG_NULL && (firstReading == Nulls.LONG_NULL || started <= firstReading)
-                    && started <= chosen.earliest(thread)) {
-                born.add(thread);
-            }
-        }
-        return born;
-    }
-
-    /**
-     * Per thread name, what the JVM's counter grew by between its first reading, or the
-     * thread's start, and its last reading, into {@code counted}; and what the samples the
-     * estimate keeps say about that same stretch, into {@code estimated}. Called before
-     * {@link Accumulator#dropFirsts}, which forgets the sample times. Only threads {@code --thread}
-     * keeps are in the two maps; the bytes returned are every thread's, or {@link #NOT_COUNTED}
-     * when no thread has a counter's stretch.
-     */
-    private long counted(final Accumulator chosen, final ObjHashSet<ThreadRef> born, final Map<String, Long> counted,
-                         final Map<String, Long> estimated) {
-        long all = NOT_COUNTED;
-        for (int s = 0, n = counterSlot.slots(); s < n; s++) {
-            if (!counterSlot.hasKeyAtSlot(s)) {
-                continue;
-            }
-            final ThreadRef thread = counterSlot.keyAtSlot(s);
-            final int base = (int) counterSlot.valueAtSlot(s);
-            final long seen = counters.getQuick(base + COUNTER_SEEN);
-            final boolean fromStart = born.contains(thread);
-            if (seen == 0 || seen == 1 && !fromStart) {
-                continue;
-            }
-            final long first = fromStart ? 0 : counters.getQuick(base + COUNTER_MIN);
-            final long grew = counters.getQuick(base + COUNTER_MAX) - first;
-            all = (all == NOT_COUNTED ? 0 : all) + grew;
-            if (threads != null && !threads.passes(thread)) {
-                continue;
-            }
-            counted.merge(thread.name(), grew, Long::sum);
-            estimated.merge(thread.name(), chosen.within(thread, fromStart,
-                    fromStart ? counters.getQuick(base + COUNTER_STARTED) : counters.getQuick(base + COUNTER_FIRST_TIME),
-                    counters.getQuick(base + COUNTER_LAST_TIME)), Long::sum);
-        }
-        return all;
-    }
-
-    /** Available after {@link JfrReader#read}. */
     public AllocationReport report() {
         if (report == null) {
             throw new IllegalStateException("no recording has been read");
@@ -434,431 +467,221 @@ public final class AllocationCollector implements JfrReader.Sink {
         return report;
     }
 
-    /**
-     * The report's estimate per bucket of the span read, each kept sample's weight (or TLAB
-     * event's size) at its own time: the buckets add up to {@link AllocationReport#totalBytes}.
-     * Available after {@link JfrReader#read}, from a collector built with a bucket.
-     */
     public Series timeline() {
         if (timeline == null) {
-            throw new IllegalStateException("no timeline: no bucket was asked for, or no recording has been read");
+            throw new IllegalStateException(
+                    "no timeline: no bucket was asked for, or no recording has been read");
         }
         return timeline;
     }
 
-    private static <K> Map<K, Long> toMap(final ObjLongHashMap<K> map) {
-        final Map<K, Long> out = new HashMap<>(map.size() * 2);
-        for (int s = 0, n = map.slots(); s < n; s++) {
-            if (map.hasKeyAtSlot(s)) {
-                out.put(map.keyAtSlot(s), map.valueAtSlot(s));
-            }
+    /// The growth of all counters together and when it was counted, both ends included (R9).
+    private record CountedTime(long boundBytes, long fromNanos, long toNanos) {
+
+        boolean isHistory(final long timeNanos, final long weight) {
+            return weight > boundBytes && timeNanos >= fromNanos && timeNanos <= toNanos;
         }
-        return out;
     }
 
-    private static <K> Map<String, Map<K, Long>> toMaps(final ObjObjHashMap<String, ObjLongHashMap<K>> maps) {
-        final Map<String, Map<K, Long>> out = new HashMap<>(maps.size() * 2);
-        for (int s = 0, n = maps.slots(); s < n; s++) {
-            if (maps.hasKeyAtSlot(s)) {
-                out.put(maps.keyAtSlot(s), toMap(maps.valueAtSlot(s)));
+    /// A long per event, in chunks: a list that doubles copies itself, which allocates up to four times what it holds.
+    private static final class Column {
+
+        private static final int CHUNK_BITS = 12;
+        private static final int CHUNK_SIZE = 1 << CHUNK_BITS;
+        private static final int CHUNK_MASK = CHUNK_SIZE - 1;
+
+        private final ObjList<LongList> chunks = new ObjList<>();
+        private LongList last;
+        private int size;
+
+        void add(final long value) {
+            if ((size & CHUNK_MASK) == 0) {
+                last = new LongList(CHUNK_SIZE);
+                chunks.add(last);
             }
+            last.add(value);
+            size++;
         }
-        return out;
+
+        void clear() {
+            chunks.clear();
+            last = null;
+            size = 0;
+        }
+
+        long getQuick(final int index) {
+            return chunks.getQuick(index >>> CHUNK_BITS).getQuick(index & CHUNK_MASK);
+        }
+
+        void setQuick(final int index, final long value) {
+            chunks.getQuick(index >>> CHUNK_BITS).setQuick(index & CHUNK_MASK, value);
+        }
+
+        int size() {
+            return size;
+        }
     }
 
-    private static final class Accumulator {
-        private static final String NO_CLASS = "?";
-        static final int HEAVY_KEPT = 256;
-        private static final long KEPT = 1;
-        private static final long LEFT_OUT = 2;
+    /// One thread (R7): where its entries are, and when it was first seen.
+    private static final class ThreadEntries {
 
-        /** One virtual-thread sample kept in case it is carrier history, re-pointed when a heavier one replaces it. */
-        private static final class Heavy {
-            ThreadRef thread;
-            long time;
-            long bytes;
-            String threadName;
-            String cls;
-            Stack site;
+        private final String name;
+        private final boolean isVirtual;
+        private final int index;
+        private final boolean passes;
+        private final ObjLongHashMap<String> classes = new ObjLongHashMap<>();
+        private final ObjLongHashMap<Stack> stacks = new ObjLongHashMap<>();
+        private long firstNanos = Nulls.LONG_NULL;
+        private int firstRecord = NO_RECORD;
+        /// Set by [#finish]; `null` for a thread without a counter reading or a start.
+        private Counter counter;
+        /// Bucket numbers in ascending order and the bytes of each, `null` until a TLAB event needs them (R14).
+        private LongList buckets;
+        private LongList bucketBytes;
+
+        ThreadEntries(final ThreadRef ref, final int index, final boolean passes) {
+            this.name = ref.name();
+            this.isVirtual = ref.isVirtual();
+            this.index = index;
+            this.passes = passes;
         }
 
-        long total;
-        /** Samples in the totals. */
-        long samples;
-        /** Events seen, discarded or not. */
-        long events;
-        /** Virtual threads' first samples taken out of the totals, and their weight. */
-        long virtualFirsts;
-        long virtualFirstBytes;
-        /** Virtual threads' later samples taken out as carrier history ({@link #dropHeavierThan}), and their weight. */
-        long carrierHistories;
-        long carrierHistoryBytes;
-        /**
-         * The heaviest virtual-thread samples seen, at most {@link #HEAVY_KEPT}: only a carrier's first sample in the
-         * recording can outweigh the bound, so there are at most as many as carriers, and a scheduler has at most 256.
-         */
-        private final Heavy[] heavy = new Heavy[HEAVY_KEPT];
-        private int heavyCount;
-        /** Where the lightest of {@link #heavy} is, the one a heavier sample replaces. */
-        private int heavyMin;
-        final ObjLongHashMap<String> byThread = new ObjLongHashMap<>(64);
-        final ObjLongHashMap<String> byClass = new ObjLongHashMap<>(1024);
-        final ObjLongHashMap<Stack> bySite = new ObjLongHashMap<>(4096);
-        /** Samples behind each of the three, so a row can say how much evidence it rests on. */
-        final ObjLongHashMap<String> countByThread = new ObjLongHashMap<>(64);
-        final ObjLongHashMap<String> countByClass = new ObjLongHashMap<>(1024);
-        final ObjLongHashMap<Stack> countBySite = new ObjLongHashMap<>(4096);
-        /**
-         * The bytes of the samples taken on virtual threads, per key: such a sample is weighed by its
-         * carrier, so that part of a row's bytes may not be its own. Kept only for events that carry
-         * that history ({@link #dropFirstPerThread}); a TLAB event is the TLAB's own size.
-         */
-        final ObjLongHashMap<String> virtualBytesByThread = new ObjLongHashMap<>(64);
-        final ObjLongHashMap<String> virtualBytesByClass = new ObjLongHashMap<>(256);
-        final ObjLongHashMap<Stack> virtualBytesBySite = new ObjLongHashMap<>(256);
-        final ObjObjHashMap<String, ObjLongHashMap<String>> classByThread = new ObjObjHashMap<>(64);
-        final ObjObjHashMap<String, ObjLongHashMap<Stack>> siteByThread = new ObjObjHashMap<>(64);
-        /** Whether a thread's earliest sample is history from before the recording, to be dropped. */
-        private final boolean dropFirstPerThread;
-        /** Whether events are kept per bucket of time; turned off for the family that will not answer. */
-        boolean timed = true;
-        /**
-         * Per thread, the earliest sample seen (delivery is file order, not time order), and for a
-         * platform thread every sample's time and weight.
-         */
-        private final ObjObjHashMap<ThreadRef, First> firsts = new ObjObjHashMap<>(64);
-        /** Per thread {@code --thread} leaves out, the time of its earliest sample. */
-        private final ObjLongHashMap<ThreadRef> leftOutFirsts = new ObjLongHashMap<>(64);
-
-        /** One thread's earliest sample, re-pointed when an earlier one turns up (G-3.1). */
-        private static final class First {
-            long time;
-            long bytes;
-            String threadName;
-            String cls;
-            Stack site;
-            /**
-             * A platform thread's weight per bucket of time, as (bucket, weight) pairs, a bucket
-             * merged into the last pair when it is the same, for the estimate over its counter's
-             * stretch. {@code null} for a virtual thread, which has no counter.
-             */
-            LongList buckets;
-            /** Whether the sample is in the totals: one of a class {@code --class} leaves out is not. */
-            boolean kept;
-
-            First of(final long time, final long bytes, final String threadName, final String cls, final Stack site,
-                     final boolean kept) {
-                this.time = time;
-                this.bytes = bytes;
-                this.threadName = threadName;
-                this.cls = cls;
-                this.site = site;
-                this.kept = kept;
-                return this;
+        /// A thread's events come nearly in time order, so the bucket is the last one; any other is searched for, so
+        /// that no bucket is ever held twice (P3).
+        void addToBucket(final long bucket, final long size) {
+            if (buckets == null) {
+                buckets = new LongList();
+                bucketBytes = new LongList();
             }
+            final int last = buckets.size() - 1;
+            final int at = last >= 0 && buckets.getQuick(last) == bucket ? last : buckets.lowerBound(bucket);
+            if (at > last || buckets.getQuick(at) != bucket) {
+                buckets.add(bucket);
+                bucketBytes.add(0);
+                for (int i = last; i >= at; i--) {
+                    buckets.setQuick(i + 1, buckets.getQuick(i));
+                    bucketBytes.setQuick(i + 1, bucketBytes.getQuick(i));
+                }
+                buckets.setQuick(at, bucket);
+                bucketBytes.setQuick(at, 0);
+            }
+            bucketBytes.setQuick(at, bucketBytes.getQuick(at) + size);
         }
 
-        /** How wide a bucket of {@link First#buckets} is: 1 keeps every sample's own time. */
-        private final long bucketNanos;
-        /** {@code --class}, or {@code null} when every class is kept. */
-        private final Predicate<String> classes;
-        /** Per class name, {@link #KEPT} or {@link #LEFT_OUT}, so {@link #classes} is asked once per class. */
-        private final ObjLongHashMap<String> classVerdicts = new ObjLongHashMap<>(256);
-        /** Whether a filter left out any event, so an empty result still answers from this family. */
-        boolean leftOut;
-        /**
-         * What went into and out of {@link #total}, as (time, bytes) pairs, bytes negative for a
-         * sample taken back out, so the pairs add up to it; {@code null} when no timeline was asked
-         * for, or once {@link #untimed}.
-         */
-        LongList times;
-
-        /**
-         * @param classes which allocated classes are kept ({@code --class}), by JVM name or as printed;
-         *                {@code null} keeps every class without asking
-         */
-        Accumulator(final boolean dropFirstPerThread, final long bucketNanos, final Predicate<String> classes,
-                final boolean timeline) {
-            this.dropFirstPerThread = dropFirstPerThread;
-            this.bucketNanos = bucketNanos;
-            this.classes = classes;
-            this.times = timeline ? new LongList(1024) : null;
-        }
-
-        /**
-         * One event, its fields already read; {@code thread} and {@code cls} may be {@code null}. An
-         * event of a class {@code --class} leaves out is not in the totals, but it is still its
-         * thread's first sample when it is the earliest: it is that one which carries the history.
-         */
-        void add(final ThreadRef thread, final long time, final long bytes, final String cls, final Stack site) {
-            if (bytes <= 0) {
+        void addBucketsInside() {
+            if (buckets == null || counter == null) {
                 return;
             }
-            final String threadName = thread == null ? Absent.NO_THREAD : thread.name();
-            final String className = cls == null ? NO_CLASS : cls;
-            final boolean virtual = thread != null && thread.isVirtual();
-            final boolean kept = keeps(className);
-            if (kept) {
-                add(bytes, threadName, className, site, virtual && dropFirstPerThread);
-                if (times != null) {
-                    times.add(time);
-                    times.add(bytes);
-                }
-                if (virtual) {
-                    keepIfHeavy(thread, time, bytes, threadName, className, site);
-                }
-            } else {
-                leftOut = true;
+            for (int i = 0, n = buckets.size(); i < n; i++) {
+                final long middleNanos = buckets.getQuick(i) * TLAB_BUCKET_NANOS + TLAB_BUCKET_NANOS / 2;
+                counter.addIfInside(middleNanos, bucketBytes.getQuick(i));
             }
-            if (thread != null) {
-                final int index = firsts.keyIndex(thread);
-                final First f;
-                if (index >= 0) {
-                    f = firsts.putAt(index, thread, new First().of(time, bytes, threadName, className, site, kept));
-                    f.buckets = thread.isVirtual() || !timed ? null : new LongList(4);
-                } else {
-                    f = firsts.valueAtQuick(index);
-                    if (time < f.time) {
-                        f.of(time, bytes, threadName, className, site, kept);
-                    }
-                }
-                if (f.buckets != null && kept) {
-                    final long bucket = Math.floorDiv(time, bucketNanos);
-                    final int n = f.buckets.size();
-                    if (n > 0 && f.buckets.getQuick(n - 2) == bucket) {
-                        f.buckets.setQuick(n - 1, f.buckets.getQuick(n - 1) + bytes);
-                    } else {
-                        f.buckets.add(bucket);
-                        f.buckets.add(bytes);
-                    }
-                }
+        }
+    }
+
+    /// The birth and the counter of one platform thread. [#close] turns its lowest and highest reading into its
+    /// stretch (R12).
+    private static final class Counter {
+
+        private long startNanos = Nulls.LONG_NULL;
+        private long readings;
+        private long firstReadingNanos;
+        private long lowest;
+        private long lowestNanos;
+        private long highest;
+        private long highestNanos;
+        private boolean isBorn;
+        private boolean hasStretch;
+        private long insideBytes;
+
+        void read(final long timeNanos, final long allocated) {
+            final boolean isFirst = readings++ == 0;
+            if (isFirst || timeNanos < firstReadingNanos) {
+                firstReadingNanos = timeNanos;
+            }
+            if (isFirst || allocated < lowest || allocated == lowest && timeNanos < lowestNanos) {
+                lowest = allocated;
+                lowestNanos = timeNanos;
+            }
+            if (isFirst || allocated > highest || allocated == highest && timeNanos > highestNanos) {
+                highest = allocated;
+                highestNanos = timeNanos;
             }
         }
 
-        /** Whether {@code --class} keeps {@code cls}, decided once per class. */
-        private boolean keeps(final String cls) {
-            if (classes == null) {
-                return true;
+        /// A start that a reading or a sample precedes is not the thread's birth (R6).
+        void close(final long firstSampleNanos) {
+            isBorn = startNanos != Nulls.LONG_NULL
+                    && (readings == 0 || startNanos <= firstReadingNanos)
+                    && (firstSampleNanos == Nulls.LONG_NULL || startNanos <= firstSampleNanos);
+            hasStretch = readings > 1 || isBorn && readings == 1;
+            if (isBorn) {
+                lowest = 0;
+                lowestNanos = startNanos;
             }
-            final int index = classVerdicts.keyIndex(cls);
+        }
+
+        long growth() {
+            return highest - lowest;
+        }
+
+        void addIfInside(final long timeNanos, final long bytes) {
+            if (hasStretch && timeNanos >= lowestNanos && timeNanos <= highestNanos) {
+                insideBytes += bytes;
+            }
+        }
+    }
+
+    /// The totals of the report's keys, one entry per key.
+    private static final class Totals<K> {
+
+        private static final int BYTES = 0;
+        private static final int SAMPLES = 1;
+        private static final int VIRTUAL_BYTES = 2;
+        private static final int STRIDE = 3;
+
+        private final ObjLongHashMap<K> entryOf = new ObjLongHashMap<>();
+        private final LongList values = new LongList();
+
+        void add(final K key, final long bytes, final long samples, final boolean isVirtual) {
+            final int index = entryOf.keyIndex(key);
+            final int entry;
             if (index < 0) {
-                return classVerdicts.valueAtQuick(index) == KEPT;
+                entry = (int) entryOf.valueAtQuick(index);
+            } else {
+                entry = values.size();
+                entryOf.putAt(index, key, entry);
+                values.add(0);
+                values.add(0);
+                values.add(0);
             }
-            final boolean kept = classes.test(cls) || classes.test(ClassNames.pretty(cls));
-            classVerdicts.putAt(index, cls, kept ? KEPT : LEFT_OUT);
-            return kept;
+            values.setQuick(entry + BYTES, values.getQuick(entry + BYTES) + bytes);
+            values.setQuick(entry + SAMPLES, values.getQuick(entry + SAMPLES) + samples);
+            if (isVirtual) {
+                values.setQuick(entry + VIRTUAL_BYTES, values.getQuick(entry + VIRTUAL_BYTES) + bytes);
+            }
         }
 
-        private void keepIfHeavy(final ThreadRef thread, final long time, final long bytes, final String threadName,
-                                 final String cls, final Stack site) {
-            final int at;
-            if (heavyCount < HEAVY_KEPT) {
-                at = heavyCount++;
-                heavy[at] = new Heavy();
-            } else if (bytes > heavy[heavyMin].bytes) {
-                at = heavyMin;
-            } else {
-                return;
-            }
-            final Heavy h = heavy[at];
-            h.thread = thread;
-            h.time = time;
-            h.bytes = bytes;
-            h.threadName = threadName;
-            h.cls = cls;
-            h.site = site;
-            if (heavyCount == HEAVY_KEPT) {
-                // a full array only changes its lightest entry, so the scan runs when a sample beats it
-                int min = 0;
-                for (int i = 1; i < HEAVY_KEPT; i++) {
-                    if (heavy[i].bytes < heavy[min].bytes) {
-                        min = i;
+        /// One value of every key that has it: a key without virtual bytes is absent from that map.
+        Map<K, Long> column(final int column) {
+            final Map<K, Long> map = HashMap.newHashMap(entryOf.size());
+            for (int slot = 0, n = entryOf.slots(); slot < n; slot++) {
+                if (entryOf.hasKeyAtSlot(slot)) {
+                    final long value = values.getQuick((int) entryOf.valueAtSlot(slot) + column);
+                    if (value != 0) {
+                        map.put(entryOf.keyAtSlot(slot), value);
                     }
                 }
-                heavyMin = min;
             }
+            return map;
         }
 
-        /**
-         * Takes out of the totals every virtual-thread sample, other than its thread's first, that weighs more than
-         * {@code bound}, every thread's counted allocation in the recording: the carrier it ran on had not been sampled
-         * in the recording, so the weight reaches back before it. A thread's first sample is left to
-         * {@link #dropFirsts}, which counts it as such. Called before it, while the firsts are known.
-         */
-        void dropHeavierThan(final long bound) {
-            for (int i = 0; i < heavyCount; i++) {
-                final Heavy h = heavy[i];
-                if (h.bytes <= bound) {
-                    continue;
-                }
-                final First f = firsts.get(h.thread);
-                if (f != null && f.time == h.time && f.bytes == h.bytes) {
-                    continue;
-                }
-                carrierHistories++;
-                carrierHistoryBytes += h.bytes;
-                takeOut(h.time, h.threadName, h.cls, h.site, h.bytes, true);
-            }
-            heavyCount = 0;
-        }
-
-        private void add(final long bytes, final String threadName, final String cls, final Stack site,
-                         final boolean virtual) {
-            total += bytes;
-            samples++;
-            events++;
-            byThread.increment(threadName, bytes);
-            byClass.increment(cls, bytes);
-            bySite.increment(site, bytes);
-            countByThread.increment(threadName, 1);
-            countByClass.increment(cls, 1);
-            countBySite.increment(site, 1);
-            perThread(classByThread, threadName).increment(cls, bytes);
-            perThread(siteByThread, threadName).increment(site, bytes);
-            if (virtual) {
-                virtualBytesByThread.increment(threadName, bytes);
-                virtualBytesByClass.increment(cls, bytes);
-                virtualBytesBySite.increment(site, bytes);
-            }
-        }
-
-        private static <K> ObjLongHashMap<K> perThread(final ObjObjHashMap<String, ObjLongHashMap<K>> maps, final String thread) {
-            final int index = maps.keyIndex(thread);
-            return index < 0 ? maps.valueAtQuick(index) : maps.putAt(index, thread, new ObjLongHashMap<>(64));
-        }
-
-        /** Stops keeping time, and forgets what was kept. */
-        void untimed() {
-            timed = false;
-            times = null;
-            for (int s = 0, n = firsts.slots(); s < n; s++) {
-                if (firsts.hasKeyAtSlot(s)) {
-                    firsts.valueAtSlot(s).buckets = null;
-                }
-            }
-        }
-
-        /**
-         * The time of the thread's earliest sample, one {@code --thread} left out included;
-         * {@code Long.MAX_VALUE} when it has none.
-         */
-        long earliest(final ThreadRef thread) {
-            final First f = firsts.get(thread);
-            final int index = leftOutFirsts.keyIndex(thread);
-            final long leftOutNanos = index < 0 ? leftOutFirsts.valueAtQuick(index) : Long.MAX_VALUE;
-            return Math.min(f == null ? Long.MAX_VALUE : f.time, leftOutNanos);
-        }
-
-        /** A sample of {@code thread} that {@code --thread} left out, at {@code timeNanos}: only its time is kept. */
-        void leftOutAt(final ThreadRef thread, final long timeNanos) {
-            final int index = leftOutFirsts.keyIndex(thread);
-            if (index >= 0) {
-                leftOutFirsts.putAt(index, thread, timeNanos);
-            } else if (timeNanos < leftOutFirsts.valueAtQuick(index)) {
-                leftOutFirsts.put(thread, timeNanos);
-            }
-        }
-
-        /**
-         * The weight of the thread's samples the estimate keeps that fall in {@code [from, to]}:
-         * all of them for a thread born in the file or for events with no history, all but its
-         * earliest otherwise.
-         */
-        long within(final ThreadRef thread, final boolean bornInFile, final long from, final long to) {
-            final First f = firsts.get(thread);
-            if (f == null || f.buckets == null) {
-                return 0;
-            }
+        long sum(final int column) {
             long sum = 0;
-            for (int i = 0, n = f.buckets.size(); i < n; i += 2) {
-                if (inside(f.buckets.getQuick(i), from, to)) {
-                    sum += f.buckets.getQuick(i + 1);
-                }
-            }
-            // The earliest sample is not in the estimate unless the thread was born in the file.
-            if (dropFirstPerThread && !bornInFile && f.kept && inside(Math.floorDiv(f.time, bucketNanos), from, to)) {
-                sum -= f.bytes;
+            for (int i = column, n = values.size(); i < n; i += STRIDE) {
+                sum += values.getQuick(i);
             }
             return sum;
-        }
-
-        private boolean inside(final long bucket, final long from, final long to) {
-            final long middle = bucket * bucketNanos + bucketNanos / 2;
-            return middle >= from && middle <= to;
-        }
-
-        /**
-         * Takes every thread's first sample back out of the totals, counting the virtual ones,
-         * except a platform thread's that was {@code born} in the file: its history is all in the window.
-         */
-        void dropFirsts(final ObjHashSet<ThreadRef> born) {
-            if (!dropFirstPerThread) {
-                return;
-            }
-            for (int s = 0, n = firsts.slots(); s < n; s++) {
-                if (!firsts.hasKeyAtSlot(s) || born.contains(firsts.keyAtSlot(s))) {
-                    continue;
-                }
-                final First f = firsts.valueAtSlot(s);
-                if (!f.kept) {
-                    // a class --class leaves out: never in the totals
-                    continue;
-                }
-                final boolean virtual = firsts.keyAtSlot(s).isVirtual();
-                if (virtual) {
-                    virtualFirsts++;
-                    virtualFirstBytes += f.bytes;
-                }
-                takeOut(f.time, f.threadName, f.cls, f.site, f.bytes, virtual);
-            }
-            firsts.clear();
-        }
-
-        /** Takes one sample back out of the totals and every breakdown. */
-        private void takeOut(final long time, final String threadName, final String cls, final Stack site,
-                final long bytes, final boolean virtual) {
-            total -= bytes;
-            if (times != null) {
-                times.add(time);
-                times.add(-bytes);
-            }
-            samples--;
-            subtract(byThread, threadName, bytes);
-            subtract(byClass, cls, bytes);
-            subtract(bySite, site, bytes);
-            subtract(countByThread, threadName, 1);
-            subtract(countByClass, cls, 1);
-            subtract(countBySite, site, 1);
-            if (virtual) {
-                subtract(virtualBytesByThread, threadName, bytes);
-                subtract(virtualBytesByClass, cls, bytes);
-                subtract(virtualBytesBySite, site, bytes);
-            }
-            // Two threads can share a name (a pool that recycles them); the per-name maps may
-            // already be gone after the first of them.
-            subtract(classByThread.get(threadName), cls, bytes);
-            subtract(siteByThread.get(threadName), site, bytes);
-            if (byThread.excludes(threadName)) {
-                classByThread.remove(threadName);
-                siteByThread.remove(threadName);
-            }
-        }
-
-        private static <K> void subtract(final ObjLongHashMap<K> map, final K key, final long bytes) {
-            if (map == null) {
-                return;
-            }
-            final int index = map.keyIndex(key);
-            final long left = (index < 0 ? map.valueAtQuick(index) : 0) - bytes;
-            if (left > 0) {
-                if (index < 0) {
-                    map.put(key, left);
-                } else {
-                    map.putAt(index, key, left);
-                }
-            } else if (index < 0) {
-                map.removeAt(index);
-            }
         }
     }
 }

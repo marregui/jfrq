@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="480" viewBox="0 0 860 480"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">A virtual thread's sample weighs its carrier</title>
+  <desc id="description">A carrier allocated one gigabyte before the recording and ten megabytes in it. Four samples of one virtual thread: the first is left out, the 900 megabyte one reaches back before the recording and is left out.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker></defs>
+  <rect width="860" height="480" rx="10" fill="#151515"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · CONTRACT · ALLOC</text>
+  <text x="36" y="76" fill="#E8E8E8" font-size="30" font-weight="300">A virtual thread's sample weighs its carrier</text>
+  <path d="M36 96L824 96" stroke="#424850" fill="none"/>
+  <path d="M36 440L824 440" stroke="#424850" fill="none"/>
+  <text x="824" y="464" fill="#AEB6C1" font-size="13" text-anchor="end">jfrq · dev.jfrq.core.alloc</text>
+  <rect x="430" y="112" width="394" height="290" fill="#6FAEE8" opacity="0.07"/>
+  <path d="M430 112L430 402" stroke="#6FAEE8" fill="none" stroke-dasharray="4 4"/>
+  <text x="420" y="126" fill="#9AA0A6" font-size="13" text-anchor="end">before the recording</text>
+  <text x="440" y="126" fill="#6FAEE8" font-size="13">in the recording</text>
+  <text x="36" y="166" fill="#E8E8E8" font-size="15">carrier</text>
+  <rect x="130" y="150" width="300" height="22" fill="#AEB6C1" opacity="0.35"/>
+  <text x="280" y="166" fill="#E8E8E8" font-size="13" text-anchor="middle">1 GB allocated, never sampled</text>
+  <rect x="430" y="150" width="330" height="22" fill="#6FAEE8" opacity="0.5"/>
+  <text x="595" y="166" fill="#E8E8E8" font-size="13" text-anchor="middle">its counter grows 10 MB: the bound</text>
+  <text x="36" y="219" fill="#D98E5F" font-size="15">300 B</text>
+  <rect x="492" y="208" width="8" height="12" fill="#D98E5F" opacity="0.45"/>
+  <circle cx="500" cy="214" r="6" fill="#151515" stroke="#D98E5F" stroke-width="2"/>
+  <text x="514" y="219" fill="#E8E8E8" font-size="13">the first: always left out</text>
+  <text x="100" y="219" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace">R8</text>
+  <text x="36" y="269" fill="#E7C55A" font-size="15">4 MB</text>
+  <rect x="500" y="258" width="60" height="12" fill="#E7C55A" opacity="0.45"/>
+  <circle cx="560" cy="264" r="6" fill="#E7C55A"/>
+  <text x="574" y="269" fill="#E8E8E8" font-size="13">kept, marked virtual</text>
+  <text x="100" y="269" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace">R11</text>
+  <text x="36" y="319" fill="#D98E5F" font-size="15">900 MB</text>
+  <rect x="150" y="308" width="470" height="12" fill="#D98E5F" opacity="0.45"/>
+  <circle cx="620" cy="314" r="6" fill="#151515" stroke="#D98E5F" stroke-width="2"/>
+  <text x="634" y="319" fill="#E8E8E8" font-size="13">over the bound: left out</text>
+  <text x="100" y="319" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace">R9</text>
+  <text x="36" y="369" fill="#E7C55A" font-size="15">9 MB</text>
+  <rect x="540" y="358" width="110" height="12" fill="#E7C55A" opacity="0.45"/>
+  <circle cx="650" cy="364" r="6" fill="#E7C55A"/>
+  <text x="664" y="369" fill="#E8E8E8" font-size="13">kept, marked virtual</text>
+  <text x="100" y="369" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace">R11</text>
+  <text x="36" y="424" fill="#9AA0A6" font-size="13">A bar shows how far back a sample's weight reaches; its dot is when it was taken. Not to scale.</text>
+  <text x="36" y="464" fill="#9AA0A6" font-size="13">Numbers from the test in R9.</text>
+</svg>

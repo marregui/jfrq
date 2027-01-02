@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="700" viewBox="0 0 860 700"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">What happens to one allocation event</title>
+  <desc id="description">Eight questions in order. The first that applies decides whether the event counts in the estimate. What passes them all counts.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker></defs>
+  <rect width="860" height="700" rx="10" fill="#151515"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · CONTRACT · ALLOC</text>
+  <text x="36" y="76" fill="#E8E8E8" font-size="30" font-weight="300">What happens to one allocation event</text>
+  <path d="M36 96L824 96" stroke="#424850" fill="none"/>
+  <path d="M36 660L824 660" stroke="#424850" fill="none"/>
+  <text x="824" y="684" fill="#AEB6C1" font-size="13" text-anchor="end">jfrq · dev.jfrq.core.alloc</text>
+  <rect x="36" y="130" width="384" height="40" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="50" y="155" fill="#9AA0A6" font-size="14">1</text>
+  <text x="74" y="155" fill="#E8E8E8" font-size="15">Is its weight above 0?</text>
+  <path d="M424 150L500 150" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="460" y="143" fill="#9AA0A6" font-size="13" text-anchor="middle">no</text>
+  <rect x="506" y="130" width="318" height="40" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="520" y="155" fill="#AEB6C1" font-size="15">Ignored</text>
+  <text x="590" y="155" fill="#E8E8E8" font-size="13">as if it were not in the file</text>
+  <text x="410" y="155" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace" text-anchor="end">R2</text>
+  <path d="M228 172L228 187" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="190" width="384" height="40" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="50" y="215" fill="#9AA0A6" font-size="14">2</text>
+  <text x="74" y="215" fill="#E8E8E8" font-size="15">Does --thread keep its thread?</text>
+  <path d="M424 210L500 210" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="460" y="203" fill="#9AA0A6" font-size="13" text-anchor="middle">no</text>
+  <rect x="506" y="190" width="318" height="40" rx="5" fill="#1E1E1E" stroke="#D98E5F"/>
+  <text x="520" y="215" fill="#D98E5F" font-size="15">Left out</text>
+  <text x="590" y="215" fill="#E8E8E8" font-size="13">but it dates its thread</text>
+  <text x="410" y="215" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace" text-anchor="end">R15</text>
+  <path d="M228 232L228 247" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="250" width="384" height="40" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="50" y="275" fill="#9AA0A6" font-size="14">3</text>
+  <text x="74" y="275" fill="#E8E8E8" font-size="15">Does --class keep its class?</text>
+  <path d="M424 270L500 270" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="460" y="263" fill="#9AA0A6" font-size="13" text-anchor="middle">no</text>
+  <rect x="506" y="250" width="318" height="40" rx="5" fill="#1E1E1E" stroke="#D98E5F"/>
+  <text x="520" y="275" fill="#D98E5F" font-size="15">Left out</text>
+  <text x="590" y="275" fill="#E8E8E8" font-size="13">but it can be its thread's first</text>
+  <text x="410" y="275" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace" text-anchor="end">R16</text>
+  <path d="M228 292L228 327" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="330" width="384" height="40" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="50" y="355" fill="#9AA0A6" font-size="14">4</text>
+  <text x="74" y="355" fill="#E8E8E8" font-size="15">TLAB event, in a file with samples?</text>
+  <path d="M424 350L500 350" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="460" y="343" fill="#9AA0A6" font-size="13" text-anchor="middle">yes</text>
+  <rect x="506" y="330" width="318" height="40" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="520" y="355" fill="#AEB6C1" font-size="15">Not used</text>
+  <text x="590" y="355" fill="#E8E8E8" font-size="13">one family answers</text>
+  <text x="410" y="355" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace" text-anchor="end">R1</text>
+  <path d="M228 372L228 387" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="390" width="384" height="40" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="50" y="415" fill="#9AA0A6" font-size="14">5</text>
+  <text x="74" y="415" fill="#E8E8E8" font-size="15">TLAB event, or no thread named?</text>
+  <path d="M424 410L500 410" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="460" y="403" fill="#9AA0A6" font-size="13" text-anchor="middle">yes</text>
+  <rect x="506" y="390" width="318" height="40" rx="5" fill="#1E1E1E" stroke="#E7C55A"/>
+  <text x="520" y="415" fill="#E7C55A" font-size="15">Counts</text>
+  <text x="590" y="415" fill="#E8E8E8" font-size="13">it carries no history</text>
+  <text x="410" y="415" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace" text-anchor="end">R3 R5</text>
+  <path d="M228 432L228 447" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="450" width="384" height="40" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="50" y="475" fill="#9AA0A6" font-size="14">6</text>
+  <text x="74" y="475" fill="#E8E8E8" font-size="15">First sample of a thread born in the file?</text>
+  <path d="M424 470L500 470" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="460" y="463" fill="#9AA0A6" font-size="13" text-anchor="middle">yes</text>
+  <rect x="506" y="450" width="318" height="40" rx="5" fill="#1E1E1E" stroke="#E7C55A"/>
+  <text x="520" y="475" fill="#E7C55A" font-size="15">Counts</text>
+  <text x="590" y="475" fill="#E8E8E8" font-size="13">platform threads only</text>
+  <text x="410" y="475" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace" text-anchor="end">R6</text>
+  <path d="M228 492L228 507" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="510" width="384" height="40" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="50" y="535" fill="#9AA0A6" font-size="14">7</text>
+  <text x="74" y="535" fill="#E8E8E8" font-size="15">First sample of any other thread?</text>
+  <path d="M424 530L500 530" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="460" y="523" fill="#9AA0A6" font-size="13" text-anchor="middle">yes</text>
+  <rect x="506" y="510" width="318" height="40" rx="5" fill="#1E1E1E" stroke="#D98E5F"/>
+  <text x="520" y="535" fill="#D98E5F" font-size="15">Left out</text>
+  <text x="590" y="535" fill="#E8E8E8" font-size="13">history from before the file</text>
+  <text x="410" y="535" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace" text-anchor="end">R5 R8</text>
+  <path d="M228 552L228 567" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="570" width="384" height="40" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="50" y="595" fill="#9AA0A6" font-size="14">8</text>
+  <text x="74" y="595" fill="#E8E8E8" font-size="15">Virtual, counted time, over the bound?</text>
+  <path d="M424 590L500 590" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="460" y="583" fill="#9AA0A6" font-size="13" text-anchor="middle">yes</text>
+  <rect x="506" y="570" width="318" height="40" rx="5" fill="#1E1E1E" stroke="#D98E5F"/>
+  <text x="520" y="595" fill="#D98E5F" font-size="15">Left out</text>
+  <text x="590" y="595" fill="#E8E8E8" font-size="13">its carrier's history</text>
+  <text x="410" y="595" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace" text-anchor="end">R9</text>
+  <path d="M228 612L228 627" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <text x="36" y="116" fill="#9AA0A6" font-size="12" letter-spacing="2">WHILE READING</text>
+  <text x="36" y="321" fill="#9AA0A6" font-size="12" letter-spacing="2">AT THE END, IN FINISH</text>
+  <text x="74" y="644" fill="#E7C55A" font-size="15">Counts. On a virtual thread, its bytes are marked virtual.</text>
+  <text x="824" y="644" fill="#9AA0A6" font-size="12" font-family="Menlo, Consolas, monospace" text-anchor="end">R11</text>
+</svg>

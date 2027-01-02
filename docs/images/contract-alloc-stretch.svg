@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="520" viewBox="0 0 860 520"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">A counter is compared over its own stretch</title>
+  <desc id="description">Three threads on a ten second axis. The counter's stretch runs between its first and last reading, or from a birth in the file. Only samples inside it are compared with the counter.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker></defs>
+  <rect width="860" height="520" rx="10" fill="#151515"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · CONTRACT · ALLOC</text>
+  <text x="36" y="76" fill="#E8E8E8" font-size="30" font-weight="300">A counter is compared over its own stretch</text>
+  <path d="M36 96L824 96" stroke="#424850" fill="none"/>
+  <path d="M36 480L824 480" stroke="#424850" fill="none"/>
+  <text x="824" y="504" fill="#AEB6C1" font-size="13" text-anchor="end">jfrq · dev.jfrq.core.alloc</text>
+  <path d="M110.0 128L110.0 420" stroke="#2A2D31" fill="none"/>
+  <text x="110.0" y="120" fill="#9AA0A6" font-size="12" text-anchor="middle">0 s</text>
+  <path d="M186.0 128L186.0 420" stroke="#2A2D31" fill="none"/>
+  <text x="186.0" y="120" fill="#9AA0A6" font-size="12" text-anchor="middle">2 s</text>
+  <path d="M262.0 128L262.0 420" stroke="#2A2D31" fill="none"/>
+  <text x="262.0" y="120" fill="#9AA0A6" font-size="12" text-anchor="middle">4 s</text>
+  <path d="M338.0 128L338.0 420" stroke="#2A2D31" fill="none"/>
+  <text x="338.0" y="120" fill="#9AA0A6" font-size="12" text-anchor="middle">6 s</text>
+  <path d="M414.0 128L414.0 420" stroke="#2A2D31" fill="none"/>
+  <text x="414.0" y="120" fill="#9AA0A6" font-size="12" text-anchor="middle">8 s</text>
+  <path d="M490.0 128L490.0 420" stroke="#2A2D31" fill="none"/>
+  <text x="490.0" y="120" fill="#9AA0A6" font-size="12" text-anchor="middle">10 s</text>
+  <text x="560" y="120" fill="#9AA0A6" font-size="12.5">counter</text>
+  <text x="632" y="120" fill="#9AA0A6" font-size="12.5">samples</text>
+  <text x="698" y="120" fill="#9AA0A6" font-size="12.5">row</text>
+  <text x="760" y="120" fill="#9AA0A6" font-size="12.5">shown?</text>
+  <text x="36" y="195" fill="#E8E8E8" font-size="15">steady</text>
+  <rect x="148.0" y="177" width="342.0" height="26" fill="#6FAEE8" opacity="0.22"/>
+  <path d="M110 190L490.0 190" stroke="#424850" fill="none"/>
+  <path d="M148.0 177V203" stroke="#6FAEE8" stroke-width="3"/>
+  <path d="M490.0 177V203" stroke="#6FAEE8" stroke-width="3"/>
+  <circle cx="110.0" cy="190" r="6" fill="#151515" stroke="#D98E5F" stroke-width="2"/>
+  <text x="110.0" y="220" fill="#D98E5F" font-size="12.5" text-anchor="middle">50</text>
+  <circle cx="129.0" cy="190" r="6" fill="#E7C55A"/>
+  <text x="129.0" y="170" fill="#E7C55A" font-size="12.5" text-anchor="middle">70</text>
+  <circle cx="186.0" cy="190" r="6" fill="#E7C55A"/>
+  <text x="186.0" y="220" fill="#E7C55A" font-size="12.5" text-anchor="middle">3000</text>
+  <text x="560" y="195" fill="#6FAEE8" font-size="14">3000</text>
+  <text x="632" y="195" fill="#E7C55A" font-size="14">3000</text>
+  <text x="698" y="195" fill="#E8E8E8" font-size="14">3070</text>
+  <text x="760" y="195" fill="#E7C55A" font-size="13">98 %</text>
+  <text x="36" y="291" fill="#E8E8E8" font-size="15">late</text>
+  <rect x="148.0" y="273" width="342.0" height="26" fill="#6FAEE8" opacity="0.22"/>
+  <path d="M110 286L490.0 286" stroke="#424850" fill="none"/>
+  <path d="M300.0 273V299" stroke="#6FAEE8" stroke-width="3"/>
+  <path d="M490.0 273V299" stroke="#6FAEE8" stroke-width="3"/>
+  <path d="M148.0 277l9 9l-9 9l-9 -9z" fill="#151515" stroke="#6FAEE8" stroke-width="2"/>
+  <circle cx="186.0" cy="286" r="6" fill="#E7C55A"/>
+  <text x="186.0" y="316" fill="#E7C55A" font-size="12.5" text-anchor="middle">200</text>
+  <circle cx="224.0" cy="286" r="6" fill="#E7C55A"/>
+  <text x="224.0" y="316" fill="#E7C55A" font-size="12.5" text-anchor="middle">100</text>
+  <text x="560" y="291" fill="#6FAEE8" font-size="14">300</text>
+  <text x="632" y="291" fill="#E7C55A" font-size="14">300</text>
+  <text x="698" y="291" fill="#E8E8E8" font-size="14">300</text>
+  <text x="760" y="291" fill="#E7C55A" font-size="13">100 %</text>
+  <text x="36" y="387" fill="#E8E8E8" font-size="15">gone</text>
+  <rect x="110.0" y="369" width="152.0" height="26" fill="#6FAEE8" opacity="0.22"/>
+  <path d="M110 382L490.0 382" stroke="#424850" fill="none"/>
+  <path d="M110.0 369V395" stroke="#6FAEE8" stroke-width="3"/>
+  <path d="M262.0 369V395" stroke="#6FAEE8" stroke-width="3"/>
+  <circle cx="148.0" cy="382" r="6" fill="#151515" stroke="#D98E5F" stroke-width="2"/>
+  <text x="148.0" y="412" fill="#D98E5F" font-size="12.5" text-anchor="middle">100</text>
+  <circle cx="224.0" cy="382" r="6" fill="#E7C55A"/>
+  <text x="224.0" y="412" fill="#E7C55A" font-size="12.5" text-anchor="middle">100</text>
+  <circle cx="338.0" cy="382" r="6" fill="#E7C55A"/>
+  <text x="338.0" y="412" fill="#E7C55A" font-size="12.5" text-anchor="middle">900</text>
+  <text x="560" y="387" fill="#6FAEE8" font-size="14">100</text>
+  <text x="632" y="387" fill="#E7C55A" font-size="14">100</text>
+  <text x="698" y="387" fill="#E8E8E8" font-size="14">1000</text>
+  <text x="760" y="387" fill="#D98E5F" font-size="13">no, 10 %</text>
+  <path d="M44 431V457" stroke="#6FAEE8" stroke-width="3"/>
+  <text x="56" y="448" fill="#9AA0A6" font-size="13">counter read</text>
+  <path d="M168 435l8 8l-8 8l-8 -8z" fill="#151515" stroke="#6FAEE8" stroke-width="2"/>
+  <text x="182" y="448" fill="#9AA0A6" font-size="13">born in the file</text>
+  <rect x="296" y="435" width="26" height="16" fill="#6FAEE8" opacity="0.22"/>
+  <text x="330" y="448" fill="#9AA0A6" font-size="13">the stretch</text>
+  <circle cx="424" cy="443" r="6" fill="#E7C55A"/>
+  <text x="438" y="448" fill="#9AA0A6" font-size="13">counts</text>
+  <circle cx="506" cy="443" r="6" fill="#151515" stroke="#D98E5F" stroke-width="2"/>
+  <text x="520" y="448" fill="#9AA0A6" font-size="13">first sample, left out</text>
+  <text x="36" y="504" fill="#9AA0A6" font-size="13">Numbers are bytes, from the test in R12.</text>
+</svg>

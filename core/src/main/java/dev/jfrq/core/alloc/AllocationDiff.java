@@ -3,68 +3,27 @@
 
 package dev.jfrq.core.alloc;
 
-import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.stream.Stream;
 
+import dev.jfrq.core.alloc.AllocationReport.SiteRow;
 import dev.jfrq.core.model.SiteKey;
 import dev.jfrq.core.model.Stack;
+import dev.jfrq.core.util.TestOnly;
 
-/**
- * Compares two allocation reports, a baseline and a candidate, by <em>rate</em>
- * (bytes per second) rather than by total, so that recordings of different lengths are
- * comparable. Threads are matched by name, classes by name, and sites either by full stack
- * ({@link #sitesByStack(int)}) or by the fold a reader is shown ({@link #sites(SiteKey, int)}); a
- * key present on one side only is reported against zero on the other.
- *
- * @param baseline the "before" report
- * @param current  the "after" report
- */
+/// How allocation changed between two recordings, in bytes per second, as they need not be equally long (R28).
+/// `CONTRACT.md` beside this file specifies it; `R28` is its rule R28.
 public record AllocationDiff(AllocationReport baseline, AllocationReport current) {
 
-    /**
-     * One compared key.
-     *
-     * @param key         thread name, class name or stack
-     * @param beforeRate  bytes per second in the baseline
-     * @param afterRate   bytes per second in the current report
-     */
-    public record Delta<K>(K key, double beforeRate, double afterRate) {
-        public double delta() {
-            return afterRate - beforeRate;
-        }
-
-        /** Relative change, or {@code +Infinity} when the baseline had nothing. */
-        public double ratio() {
-            if (beforeRate == 0) {
-                return afterRate == 0 ? 0 : Double.POSITIVE_INFINITY;
-            }
-            return delta() / beforeRate;
-        }
-    }
-
-    /**
-     * A site as it is compared: the name both sides were folded under, a stack that stands
-     * for it, and the samples behind each side. A change of several hundred percent on a
-     * handful of samples is noise, and only the counts say so.
-     */
-    public record Site(String label, Stack stack, long beforeSamples, long afterSamples) {
-    }
-
-    /**
-     * What the reader must know before trusting the comparison: each recording's
-     * {@link AllocationReport#warnings()}, a warning both carry said once with both counts.
-     */
     public List<String> warnings() {
-        if (baseline.warnings().isEmpty() && current.warnings().isEmpty()) {
+        if (!baseline.hasDroppedVirtual() && !current.hasDroppedVirtual()) {
             return List.of();
         }
-        return List.of(AllocationReport.virtualWarning("baseline " + baseline.virtualCounts() + "; current "
-                + current.virtualCounts()));
+        return List.of(AllocationReport.virtualWarning(
+                "baseline " + baseline.virtualCounts() + "; current " + current.virtualCounts()));
     }
 
     public Delta<String> total() {
@@ -79,54 +38,60 @@ public record AllocationDiff(AllocationReport baseline, AllocationReport current
         return compare(baseline.byClass(), current.byClass(), top);
     }
 
-    /** Sites compared one stack at a time; {@link #sites(SiteKey, int)} is what a reader is shown. */
+    @TestOnly
     public List<Delta<Stack>> sitesByStack(final int top) {
         return compare(baseline.bySite(), current.bySite(), top);
     }
 
-    /**
-     * Sites compared after each side is folded by {@code key}, which is what a reader is
-     * shown. Matched per stack, one site moving appears once per path it was sampled down:
-     * a diff of two loaded windows opened with the same six frames twice, at 302 MB/s and
-     * 216 MB/s, and neither number was the change. Folded, the row is the site and its rate
-     * is the site's.
-     */
+    /// Matched by name, as a line that moved gives the same site another stack (R29).
     public List<Delta<Site>> sites(final SiteKey key, final int top) {
-        final Map<String, AllocationReport.SiteRow> before = baseline.fold(key);
-        final Map<String, AllocationReport.SiteRow> after = current.fold(key);
-        final Set<String> labels = new LinkedHashSet<>(after.keySet());
-        labels.addAll(before.keySet());
-        final List<Delta<Site>> deltas = new ArrayList<>(labels.size());
-        for (final String label : labels) {
-            final AllocationReport.SiteRow b = before.get(label);
-            final AllocationReport.SiteRow a = after.get(label);
-            // The stack under the row comes from the side that still has the site.
-            final Site site = new Site(label, a != null ? a.stack() : b.stack(),
-                    b == null ? 0 : b.samples(), a == null ? 0 : a.samples());
-            deltas.add(new Delta<>(site, b == null ? 0 : baseline.rate(b.bytes()),
-                    a == null ? 0 : current.rate(a.bytes())));
-        }
-        deltas.sort(Comparator.<Delta<Site>>comparingDouble(d -> Math.abs(d.delta())).reversed()
-                .thenComparing(d -> d.key().label()));
-        return limit(deltas, top);
+        final Map<String, SiteRow> before = baseline.fold(key);
+        final Map<String, SiteRow> after = current.fold(key);
+        return compare(bytesOf(before), bytesOf(after), top).stream()
+                .map(d -> new Delta<>(site(d.key(), before.get(d.key()), after.get(d.key())), d.beforeRate(),
+                        d.afterRate()))
+                .toList();
     }
 
-    /** The first {@code top} of an already ordered list, copied so the result is immutable. */
-    private static <K> List<Delta<K>> limit(final List<Delta<K>> deltas, final int top) {
-        return deltas.size() > top ? List.copyOf(deltas.subList(0, top)) : List.copyOf(deltas);
-    }
-
-    /** Sorted by absolute rate change, largest first. */
     <K> List<Delta<K>> compare(final Map<K, Long> before, final Map<K, Long> after, final int top) {
-        final Set<K> keys = new HashSet<>(before.keySet());
-        keys.addAll(after.keySet());
-        final List<Delta<K>> deltas = new ArrayList<>(keys.size());
-        for (final K k : keys) {
-            final double b = baseline.rate(before.getOrDefault(k, 0L));
-            final double a = current.rate(after.getOrDefault(k, 0L));
-            deltas.add(new Delta<>(k, b, a));
+        final Comparator<Delta<K>> byChange = Comparator.comparingDouble(d -> Math.abs(d.delta()));
+        return Stream.concat(before.keySet().stream(), after.keySet().stream())
+                .distinct()
+                .map(key -> new Delta<>(key, baseline.rate(before.getOrDefault(key, 0L)),
+                        current.rate(after.getOrDefault(key, 0L))))
+                .sorted(byChange.reversed().thenComparing(d -> d.key().toString()))
+                .limit(top)
+                .toList();
+    }
+
+    private static Map<String, Long> bytesOf(final Map<String, SiteRow> rows) {
+        final Map<String, Long> bytes = HashMap.newHashMap(rows.size());
+        rows.forEach((label, row) -> bytes.put(label, row.bytes()));
+        return bytes;
+    }
+
+    /// Either side is `null` where it lacks the site, never both.
+    private static Site site(final String label, final SiteRow before, final SiteRow after) {
+        return new Site(label, (after == null ? before : after).stack(), before == null ? 0 : before.samples(),
+                after == null ? 0 : after.samples());
+    }
+
+    /// One key's bytes per second on both sides.
+    public record Delta<K>(K key, double beforeRate, double afterRate) {
+
+        public double delta() {
+            return afterRate - beforeRate;
         }
-        deltas.sort(Comparator.<Delta<K>>comparingDouble(d -> Math.abs(d.delta())).reversed());
-        return limit(deltas, top);
+
+        /// Infinite for a key the baseline lacks (R31).
+        public double ratio() {
+            if (beforeRate == 0) {
+                return afterRate == 0 ? 0 : Double.POSITIVE_INFINITY;
+            }
+            return delta() / beforeRate;
+        }
+    }
+
+    public record Site(String label, Stack stack, long beforeSamples, long afterSamples) {
     }
 }

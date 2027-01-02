@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="560" viewBox="0 0 860 560"
+     role="img" aria-labelledby="title description" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title id="title">Events in, an estimate out</title>
+  <desc id="description">Five JFR event types and three options enter AllocationCollector. It filters, adds up, corrects and publishes. AllocationReport, a Series and AllocationDiff come out.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l5 3-5 3" fill="none" stroke="#9AA0A6"/></marker></defs>
+  <rect width="860" height="560" rx="10" fill="#151515"/>
+  <text x="36" y="34" fill="#E7C55A" font-size="14" letter-spacing="2.8">JFRQ · CONTRACT · ALLOC</text>
+  <text x="36" y="76" fill="#E8E8E8" font-size="30" font-weight="300">Events in, an estimate out</text>
+  <path d="M36 96L824 96" stroke="#424850" fill="none"/>
+  <path d="M36 520L824 520" stroke="#424850" fill="none"/>
+  <text x="824" y="544" fill="#AEB6C1" font-size="13" text-anchor="end">jfrq · dev.jfrq.core.alloc</text>
+  <rect x="36" y="118" width="250" height="268" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="50" y="145" fill="#AEB6C1" font-size="18">JFR events</text>
+  <rect x="50" y="162" width="3" height="28" fill="#E7C55A" opacity="1"/>
+  <text x="61" y="173" fill="#E8E8E8" font-size="13" font-family="Menlo, Consolas, monospace">ObjectAllocationSample</text>
+  <text x="61" y="189" fill="#9AA0A6" font-size="12.5" font-family="Menlo, Consolas, monospace">weight</text>
+  <rect x="50" y="204" width="3" height="28" fill="#E7C55A" opacity="1"/>
+  <text x="61" y="215" fill="#E8E8E8" font-size="13" font-family="Menlo, Consolas, monospace">ObjectAllocationInNewTLAB</text>
+  <text x="61" y="231" fill="#9AA0A6" font-size="12.5" font-family="Menlo, Consolas, monospace">tlabSize</text>
+  <rect x="50" y="246" width="3" height="28" fill="#E7C55A" opacity="1"/>
+  <text x="61" y="257" fill="#E8E8E8" font-size="13" font-family="Menlo, Consolas, monospace">ObjectAllocationOutsideTLAB</text>
+  <text x="61" y="273" fill="#9AA0A6" font-size="12.5" font-family="Menlo, Consolas, monospace">allocationSize</text>
+  <rect x="50" y="288" width="3" height="28" fill="#6FAEE8" opacity="1"/>
+  <text x="61" y="299" fill="#E8E8E8" font-size="13" font-family="Menlo, Consolas, monospace">ThreadAllocationStatistics</text>
+  <text x="61" y="315" fill="#9AA0A6" font-size="12.5" font-family="Menlo, Consolas, monospace">allocated</text>
+  <rect x="50" y="330" width="3" height="28" fill="#6FAEE8" opacity="1"/>
+  <text x="61" y="341" fill="#E8E8E8" font-size="13" font-family="Menlo, Consolas, monospace">ThreadStart</text>
+  <text x="61" y="357" fill="#9AA0A6" font-size="12.5" font-family="Menlo, Consolas, monospace">start time</text>
+  <rect x="36" y="402" width="250" height="96" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="50" y="428" fill="#AEB6C1" font-size="18">Options</text>
+  <text x="50" y="452" fill="#E8E8E8" font-size="13" font-family="Menlo, Consolas, monospace">--thread</text>
+  <text x="130" y="452" fill="#9AA0A6" font-size="13">which threads</text>
+  <text x="50" y="470" fill="#E8E8E8" font-size="13" font-family="Menlo, Consolas, monospace">--class</text>
+  <text x="130" y="470" fill="#9AA0A6" font-size="13">which classes</text>
+  <text x="50" y="488" fill="#E8E8E8" font-size="13" font-family="Menlo, Consolas, monospace">--bucket</text>
+  <text x="130" y="488" fill="#9AA0A6" font-size="13">timeline width</text>
+  <rect x="321" y="118" width="232" height="380" rx="5" fill="#302919" stroke="#E7C55A"/>
+  <text x="335" y="145" fill="#E7C55A" font-size="18">AllocationCollector</text>
+  <text x="335" y="180" fill="#E8E8E8" font-size="16">1  Filter</text>
+  <text x="539" y="180" fill="#9AA0A6" font-size="12.5" text-anchor="end">per event</text>
+  <text x="335" y="202" fill="#E8E8E8" font-size="12.5">a filtered event still</text>
+  <text x="335" y="218" fill="#E8E8E8" font-size="12.5">dates its thread</text>
+  <path d="M335 234L539 234" stroke="#5A4E2C" fill="none"/>
+  <text x="335" y="260" fill="#E8E8E8" font-size="16">2  Add up</text>
+  <text x="539" y="260" fill="#9AA0A6" font-size="12.5" text-anchor="end">per event</text>
+  <text x="335" y="282" fill="#E8E8E8" font-size="12.5">bytes by thread, class, site</text>
+  <path d="M335 314L539 314" stroke="#5A4E2C" fill="none"/>
+  <text x="335" y="340" fill="#E8E8E8" font-size="16">3  Correct</text>
+  <text x="539" y="340" fill="#9AA0A6" font-size="12.5" text-anchor="end">once, in finish</text>
+  <text x="335" y="362" fill="#E8E8E8" font-size="12.5">take out pre-recording history</text>
+  <path d="M335 394L539 394" stroke="#5A4E2C" fill="none"/>
+  <text x="335" y="420" fill="#E8E8E8" font-size="16">4  Publish</text>
+  <text x="539" y="420" fill="#9AA0A6" font-size="12.5" text-anchor="end">once, in finish</text>
+  <text x="335" y="442" fill="#E8E8E8" font-size="12.5">counters beside the estimate</text>
+  <rect x="588" y="118" width="236" height="140" rx="5" fill="#1E1E1E" stroke="#E7C55A"/>
+  <text x="602" y="145" fill="#E7C55A" font-size="18">AllocationReport</text>
+  <text x="602" y="171" fill="#E8E8E8" font-size="13.5">ranked threads, classes, sites</text>
+  <text x="602" y="192" fill="#E8E8E8" font-size="13.5">samples behind every row</text>
+  <text x="602" y="213" fill="#E8E8E8" font-size="13.5">counted bytes, error</text>
+  <text x="602" y="234" fill="#E8E8E8" font-size="13.5">what was left out</text>
+  <rect x="588" y="274" width="236" height="66" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="602" y="300" fill="#AEB6C1" font-size="18">Series</text>
+  <text x="602" y="323" fill="#E8E8E8" font-size="13.5">the estimate per time bucket</text>
+  <rect x="588" y="378" width="236" height="120" rx="5" fill="#1E1E1E" stroke="#AEB6C1"/>
+  <text x="602" y="405" fill="#AEB6C1" font-size="18">AllocationDiff</text>
+  <text x="602" y="431" fill="#E8E8E8" font-size="13.5">two reports, by rate</text>
+  <text x="602" y="452" fill="#E8E8E8" font-size="13.5">largest change first</text>
+  <text x="602" y="480" fill="#9AA0A6" font-size="12.5">needs a second recording</text>
+  <path d="M290 252L316 252" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M290 450L316 450" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M557 188L583 188" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M557 307L583 307" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M824 188H838V438H829" stroke="#9AA0A6" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="533" width="12" height="12" fill="#E7C55A" opacity="1"/>
+  <text x="54" y="544" fill="#9AA0A6" font-size="13">carries the estimate</text>
+  <rect x="206" y="533" width="12" height="12" fill="#6FAEE8" opacity="1"/>
+  <text x="224" y="544" fill="#9AA0A6" font-size="13">checks and dates it</text>
+</svg>

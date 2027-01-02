@@ -77,16 +77,20 @@ the same warning (`and 1 later one heavier than the recording's counted allocati
 3.89 GB`). Measured on a Swing application up 3.5 hours: two samples weighed 3.89 GB and
 3.72 GB while every counter together grew by 259 MB in the 89 s recording; the first was a
 later sample, kept until this rule, and the headline read 4.15 GB (46.3 MB/s) against
-260 MB counted; with it, 258 MB. At most one sample per carrier can do it, and a scheduler
-has at most 256 carriers, so the collector keeps only the 256 heaviest virtual-thread
-samples to test against the bound at the end. Without counters in the file there is no
-bound and such a sample is kept.
+260 MB counted; with it, 258 MB. Only a sample taken while the counters were being counted is
+tested: between the first reading and the last, and before the first when that one comes within
+100 ms of the start. A time window over one chunk edge holds two readings milliseconds apart, and
+their growth says nothing about a sample seconds away; testing those too left a window over 6 s of
+a 707 GB recording with 58.2 GB. A carrier that started during the recording is missing from the
+first reading, and all its counter holds later was allocated since, so the sum takes its value
+whole; without that the same window read 373 GB. Without counters in the file there is no bound and such a sample
+is kept.
 
 The rule still does not make the estimate a floor. Carrier history lighter than the
 bound stays: with 64 virtual threads that sleep between allocations, 268 MB allocated in
 the recording was estimated at 403 MB and 466 MB in two runs, one virtual thread carrying
-337 MB on a single sample. The bound is also loose when the counters' readings cover less
-than the recording. A single virtual thread's row is the carrier bytes it happened to be
+337 MB on a single sample. Nor is a sample tested that was taken outside the counters' readings.
+A single virtual thread's row is the carrier bytes it happened to be
 sampled on, not what it allocated.
 
 **Calibration.** `jdk.ThreadAllocationStatistics`, written at every chunk boundary by
@@ -99,7 +103,7 @@ estimate set against a counter is the thread's samples between those two points,
 why the collector keeps every platform thread's samples with their times (the samples are
 throttled, some 17 MB an hour at 300 a second; the unthrottled TLAB events, which run to
 millions a minute, are kept per 100 ms a thread allocated in, so each end of their stretch is
-off by at most 50 ms of allocation; virtual threads, which have no counter, keep none). Set against
+off by at most 50 ms of allocation). Set against
 the whole file instead, a pool thread that started after the first chunk had its early
 allocation in the estimate and not in its counter: a 26-minute node recording in six
 chunks read as an estimate 28 % high whose samples were right, and is 2 % low measured
