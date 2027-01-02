@@ -1,6 +1,6 @@
 name: release
 
-# Pushing a tag v<version> on master builds, tests and smoke-tests the tools, and opens a draft
+# Pushing a tag v<version> on main builds, tests and smoke-tests the tools, and opens a draft
 # GitHub Release with the two zips, their SHA-256 sums and a provenance attestation for each.
 # The draft is published by hand, after reading it.
 on:
@@ -27,10 +27,10 @@ jobs:
           distribution: temurin
           java-version: '25'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-      # A release is a commit master already has, and its notes are written before the tag.
+      # A release is a commit main already has, and its notes are written before the tag.
       - name: Tag, branch and notes
         run: |
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           test -f "docs/releases/$GITHUB_REF_NAME.md"
       - run: ./gradlew build installDist :netty-demo:distZip
       # The tag, the build's version and the launcher's --version are one number.

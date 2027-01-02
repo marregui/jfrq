@@ -2,13 +2,13 @@ name: build
 
 on:
   push:
-    branches: [master, main]
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
-# A newer push to a pull request supersedes its run in progress; every push to master is built.
+# A newer push to a pull request supersedes its run in progress; every push to main is built.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
