@@ -9,6 +9,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,19 +23,23 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import jdk.jfr.Recording;
 import jdk.management.jfr.FlightRecorderMXBean;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.jfrq.cli.Args;
+import dev.jfrq.core.jfr.Chunks;
 import dev.jfrq.core.report.JsonParser;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -191,9 +196,9 @@ class WatchTest {
             // The recorder says it started on standard output first.
             try (final BufferedReader fromChild = new BufferedReader(new InputStreamReader(child.getInputStream(),
                     StandardCharsets.UTF_8))) {
-                String line = fromChild.readLine();
+                String line = line(fromChild, child);
                 while (line != null && !line.equals("locked")) {
-                    line = fromChild.readLine();
+                    line = line(fromChild, child);
                 }
                 assertEquals("locked", line);
             }
@@ -361,6 +366,194 @@ class WatchTest {
         }
     }
 
+    /// A watch whose first window meets another process's first dump of the same JVM waits for it, and takes its window
+    /// from the cursor that dump left: the two windows abut, and nothing the recording kept is dumped twice.
+    @Test
+    void aFirstWindowContinuesFromADumpThatWasAheadOfIt() throws Exception {
+        final Path file = dir.resolve("theirs.jfr");
+        final Contest contest = contest(file);
+        assertTrue(contest.said().startsWith("stop "), contest.said());
+        final Instant theirStop = Instant.parse(contest.said().substring("stop ".length()));
+        // The watch asked the recorder for what followed their dump, not for everything again.
+        assertEquals(List.of(theirStop.plusMillis(1).toString()), contest.starts(), contest.text());
+        assertTrue(contest.text().contains("(since the previous dump)"), contest.text());
+        assertFalse(contest.text().contains("(everything the recording kept)"), contest.text());
+        // The saved cursor is the watch's: its window began where theirs ended.
+        final Cursor saved = Cursor.load(contest.state(), PID, DumpCursorFailureTest.START);
+        assertEquals(theirStop.plusMillis(1), saved.lastWindow().begin());
+        assertEquals(saved.lastWindow().end().plusMillis(1), saved.next());
+        // By the files' own headers: their last chunk ends no later than the watch's first begins.
+        final Chunks theirs = Chunks.scan(file);
+        final Chunks ours = Chunks.scan(contest.window());
+        assertTrue(theirs.endNanos() <= ours.startNanos(), theirs + "\n" + ours);
+    }
+
+    /// The same meeting where the other dump cannot be put at its name: it does not count and leaves no cursor, so the
+    /// watch's first window is everything the recording holds.
+    @Test
+    void aFirstWindowIsEverythingWhenTheDumpAheadOfItWasNotPublished() throws Exception {
+        // A directory at the dump's name: the stream is whole, and the move into place is refused.
+        final Contest contest = contest(Files.createDirectory(dir.resolve("theirs.jfr")));
+        assertEquals("failed", contest.said());
+        assertEquals(List.of("-"), contest.starts(), contest.text());
+        assertTrue(contest.text().contains("(everything the recording kept)"), contest.text());
+        final Cursor saved = Cursor.load(contest.state(), PID, DumpCursorFailureTest.START);
+        assertEquals(Instant.ofEpochSecond(0, Chunks.scan(contest.window()).startNanos()), saved.lastWindow().begin());
+        assertEquals(saved.lastWindow().end().plusMillis(1), saved.next());
+    }
+
+    /// A lock another process does not release costs the watch its windows, each of them failed with that reason, and
+    /// neither its samples nor its end: the JVM is not taken for one that stopped answering.
+    @Test
+    void aLockNeverReleasedFailsTheWindowsAndNotTheWatch() throws Exception {
+        final Path out = dir.resolve("held");
+        final Process holder = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(), "-cp",
+                System.getProperty("java.class.path"), LockHolder.class.getName(), dir.toString(), PID)
+                .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        try (final Recording recording = new Recording(); final BufferedReader said = new BufferedReader(
+                new InputStreamReader(holder.getInputStream(), StandardCharsets.UTF_8))) {
+            recording.setName("watch-held-" + System.nanoTime());
+            recording.start();
+            assertEquals("locked", line(said, holder));
+            final LiveTest.Run watch = CompletableFuture.supplyAsync(() -> LiveTest.run(PID, "watch", "--every", "1s",
+                    "--for", "4s", "--sample", "500ms", "--recording", recording.getName(), "--state", dir.toString(),
+                    "--out", out.toString())).get(1, TimeUnit.MINUTES);
+            assertEquals(1, watch.status(), watch.err());
+            final String summary = Files.readString(out.resolve("summary.txt"), StandardCharsets.UTF_8);
+            assertTrue(summary.contains("window 1 has no dump (another jfrq-live still held the cursor lock"), summary);
+            // The watch went on: a later window was tried as well, and the time ran out as on any watch.
+            assertTrue(summary.contains("window 2 has no dump (another jfrq-live still held the cursor lock"), summary);
+            assertTrue(summary.contains(": the time was up, with "), summary);
+            assertFalse(watch.out().contains("no longer answers"), watch.out());
+        } finally {
+            holder.destroy();
+            assertTrue(holder.waitFor(30, TimeUnit.SECONDS));
+        }
+    }
+
+    /// A dump that got the lock late and then ran out of the watch's time is put down to the wait as well: this JVM is
+    /// healthy, and nothing says it did not answer.
+    @Test
+    void aDumpOutOfTimeAfterALockWaitDoesNotBlameTheJvm() throws Exception {
+        final Path out = dir.resolve("late");
+        final CountDownLatch never = new CountDownLatch(1);
+        // The dump holds the lock and is still reading when the time is up; its interrupt ends it.
+        final FlightRecorderMXBean slow = DumpCursorFailureTest.recorder(new AtomicReference<>(whole -> {
+            try {
+                assertFalse(never.await(1, TimeUnit.MINUTES));
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("the dump was given up on", e);
+            }
+            return whole;
+        }), Collections.synchronizedList(new ArrayList<>()));
+        final Process holder = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(), "-cp",
+                System.getProperty("java.class.path"), LockHolder.class.getName(), dir.toString(), PID)
+                .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (final Recording recording = new Recording(); final BufferedReader said = new BufferedReader(
+                new InputStreamReader(holder.getInputStream(), StandardCharsets.UTF_8));
+             final PrintStream stream = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+            recording.setName("watch-late-" + System.nanoTime());
+            recording.start();
+            assertEquals("locked", line(said, holder));
+            final Args args = Args.parse(new String[] {"--every", "1m", "--for", "1s", "--recording",
+                recording.getName(), "--state", dir.toString(), "--out", out.toString()}, Set.of("every", "for",
+                "sample", "recording", "state", "out"), Set.of("histo"));
+            // The lock is waited for up to 20 s after --for, far over the wait below: a slow machine does not reach it.
+            final Watch watch = new Watch(Live.plan(PID, args, List.of()), stream, stream, (_, _) -> {
+                try {
+                    return DumpCursorFailureTest.inProcess(slow);
+                } catch (final ReflectiveOperationException e) {
+                    throw new IOException(e);
+                }
+            });
+            final CompletableFuture<Integer> status = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return watch.run();
+                } catch (final IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
+            awaitText(bytes, "waiting for another jfrq-live on JVM " + PID);
+            // The length of the wait is what is under test: over the second from which it is told.
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1_500));
+            holder.getOutputStream().close();
+            assertEquals(1, status.get(1, TimeUnit.MINUTES));
+        } finally {
+            holder.destroy();
+            assertTrue(holder.waitFor(30, TimeUnit.SECONDS));
+        }
+        final String text = bytes.toString(StandardCharsets.UTF_8);
+        assertTrue(text.contains("window 1 has no dump (the dump was not finished after "), text);
+        assertTrue(text.contains(" of it spent waiting for another jfrq-live to release the cursor lock"), text);
+        assertTrue(text.contains(": the time was up, with 1 of 1 windows failed"), text);
+        assertFalse(text.contains("did not answer") || text.contains("no longer answers"), text);
+    }
+
+    /// What a contested first window left: the other process's last word, the starts the watch asked the recorder
+    /// for, what the watch printed, its one window's file and the state directory both shared.
+    private record Contest(String said, List<String> starts, String text, Path window, Path state) {
+    }
+
+    /// Another process's first `full` to `file` holds the cursor lock, its cursor not written, when a watch of one
+    /// window reaches its dump; the other dump is released once the watch says it waits for the lock.
+    private Contest contest(final Path file) throws Exception {
+        final Path state = Files.createDirectory(dir.resolve("state"));
+        final Path out = dir.resolve("ours");
+        try (final Recording recording = new Recording()) {
+            recording.setName("watch-contest-" + System.nanoTime());
+            recording.start();
+            final Process other = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(), "-cp",
+                    System.getProperty("java.class.path"), CompetingDump.class.getName(), PID,
+                    Long.toString(recording.getId()), state.toString(), file.toString())
+                    .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+            try (final BufferedReader said = new BufferedReader(new InputStreamReader(other.getInputStream(),
+                         StandardCharsets.UTF_8))) {
+                assertEquals("dumping", line(said, other));
+                final List<String> starts = Collections.synchronizedList(new ArrayList<>());
+                final FlightRecorderMXBean recorder = DumpCursorFailureTest.recorder(
+                        new AtomicReference<>(DumpCursorFailureTest.WHOLE), starts);
+                final Args args = Args.parse(new String[] {"--every", "1m", "--for", "1s", "--recording",
+                    recording.getName(), "--state", state.toString(), "--out", out.toString()}, Set.of("every", "for",
+                    "sample", "recording", "state", "out"), Set.of("histo"));
+                final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                try (final PrintStream stream = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+                    final Watch watch = new Watch(Live.plan(PID, args, List.of()), stream, stream, (_, _) -> {
+                        try {
+                            return DumpCursorFailureTest.inProcess(recorder);
+                        } catch (final ReflectiveOperationException e) {
+                            throw new IOException(e);
+                        }
+                    });
+                    final CompletableFuture<Integer> status = CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return watch.run();
+                        } catch (final IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    });
+                    awaitText(bytes, "waiting for another jfrq-live on JVM " + PID);
+                    assertEquals(List.of(), starts);
+                    other.getOutputStream().write('\n');
+                    other.getOutputStream().flush();
+                    final String last = line(said, other);
+                    assertEquals(0, status.get(60, TimeUnit.SECONDS), bytes.toString(StandardCharsets.UTF_8));
+                    final List<Path> windows;
+                    try (final Stream<Path> list = Files.list(out)) {
+                        windows = list.filter(p -> p.toString().endsWith(".jfr")).toList();
+                    }
+                    assertEquals(1, windows.size(), windows.toString());
+                    return new Contest(last, List.copyOf(starts), bytes.toString(StandardCharsets.UTF_8),
+                            windows.getFirst(), state);
+                }
+            } finally {
+                other.destroy();
+                assertTrue(other.waitFor(30, TimeUnit.SECONDS));
+            }
+        }
+    }
+
     /// A runtime failure that ends the watch is described once: `failed: ` and the exception, never the prefix twice.
     @Test
     void aRuntimeFailureEndsTheWatchWithOneDescription() throws Exception {
@@ -508,6 +701,35 @@ class WatchTest {
                 throw new AssertionError(file + " did not reach " + n + " lines in a minute");
             }
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
+        }
+    }
+
+    /// The next line `from` the child, null at its end. A child that says nothing for a minute is ended, which also
+    /// ends the read, and fails the test.
+    static String line(final BufferedReader from, final Process child) throws Exception {
+        final CompletableFuture<String> line = CompletableFuture.supplyAsync(() -> {
+            try {
+                return from.readLine();
+            } catch (final IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        try {
+            return line.get(1, TimeUnit.MINUTES);
+        } catch (final TimeoutException e) {
+            child.destroyForcibly();
+            throw new AssertionError("the child said nothing for a minute", e);
+        }
+    }
+
+    /// Polls until `bytes` contains `text`, failing after a minute.
+    private static void awaitText(final ByteArrayOutputStream bytes, final String text) {
+        final long deadlineNanos = System.nanoTime() + TimeUnit.MINUTES.toNanos(1);
+        while (!bytes.toString(StandardCharsets.UTF_8).contains(text)) {
+            if (System.nanoTime() - deadlineNanos > 0) {
+                throw new AssertionError("'" + text + "' not printed in a minute: " + bytes);
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
         }
     }
 

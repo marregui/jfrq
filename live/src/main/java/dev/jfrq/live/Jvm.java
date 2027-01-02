@@ -341,6 +341,7 @@ public final class Jvm implements Closeable {
 
         private boolean abandoned;
         private boolean committed;
+        private long lockWaitNanos;
 
         /** True when the call may take its last step; false once its caller has given up on it. */
         synchronized boolean commit() {
@@ -356,6 +357,20 @@ public final class Jvm implements Closeable {
                 abandoned = true;
             }
             return abandoned;
+        }
+
+        synchronized boolean isAbandoned() {
+            return abandoned;
+        }
+
+        /** Says how much of the caller's time the call spent waiting for another process's lock. */
+        synchronized void lockWaited(final long nanos) {
+            lockWaitNanos = nanos;
+        }
+
+        /** What {@link #lockWaited} said; 0 when no wait for the lock has ended with it. */
+        synchronized long lockWaitNanos() {
+            return lockWaitNanos;
         }
     }
 

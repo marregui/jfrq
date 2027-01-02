@@ -88,7 +88,7 @@ A ranked row can include a `series` object for its [time buckets](USAGE.md#time-
 | `recording.start`, `recording.end` | the data span, from the chunk headers |
 | `recording.durationNanos` | its length |
 | `recording.chunks` | how many chunks |
-| `recording.warnings` | problems with the file itself (truncated, joined) |
+| `recording.warnings` | problems with the file itself (truncated, joined), and events that could not be read or that the command failed on, whose figures may then miss all or part of them |
 | `window.start`, `window.end` | the analysed span, with its end excluded. With no window options this has the same bounds as `recording`. |
 | `window.startOffsetNanos`, `window.endOffsetNanos` | the two window bounds measured from `recording.start` |
 | `window.durationNanos` | the analysed span's length |

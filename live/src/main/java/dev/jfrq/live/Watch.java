@@ -68,6 +68,11 @@ final class Watch {
      */
     static final Duration GRACE = Duration.ofSeconds(30);
     /**
+     * The wait for another process's lock from which a dump that ran out of time is put down to both, and not to the
+     * JVM alone. Unmeasured: a second is far above taking a free lock and far below the time a dump has.
+     */
+    private static final Duration LOCK_WAIT_TOLD = Duration.ofSeconds(1);
+    /**
      * How long the JVM has to answer the close of the connection, one RMI call. Unmeasured:
      * timing closes against a loaded JVM would settle it.
      */
@@ -505,22 +510,24 @@ final class Watch {
         Live.line(out, String.format(Locale.ROOT, "Watch %d/%d  %sZ .. %sZ", index, plan.windows(), CLOCK.format(begin),
                 CLOCK.format(end)));
         final Dumps.Taken taken;
-        final String command;
+        final Jvm.Gate gate = new Jvm.Gate();
         try {
             final Jvm on = jvm;
             final RecordingInfo of = recording;
-            // A first window needs a cursor to be a delta: without one it is everything the recording holds.
-            command = Cursor.load(stateDir, plan.pid(), Jvm.within(on::startTime, bound(SAMPLE_TIMEOUT),
-                    "the window's dump")).next() == null ? "full" : "delta";
+            // A JVM that does not answer is found here, in seconds: the dump's own bound below is the watch's end.
+            Jvm.within(on::startTime, bound(SAMPLE_TIMEOUT), "the window's dump");
             // The dump's own bound is the watch's end: a JVM that stops answering cannot hold it past --for.
             // A dump given up on cannot move the cursor later, behind a row that says it failed.
-            final Jvm.Gate gate = new Jvm.Gate();
-            taken = Jvm.within(() -> Dumps.take(on, command, of, stateDir, file, true, err, gate), untilEnd(),
-                    "the window's dump", gate);
+            // Another process's dump costs this window at most, not the samples and windows after it, and is given up
+            // on while there is time left to see that the JVM still answers.
+            final long lockWaitNanos = Math.clamp(untilEnd().minus(SAMPLE_TIMEOUT).toNanos(), 0, plan.everyNanos());
+            taken = Jvm.within(() -> Dumps.take(on, Dumps.CONTINUE, of, stateDir, file, true, err, lockWaitNanos,
+                    gate), untilEnd(), "the window's dump", gate);
         } catch (final IOException | RuntimeException e) {
             final Failure why;
             try {
-                why = recover("the window's dump", e);
+                why = gate.isAbandoned() && gate.lockWaitNanos() >= LOCK_WAIT_TOLD.toNanos() && !stopping && alive()
+                        ? outOfTime(t0Nanos, gate.lockWaitNanos()) : recover("the window's dump", e);
             } catch (final CutShort c) {
                 addRow(new Row(index, begin, end, base, -1, 0, System.nanoTime() - t0Nanos, List.of(),
                         new Failure("the watch ended during it", false)));
@@ -539,7 +546,7 @@ final class Watch {
         final List<Answer> answers = new ArrayList<>();
         Failure failure = null;
         try {
-            Dumps.check(taken.snapshot(), taken.chunks(), taken.window(), command, recording, jvm, out);
+            Dumps.check(taken.snapshot(), taken.chunks(), taken.window(), taken.command(), recording, jvm, out);
             if (plan.histo()) {
                 histogram(base);
             }
@@ -551,6 +558,18 @@ final class Watch {
             setRow(at, new Row(index, begin, end, base, bytes, dumpNanos, System.nanoTime() - t0Nanos,
                     List.copyOf(answers), failure));
         }
+    }
+
+    /**
+     * The failure of a dump that got the lock late and then ran out of time, which is the watch's own end: none is
+     * left for {@link #recover} to tell a JVM that does not answer from one that was asked late.
+     */
+    private Failure outOfTime(final long startNanos, final long lockWaitNanos) {
+        final String why = "the dump was not finished after " + Durations.format(System.nanoTime() - startNanos)
+                + ", " + Durations.format(lockWaitNanos) + " of it spent waiting for another jfrq-live to release the"
+                + " cursor lock; whether the JVM still answers was not checked";
+        Live.line(err, "jfrq-live: the window's dump: " + why);
+        return new Failure(why, false);
     }
 
     /** Runs each {@code --ask} question on the window's dump {@code file}, each answer to a file of its own. */

@@ -61,11 +61,21 @@ import dev.jfrq.core.util.Durations;
  * that sticks out of it, such as a safepoint the final chunk rotation ends, is clipped by
  * the analyses like one that began before the recording). A read with an "everything"
  * sink (as {@code jfrq info} does) sees the whole file.
+ *
+ * <p>Sinks fail apart on an event. An exception from one sink's {@code accept} ends that event for that
+ * sink only: the sinks after it still get the event, it keeps getting the later ones, and its
+ * {@code finish} still runs. What it had added to its own state before it threw stays, so its
+ * figures may hold part of the event; {@link RecordingInfo#warnings} names each sink that
+ * failed, with how many events and the first failure. {@link RecordingInfo#eventCounts} counts
+ * the events handed to the sinks, those a sink failed on included. An event the reader itself
+ * cannot read is in no count and reaches no sink, with a warning of its own. An {@link Error},
+ * or an exception from any other method of a sink, ends the read: a sink that cannot start or
+ * finish has no figures to give.
  */
 public final class JfrReader {
 
     private static final String ACTIVE_SETTING = EventKinds.nameOf(EventKinds.ACTIVE_SETTING);
-    private static final Sink[] NO_SINKS = new Sink[0];
+    private static final Target[] NO_TARGETS = new Target[0];
     /** Consecutive chunks of one recording abut exactly; this only absorbs clock rounding. */
     private static final long JOIN_TOLERANCE_NANOS = 1_000_000L;
 
@@ -197,10 +207,7 @@ public final class JfrReader {
                     stream(source, pass);
                 }
             }
-            if (pass.failures > 0) {
-                warnings.add(pass.failures + " event(s) could not be handled and are missing from every figure;"
-                        + " the first failure: " + pass.firstFailure);
-            }
+            pass.failures(warnings);
         } finally {
             if (source != file) {
                 Files.deleteIfExists(source);
@@ -252,9 +259,9 @@ public final class JfrReader {
         try (final EventStream stream = EventStream.openFile(file)) {
             stream.setReuse(true);
             stream.setOrdered(false);
-            // Without a handler of its own the stream prints the stack trace of a sink's
-            // exception and drops that event, which leaves every figure short without a word.
-            stream.onError(pass::failed);
+            // Without a handler of its own the stream prints the stack trace of an exception and
+            // drops that event without a word. A sink's own exception does not get this far.
+            stream.onError(pass::unread);
             stream.onMetadata(m -> {
                 for (final EventType t : m.getEventTypes()) {
                     pass.typeNames.put(t.getId(), t.getName());
@@ -430,16 +437,33 @@ public final class JfrReader {
         return i >= 0 ? i : Math.max(-i - 2, 0);
     }
 
+    /** A sink of the read, and the events it failed on: a damaged constant pool can hand a sink nulls. */
+    private static final class Target {
+        final Sink sink;
+        long failures;
+        Exception firstFailure;
+
+        Target(final Sink sink) {
+            this.sink = sink;
+        }
+
+        void failed(final Exception e) {
+            if (failures++ == 0) {
+                firstFailure = e;
+            }
+        }
+    }
+
     /** What the reader knows about one event type name: its tag, its count and its sinks. */
     private static final class Dispatch {
         final String name;
         final int kind;
-        final Sink[] targets;
+        final Target[] targets;
         /** Delivered wherever it lies in time: it describes the recording ({@link EventKinds#isContext}). */
         final boolean context;
         long count;
 
-        Dispatch(final String name, final int kind, final Sink[] targets) {
+        Dispatch(final String name, final int kind, final Target[] targets) {
             this.name = name;
             this.kind = kind;
             this.targets = targets;
@@ -451,13 +475,13 @@ public final class JfrReader {
     private static final class Pass implements Consumer<RecordedEvent> {
         final Interner interner = new Interner();
         /** Sinks that want every event. */
-        final Sink[] all;
+        final Target[] all;
         /** Event type names at least one sink asked for, in subscription order. */
         final ObjList<String> subscribed = new ObjList<>();
         /** Event type id (per the metadata event) to name, for {@code jdk.ActiveSetting}; one run's at a time. */
         final LongObjHashMap<String> typeNames = new LongObjHashMap<>(512);
 
-        private final ObjObjHashMap<String, ObjList<Sink>> sinksByName = new ObjObjHashMap<>(64);
+        private final ObjObjHashMap<String, ObjList<Target>> sinksByName = new ObjObjHashMap<>(64);
         private final ObjObjHashMap<String, Dispatch> byName = new ObjObjHashMap<>(256);
         /** Bounded like the interner's identity caches: event types are per chunk. */
         private final IdentityObjObjHashMap<EventType, Dispatch> byType = new IdentityObjObjHashMap<>(256);
@@ -498,13 +522,32 @@ public final class JfrReader {
         int run;
         private final long fromNanos;
         private final long toNanos;
-        /** Events a sink failed on (a damaged constant pool can hand a sink nulls), and the first failure. */
-        long failures;
-        Throwable firstFailure;
+        /** Every sink of the read, in the order given. */
+        private final Target[] targets;
+        /** Events that failed before they were handed to any sink, and the first failure. */
+        private long unread;
+        private Throwable firstUnread;
 
-        void failed(final Throwable t) {
-            if (failures++ == 0) {
-                firstFailure = t;
+        void unread(final Throwable t) {
+            if (unread++ == 0) {
+                firstUnread = t;
+            }
+        }
+
+        /** Adds to {@code warnings} what the failures of this pass leave out, and of whose figures. */
+        void failures(final List<String> warnings) {
+            if (unread > 0) {
+                warnings.add(unread + " event(s) could not be read and are missing from every count and figure;"
+                        + " the first failure: " + firstUnread);
+            }
+            for (final Target t : targets) {
+                if (t.failures > 0) {
+                    final String name = t.sink.getClass().getName();
+                    warnings.add(name.substring(name.lastIndexOf('.') + 1) + " failed on " + t.failures
+                            + " event(s): its figures may miss all or part of each, and the event counts include"
+                            + " them" + (targets.length == 1 ? "" : "; the other collectors are not affected")
+                            + "; the first failure: " + t.firstFailure);
+                }
             }
         }
 
@@ -530,19 +573,21 @@ public final class JfrReader {
             }
             fromNanos = span.start();
             toNanos = span.end();
-            final ObjList<Sink> everything = new ObjList<>();
-            for (final Sink s : sinks) {
-                if (s.eventTypes().isEmpty()) {
-                    everything.add(s);
+            targets = new Target[sinks.length];
+            final ObjList<Target> everything = new ObjList<>();
+            for (int i = 0; i < sinks.length; i++) {
+                final Target target = new Target(sinks[i]);
+                targets[i] = target;
+                if (sinks[i].eventTypes().isEmpty()) {
+                    everything.add(target);
                 } else {
-                    for (final String t : s.eventTypes()) {
+                    for (final String t : sinks[i].eventTypes()) {
                         final int index = sinksByName.keyIndex(t);
-                        final ObjList<Sink> targets = index < 0 ? sinksByName.valueAtQuick(index) : subscribe(t, index);
-                        targets.add(s);
+                        (index < 0 ? sinksByName.valueAtQuick(index) : subscribe(t, index)).add(target);
                     }
                 }
             }
-            all = everything.isEmpty() ? NO_SINKS : everything.toList().toArray(NO_SINKS);
+            all = everything.isEmpty() ? NO_TARGETS : everything.toList().toArray(NO_TARGETS);
         }
 
         void subscribe(final String type) {
@@ -552,7 +597,7 @@ public final class JfrReader {
             }
         }
 
-        private ObjList<Sink> subscribe(final String type, final int index) {
+        private ObjList<Target> subscribe(final String type, final int index) {
             subscribed.add(type);
             return sinksByName.putAt(index, type, new ObjList<>(2));
         }
@@ -565,20 +610,27 @@ public final class JfrReader {
             if (windowed && !dispatch.context && !inWindow(e)) {
                 return;
             }
-            dispatch.count++;
             final ThreadRef thread = interner.thread(e);
+            if (dispatch.kind == EventKinds.ACTIVE_SETTING) {
+                setting(e);
+            }
+            // Its thread and the event are counted once nothing of the reader's own can fail on it any more.
             if (thread != null) {
                 final int t = threads.keyIndex(thread);
                 if (t >= 0) {
                     threads.addAt(t, thread);
                 }
             }
-            if (dispatch.kind == EventKinds.ACTIVE_SETTING) {
-                setting(e);
-            }
-            final Sink[] targets = dispatch.targets;
+            dispatch.count++;
+            final Target[] targets = dispatch.targets;
             for (int i = 0; i < targets.length; i++) {
-                targets[i].accept(e, dispatch.kind);
+                try {
+                    targets[i].sink.accept(e, dispatch.kind);
+                } catch (final Exception x) {
+                    // Exception, not RuntimeException: a sink can throw a checked one undeclared, and the
+                    // stream's handler would then keep the event from the sinks after it. An Error goes through.
+                    targets[i].failed(x);
+                }
             }
         }
 
@@ -702,16 +754,16 @@ public final class JfrReader {
             if (byNameIndex < 0) {
                 dispatch = byName.valueAtQuick(byNameIndex);
             } else {
-                final ObjList<Sink> targets = new ObjList<>(all.length + 2);
-                for (final Sink s : all) {
-                    targets.add(s);
+                final ObjList<Target> targets = new ObjList<>(all.length + 2);
+                for (final Target t : all) {
+                    targets.add(t);
                 }
-                final ObjList<Sink> named = sinksByName.get(name);
+                final ObjList<Target> named = sinksByName.get(name);
                 if (named != null) {
                     targets.addAll(named);
                 }
                 dispatch = byName.putAt(byNameIndex, name, new Dispatch(name, EventKinds.kindOf(name),
-                        targets.isEmpty() ? NO_SINKS : targets.toList().toArray(NO_SINKS)));
+                        targets.isEmpty() ? NO_TARGETS : targets.toList().toArray(NO_TARGETS)));
             }
             if (byType.size() >= Interner.IDENTITY_LIMIT) {
                 byType.clear();

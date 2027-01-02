@@ -265,7 +265,8 @@ class DumpCursorFailureTest {
             final AtomicReference<Throwable> thrown = new AtomicReference<>();
             final Thread caller = Thread.ofVirtual().name("test caller of the window's dump").start(() -> {
                 try {
-                    Jvm.within(() -> Dumps.take(jvm, "delta", info, state, file, false, err, gate),
+                    Jvm.within(() -> Dumps.take(jvm, "delta", info, state, file, false, err, Cursor.NO_LIMIT_NANOS,
+                            gate),
                             Duration.ofMinutes(1), "the window's dump", gate);
                 } catch (final IOException | RuntimeException e) {
                     thrown.set(e);
@@ -304,11 +305,14 @@ class DumpCursorFailureTest {
             final Thread caller = Thread.currentThread();
             final Dumps.Taken taken = Jvm.within(() -> {
                 awaitUntimedWait(caller);
-                return Dumps.take(jvm, "delta", info, state, file, false, err, gate);
+                return Dumps.take(jvm, "delta", info, state, file, false, err, Cursor.NO_LIMIT_NANOS,
+                            gate);
             }, Duration.ofMillis(1), "the window's dump", gate);
             assertEquals(previousStop.plusMillis(1), taken.window().begin());
             assertEquals(taken.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START).next());
             assertTrue(Files.exists(file));
+            // The lock was free: the time its files took is not put down to another process.
+            assertEquals(0, gate.lockWaitNanos());
         }
     }
 
@@ -414,6 +418,41 @@ class DumpCursorFailureTest {
             assertArrayEquals(saved, Files.readAllBytes(cursor));
         }
         assertEquals(List.of("previous.jfr", "state"), names(dir));
+    }
+
+    /// A dump that continues is a `full` with no cursor and a `delta` with one. When its cursor cannot be saved, the
+    /// earlier file and the cursor stay as they were, and the next one is a `delta` of the same start.
+    @Test
+    void aContinuingDumpThatDoesNotCountIsTakenAgainFromTheSameStart() throws Exception {
+        final Path state = Files.createDirectory(dir.resolve("state"));
+        final Path file = dir.resolve("window.jfr");
+        final List<String> starts = Collections.synchronizedList(new ArrayList<>());
+        try (final Jvm jvm = inProcess(recorder(new AtomicReference<>(WHOLE), starts));
+             final Recording recording = new Recording();
+             final PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)) {
+            recording.start();
+            final RecordingInfo info = info(recording);
+            final Dumps.Taken first = Dumps.take(jvm, Dumps.CONTINUE, info, state, file, true, err);
+            assertEquals("full", first.command());
+            assertEquals(Window.EVERYTHING, first.window());
+            final Instant next = first.snapshot().stop().plusMillis(1);
+            final byte[] earlier = Files.readAllBytes(file);
+            final byte[] saved = Files.readAllBytes(first.cursor().file());
+            try (final Closeable _ = readOnly(state)) {
+                assertThrows(IOException.class, () -> Dumps.take(jvm, Dumps.CONTINUE, info, state, file, true, err));
+            }
+            assertArrayEquals(earlier, Files.readAllBytes(file));
+            assertArrayEquals(saved, Files.readAllBytes(first.cursor().file()));
+            final Dumps.Taken retry = Dumps.take(jvm, Dumps.CONTINUE, info, state, file, true, err);
+            assertEquals("delta", retry.command());
+            assertEquals(new Window(next, null), retry.window());
+            assertEquals(List.of("-", next.toString(), next.toString()), starts);
+            assertEquals(retry.snapshot().stop().plusMillis(1), Cursor.load(state, PID, START).next());
+            // An explicit full is still everything, whatever the cursor says.
+            assertEquals(Window.EVERYTHING, Dumps.take(jvm, "full", info, state, file, true, err).window());
+            assertEquals("-", starts.getLast());
+        }
+        assertEquals(List.of("state", "window.jfr"), names(dir));
     }
 
     /// The same failure with no earlier file at `--out` leaves no file there.

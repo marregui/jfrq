@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.LongConsumer;
 import jdk.management.jfr.FlightRecorderMXBean;
 import jdk.management.jfr.RecordingInfo;
 
@@ -51,6 +52,13 @@ final class Dumps {
     private static final Duration SLACK = Duration.ofSeconds(1);
     static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS'Z'", Locale.ROOT)
             .withZone(ZoneOffset.UTC);
+
+    /**
+     * The command of a dump that continues from the cursor, or starts the loop when there is none: {@link #take}
+     * resolves it to {@code delta} or {@code full} under the lock that reads and moves the cursor, and
+     * {@link Taken#command} says which it was. No command line names it.
+     */
+    static final String CONTINUE = "continue";
 
     private Dumps() {
     }
@@ -116,12 +124,13 @@ final class Dumps {
      * lock as the file system sees them, whatever the spelling: a dump there would be overwritten
      * by the cursor it moves, a histogram by the next dump's. A cursor that does not exist yet is
      * created empty so the file system can compare it (an empty cursor reads as none); closing the
-     * result removes it again while it is still empty, then releases the lock.
+     * result removes it again while it is still empty, then releases the lock. The lock is waited for
+     * {@code lockWaitNanos} at most, and {@code waited} is told how long another process kept it, if one did.
      */
-    static Closeable claim(final Path out, final Path stateDir, final String pid, final PrintStream err)
-            throws IOException {
+    static Closeable claim(final Path out, final Path stateDir, final String pid, final PrintStream err,
+            final long lockWaitNanos, final LongConsumer waited) throws IOException {
         refuseLinkedState(stateDir, pid);
-        final Closeable lock = Cursor.lock(stateDir, pid, err);
+        final Closeable lock = Cursor.lock(stateDir, pid, err, lockWaitNanos, waited);
         final Path cursor = Cursor.fileOf(stateDir, pid);
         final boolean created;
         try {
@@ -223,13 +232,14 @@ final class Dumps {
     }
 
     /**
-     * A dump, the chunk headers of its file, the window it was asked for and the cursor after it.
+     * A dump, the chunk headers of its file, the command it was ({@link #CONTINUE} resolved), the window it was asked
+     * for and the cursor after it.
      */
-    record Taken(Snapshot snapshot, Chunks chunks, Window window, Cursor cursor) {
+    record Taken(Snapshot snapshot, Chunks chunks, String command, Window window, Cursor cursor) {
     }
 
     /**
-     * Takes one {@code full}, {@code delta} or {@code again} dump of recording {@code r} into
+     * Takes one {@code full}, {@code delta}, {@code again} or {@link #CONTINUE} dump of recording {@code r} into
      * {@code file} and moves the cursor kept in {@code stateDir}: what {@code jfrq-live <pid> delta}
      * does before its question, and what each window of {@code watch} is. A dump that holds no
      * complete chunk ahead of any damage is refused before it replaces {@code file} and before the
@@ -238,27 +248,32 @@ final class Dumps {
      */
     static Taken take(final Jvm jvm, final String command, final RecordingInfo r, final Path stateDir, final Path file,
             final boolean replace, final PrintStream err) throws IOException {
-        return take(jvm, command, r, stateDir, file, replace, err, new Jvm.Gate());
+        return take(jvm, command, r, stateDir, file, replace, err, Cursor.NO_LIMIT_NANOS, new Jvm.Gate());
     }
 
     /**
-     * {@link #take(Jvm, String, RecordingInfo, Path, Path, boolean, PrintStream)}, which moves
+     * {@link #take(Jvm, String, RecordingInfo, Path, Path, boolean, PrintStream)}, which waits for
+     * another process's dump to release the cursor for {@code lockWaitNanos} at most, and moves
      * the cursor only once it has passed {@code gate}: a dump its caller abandoned leaves the
      * cursor where it was and replaces nothing at {@code file}. A dump whose cursor cannot be
      * saved does not count either. Either way an earlier file at {@code file} is put back, or,
      * with none, the new one is removed.
      */
     static Taken take(final Jvm jvm, final String command, final RecordingInfo r, final Path stateDir, final Path file,
-            final boolean replace, final PrintStream err, final Jvm.Gate gate) throws IOException {
+            final boolean replace, final PrintStream err, final long lockWaitNanos, final Jvm.Gate gate)
+            throws IOException {
         final FlightRecorderMXBean fr = jvm.flightRecorder();
         final Cursor cursor;
+        final String resolved;
         final Window window;
         final Snapshot snapshot;
         final Chunks chunks;
         // The lock spans reading the cursor to advancing it: two deltas in a row, not two at once.
-        try (final Closeable _ = claim(file, stateDir, jvm.pid(), err)) {
+        try (final Closeable _ = claim(file, stateDir, jvm.pid(), err, lockWaitNanos, gate::lockWaited)) {
             cursor = Cursor.load(stateDir, jvm.pid(), jvm.startTime());
-            window = switch (command) {
+            // Decided here and not by the caller: another dump can move the cursor until the lock is held.
+            resolved = !command.equals(CONTINUE) ? command : cursor.next() == null ? "full" : "delta";
+            window = switch (resolved) {
                 case "full" -> Window.EVERYTHING;
                 case "delta" -> {
                     if (cursor.next() == null) {
@@ -289,7 +304,7 @@ final class Dumps {
                 if (!gate.commit()) {
                     throw new IOException("the dump " + s.file() + " came after its caller gave up on it");
                 }
-                if (!command.equals("again")) {
+                if (!resolved.equals("again")) {
                     // A full dump's window starts where its file does, so an 'again' of it can tell
                     // when the JVM has since discarded part of it.
                     final Window taken = window.begin() != null ? window
@@ -304,7 +319,7 @@ final class Dumps {
             }, err);
             chunks = scanned[0];
         }
-        return new Taken(snapshot, chunks, window, cursor);
+        return new Taken(snapshot, chunks, resolved, window, cursor);
     }
 
     /**

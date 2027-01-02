@@ -13,6 +13,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
@@ -38,11 +40,11 @@ class AgentPortTest {
     /// OS that refuses the bind (Linux, Windows) no process can take the port, and the check says none did.
     @Test
     void aPortHeldOnLoopbackIsNamedAndTheAttachAfterItsReleaseSucceeds() throws Exception {
-        final int port;
-        try (final Jvm _ = Jvm.attach(PID)) {
-            // The dial of an attach that succeeded went to the agent.
-            port = LoopbackSockets.lastPort();
-        }
+        // Asked of a process of its own: this one has attached to other JVMs, and an attach that reuses a pooled
+        // connection dials nothing, so its last port can be another JVM's.
+        final LiveTest.Run dialled = child("dialled", Dialled.class, PID);
+        assertEquals(0, dialled.status(), dialled.err());
+        final int port = Integer.parseInt(dialled.out());
         assertTrue(port > 0, "port " + port);
         final Thread squatter;
         try (final ServerSocket squat = new ServerSocket()) {
@@ -84,17 +86,34 @@ class AgentPortTest {
         assertTrue(released.out().contains("JVM        " + PID), released.out());
     }
 
-    /// Runs `jfrq-live <this pid> status` in a child JVM on this test's class path, its output in files named
-    /// `name`.
+    /// Runs `jfrq-live <this pid> status` in a child JVM.
     private LiveTest.Run live(final String name) throws IOException, InterruptedException {
+        return child(name, Live.class, PID, "status", "--state", dir.toString());
+    }
+
+    /// Attaches to the JVM whose pid is its argument and prints the port its agent was dialled on.
+    static final class Dialled {
+
+        static void main(final String[] argv) throws IOException {
+            try (final Jvm _ = Jvm.attach(argv[0])) {
+                System.out.print(LoopbackSockets.lastPort());
+            }
+        }
+    }
+
+    /// Runs `main` with `argv` in a child JVM on this test's class path, its output in files named `name`.
+    private LiveTest.Run child(final String name, final Class<?> main, final String... argv)
+            throws IOException, InterruptedException {
         final Path out = dir.resolve(name + ".out");
         final Path err = dir.resolve(name + ".err");
-        final Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-cp", System.getProperty("java.class.path"), Live.class.getName(), PID, "status", "--state",
-                dir.toString()).redirectOutput(out.toFile()).redirectError(err.toFile()).start();
+        final List<String> command = new ArrayList<>(List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
+                System.getProperty("java.class.path"), main.getName()));
+        command.addAll(List.of(argv));
+        final Process p = new ProcessBuilder(command).redirectOutput(out.toFile()).redirectError(err.toFile()).start();
         if (!p.waitFor(CHILD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
             p.destroyForcibly();
-            throw new AssertionError("jfrq-live did not finish in " + CHILD_TIMEOUT_SECONDS + " s");
+            throw new AssertionError(main.getName() + " did not finish in " + CHILD_TIMEOUT_SECONDS + " s");
         }
         return new LiveTest.Run(p.exitValue(), Files.readString(out, StandardCharsets.UTF_8),
                 Files.readString(err, StandardCharsets.UTF_8));
